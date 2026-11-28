@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="512"
+    android:viewportHeight="512">
+    <!-- Deep Midnight Slate / Obsidian Base (bgT1) -->
+    <path android:pathData="M0,0H512V512H0Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="40"
+                android:startY="20"
+                android:endX="472"
+                android:endY="492">
+                <item android:offset="0.0" android:color="#FF1A1D26" />
+                <item android:offset="0.55" android:color="#FF0E1016" />
+                <item android:offset="1.0" android:color="#FF07080C" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Cool Sapphire / Titanium Ambient Glow (glowT1) -->
+    <path android:pathData="M0,0H512V512H0Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="radial"
+                android:centerX="256"
+                android:centerY="200"
+                android:gradientRadius="220"
+                android:startColor="#298AB4F8"
+                android:endColor="#000E1016" />
+        </aapt:attr>
+    </path>
+</vector>

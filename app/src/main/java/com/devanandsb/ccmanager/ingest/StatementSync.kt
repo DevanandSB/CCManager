@@ -1,0 +1,1002 @@
+package com.devanandsb.ccmanager.ingest
+
+import android.content.Context
+import com.devanandsb.ccmanager.CardsApp
+import com.devanandsb.ccmanager.data.Card
+import com.devanandsb.ccmanager.data.ImportLog
+import com.devanandsb.ccmanager.data.Ledger
+import com.devanandsb.ccmanager.data.MailCrypt
+import com.devanandsb.ccmanager.data.Statement
+import com.devanandsb.ccmanager.data.isCredit
+import com.devanandsb.ccmanager.domain.CardNumbers
+import com.devanandsb.ccmanager.domain.Dates
+import com.devanandsb.ccmanager.domain.Issuers
+import com.devanandsb.ccmanager.reminders.Notifications
+import com.devanandsb.ccmanager.reminders.Reminders
+import java.time.LocalDate
+import java.time.temporal.ChronoUnit
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import java.util.Date
+
+data class SyncState(val running: Boolean = false, val message: String = "")
+
+/**
+ * Mail -> PDF -> text -> parsed statement -> encrypted DB. Shared by the daily worker and the
+ * manual "Sync now" button; a mutex keeps them from overlapping.
+ */
+object StatementSync {
+    private val mutex = Mutex()
+    private val _state = MutableStateFlow(SyncState())
+    val state: StateFlow<SyncState> = _state
+
+    suspend fun run(context: Context): String = runDetailed(context).message
+
+    /** [retryable]: the run failed on the network or mail server, so trying again later may work. */
+    class RunResult(val message: String, val retryable: Boolean)
+
+    suspend fun runDetailed(context: Context): RunResult = mutex.withLock {
+        _state.value = SyncState(true, "Connecting…")
+        try {
+            val runOut = try {
+                val res = withContext(Dispatchers.IO) { doRun(context) }
+                RunResult(res.summary, res.retryable)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: javax.mail.AuthenticationFailedException) {
+                RunResult("Sign-in failed. Check the email and app password.", false)
+            } catch (e: Exception) {
+                RunResult(
+                    "Sync failed. Check your connection and try again.",
+                    e is java.io.IOException || e is javax.mail.MessagingException,
+                )
+            }
+            withContext(NonCancellable) {
+                runCatching { CardsApp.from(context).repo.ledger.recordSync(runOut.message) }
+            }
+            _state.value = SyncState(false, runOut.message)
+            runOut
+        } finally {
+            // Cancelled or failed while recording: never leave the UI stuck on "Connecting…".
+            if (_state.value.running) _state.value = SyncState(false, "Sync stopped.")
+        }
+    }
+
+    /** Connects and reports which folder would be searched. */
+    suspend fun test(host: String, port: Int, user: String, password: String): String = withContext(Dispatchers.IO) {
+        try {
+            "Connected. Searching “${MailClient(host, port, user, password.replace(" ", "")).test()}”."
+        } catch (e: javax.mail.AuthenticationFailedException) {
+            "Sign-in failed. Gmail needs an app password, not your normal password."
+        } catch (_: Exception) {
+            "Couldn't connect. Check your email, app password, and internet connection."
+        }
+    }
+
+    private data class SyncSummary(
+        val summary: String,
+        val retryable: Boolean = false,
+        val authFailures: Int = 0,
+    )
+
+    private suspend fun doRun(context: Context): SyncSummary {
+        val app = CardsApp.from(context)
+        if (app.prefs.offlineOnlyMode) {
+            return SyncSummary("Offline-only mode is on.")
+        }
+        val ledger = app.repo.ledger
+        ledger.ensureSeeded()
+        val accounts = ledger.connectedMailSourcesOnce()
+        if (accounts.isEmpty()) return SyncSummary("Email sync isn't set up.")
+
+        val walletCards = app.repo.activeCards().filter { it.isCredit }
+        if (walletCards.isEmpty()) return SyncSummary("Add a credit card to your wallet first.")
+
+        val issuers = walletCards.map { Issuers.byName(it.issuer) }.distinct()
+        val learned = ledger.statementSenders()
+
+        Pdf.init(context)
+        val profileSrc = ledger.profileSourceOnce()
+        val profile = ledger.profile(profileSrc)
+
+        var imported = 0
+        var review = 0
+        var locked = 0
+        var skippedNotInWallet = 0
+        var problems = 0
+        var foundTotal = 0
+        var authFailures = 0
+        var retryableFailures = 0
+        val batchLatestByCard = HashMap<Long, Pair<Card, Statement>>()
+
+        accounts.forEachIndexed { index, src ->
+            val password = MailCrypt.dec(src.passwordEnc)
+            if (password == null || src.user.isBlank()) {
+                ledger.recordSync(src.id, "Email or app password missing.")
+                authFailures++
+                return@forEachIndexed
+            }
+            val extra = src.extraSenders.split(',').map { it.trim().lowercase() }.filter { it.isNotEmpty() }
+            val matchingLearned = learned.filter { s -> issuers.any { iss -> iss.senders.any { s.contains(it) } } || s in extra }
+            val exact = (issuers.flatMap { it.statementFrom } + matchingLearned + extra.filter { it.contains('@') }).distinct()
+            val domains = (issuers.flatMap { it.senders } + extra.filterNot { it.contains('@') }).distinct()
+            if (exact.isEmpty() && domains.isEmpty()) {
+                ledger.recordSync(src.id, "No known statement senders for wallet cards.")
+                return@forEachIndexed
+            }
+
+            val since = Date(System.currentTimeMillis() - src.lookbackDays * 86_400_000L)
+            val prefix = if (accounts.size > 1) "${src.user} (${index + 1}/${accounts.size}): " else ""
+            _state.value = SyncState(true, "${prefix}Searching mail…")
+
+            var acctImported = 0
+            var acctReview = 0
+            var acctLocked = 0
+            var acctSkipped = 0
+            var acctProblems = 0
+
+            try {
+                val client = MailClient(src.host, src.port, src.user, password)
+                val found = client.fetchStatements(since, exact, domains, skip = { key -> ledger.alreadySeen(key) }) { i, total, mail, failure ->
+                    _state.value = SyncState(true, "${prefix}Reading statement ${i + 1} of $total…")
+                    val res = if (failure != null) {
+                        logError(ledger, mail, failure) to null
+                    } else {
+                        processSafelyWithStatement(context, ledger, walletCards, profile, mail)
+                    }
+                    res.second?.let { (card, stmt) ->
+                        val prev = batchLatestByCard[card.id]?.second
+                        if (prev == null || stmt.statementEpochDay >= prev.statementEpochDay) {
+                            batchLatestByCard[card.id] = card to stmt
+                        }
+                    }
+                    when (res.first) {
+                        "imported" -> acctImported++
+                        "needs_review" -> acctReview++
+                        "locked" -> acctLocked++
+                        "not_in_wallet" -> acctSkipped++
+                        "duplicate" -> {}
+                        else -> acctProblems++
+                    }
+                }
+                foundTotal += found
+                imported += acctImported
+                review += acctReview
+                locked += acctLocked
+                skippedNotInWallet += acctSkipped
+                problems += acctProblems
+                val acctMsg = formatBatchSummary(found, acctImported, acctReview, acctLocked, acctSkipped, acctProblems)
+                ledger.recordSync(src.id, acctMsg)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: javax.mail.AuthenticationFailedException) {
+                authFailures++
+                ledger.recordSync(src.id, "Sign-in failed. Check email and app password.")
+            } catch (e: Exception) {
+                val netErr = e is java.io.IOException || e is javax.mail.MessagingException
+                if (netErr) retryableFailures++ else problems++
+                ledger.recordSync(
+                    src.id,
+                    "Sync failed. Check your connection and try again.",
+                )
+            }
+        }
+
+        // Notify at most ONCE per wallet card after all accounts finish, and only for its newest non-stale statement.
+        val today = LocalDate.now()
+        for ((card, stmt) in batchLatestByCard.values) {
+            val newestStoredDay = ledger.latestStatementEpochDayFor(card.id)
+            val dueDate = stmt.dueEpochDay?.let { LocalDate.ofEpochDay(it) }
+            val isLatest = newestStoredDay == null || stmt.statementEpochDay >= newestStoredDay
+            val isCurrentOrUpcoming = dueDate == null || !dueDate.isBefore(today.minusDays(1))
+            if (isLatest && isCurrentOrUpcoming) {
+                Reminders.suppressTodayDuplicate(context, card, stmt.dueEpochDay)
+                Notifications.showStatement(context, card, stmt)
+            }
+        }
+
+        if (authFailures == accounts.size) {
+            val msg = if (accounts.size == 1) "Sign-in failed. Check the email and app password."
+            else "Sign-in failed for all $authFailures connected Gmail accounts."
+            return SyncSummary(msg, retryable = false, authFailures = authFailures)
+        }
+        val summary = buildString {
+            append(formatBatchSummary(foundTotal, imported, review, locked, skippedNotInWallet, problems))
+            if (authFailures > 0) append(" ($authFailures account sign-in failed.)")
+        }
+        return SyncSummary(
+            summary = summary,
+            retryable = retryableFailures > 0 && imported == 0 && foundTotal == 0,
+            authFailures = authFailures,
+        )
+    }
+
+    private fun formatBatchSummary(
+        found: Int,
+        imported: Int,
+        review: Int,
+        locked: Int,
+        skippedNotInWallet: Int,
+        problems: Int,
+    ): String {
+        if (found == 0) return "No new statements."
+        val parts = buildList {
+            if (imported > 0) add("$imported imported")
+            if (review > 0) add("$review need review")
+            if (locked > 0) add("$locked need password")
+            if (skippedNotInWallet > 0) add("$skippedNotInWallet skipped (not in wallet)")
+            if (problems > 0) add("$problems couldn't be read")
+        }
+        return if (parts.isEmpty()) "Already up to date." else parts.joinToString(", ") + "."
+    }
+
+    private val sessionPasswords = HashMap<String, String>()
+
+    /** Pre-filled card metadata extracted from a statement PDF when its card isn't in the app yet. */
+    data class CardPrefillData(
+        val issuer: String,
+        val last4: String? = null,
+        val network: String? = null,
+        val nickname: String? = null,
+        val limitPaise: Long? = null,
+        val statementEpochDay: Long? = null,
+        val dueEpochDay: Long? = null,
+        val dueOffsetDays: Int? = null,
+        val totalDuePaise: Long? = null,
+    )
+
+    /** Result of fixing or importing one PDF: the outcome code and details for interactive flows. */
+    data class Outcome(
+        val code: String,
+        val message: String,
+        val statementId: Long? = null,
+        val key: String = "",
+        val matchedCardId: Long? = null,
+        val matchedCardName: String? = null,
+        val detectedIssuer: String? = null,
+        val detectedLast4: String? = null,
+        val sourceCardName: String? = null,
+        val statementEpochDay: Long? = null,
+        val ageDays: Long? = null,
+        val prefill: CardPrefillData? = null,
+    )
+
+    /** Retries a kept PDF with a typed password and/or a chosen card. */
+    suspend fun fix(
+        context: Context,
+        key: String,
+        password: String?,
+        cardId: Long?,
+        remember: Boolean,
+        applyToBank: Boolean = remember,
+        strictPreferredCard: Boolean = false,
+        allowOldStatement: Boolean = false,
+    ): Outcome = mutex.withLock {
+        withContext(Dispatchers.IO) {
+            val app = CardsApp.from(context)
+            val ledger = app.repo.ledger
+            val e = ledger.logEntry(key) ?: return@withContext Outcome("error", "That statement isn't in the list any more.")
+            val pdf = ledger.pendingPdf(key) ?: return@withContext Outcome("error", "The PDF isn't stored any more. Please upload it again.")
+            Pdf.init(context)
+            ledger.ensureSeeded()
+            val cards = app.repo.activeCards().filter { it.isCredit }
+            val mail = MailPdf(e.key, e.msgId, e.subject, e.sender, e.receivedAt, pdf.fileName, pdf.bytes)
+            val pw = password?.trim()?.takeIf { it.isNotEmpty() }
+            if (pw != null) sessionPasswords[key] = pw
+            val mailSrc = ledger.profileSourceOnce()
+            val profBlocked = ledger.profileRequiresAuth(mailSrc) && runCatching { ledger.profileOrThrow(mailSrc) }.isFailure
+            val prof = if (profBlocked) PdfProfile() else ledger.profile(mailSrc)
+            val preferredCard = cardId?.let { id -> cards.firstOrNull { it.id == id } }
+            val forced = if (strictPreferredCard) null else preferredCard
+            val r = processOne(
+                context = context,
+                ledger = ledger,
+                cards = cards,
+                profile = prof,
+                mail = mail,
+                extraPasswords = listOfNotNull(pw ?: sessionPasswords[key]),
+                forceCard = forced,
+                preferredCard = preferredCard,
+                allowOldStatement = allowOldStatement,
+                interactive = true,
+                notifyImmediately = true,
+            )
+            val matchedCard = r.card ?: preferredCard
+            if (pw != null && (remember || applyToBank) && r.outcome.code != "locked") {
+                val saveCard = if (remember) matchedCard else null
+                val bankLabel = matchedCard?.issuer?.takeIf { it.isNotBlank() && it != "Other" }
+                try {
+                    if (saveCard != null) {
+                        ledger.rememberPassword(pw, card = saveCard, requireAuth = false)
+                    } else if (applyToBank) {
+                        val label = bankLabel?.let { "$it statements" }.orEmpty()
+                        ledger.rememberPassword(
+                            pw,
+                            card = null,
+                            customLabel = label,
+                            requireAuth = false,
+                        )
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    // Do not fail or prompt authentication during statement import if a legacy profile key is locked.
+                }
+            }
+            if (cardId != null && r.outcome.code in setOf("imported", "needs_review") && e.sender.isNotBlank()) {
+                ledger.rememberSender(e.sender, cardId)
+            }
+            r.outcome
+        }
+    }
+
+    /** Completes a pending interactive import after the user confirms the target card, adds a card, or confirms an old statement. */
+    suspend fun confirmImport(
+        context: Context,
+        key: String,
+        cardId: Long,
+        allowOldStatement: Boolean = false,
+    ): Outcome = mutex.withLock {
+        withContext(Dispatchers.IO) {
+            val app = CardsApp.from(context)
+            val ledger = app.repo.ledger
+            val pdf = ledger.pendingPdf(key) ?: return@withContext Outcome("error", "The PDF isn't stored any more. Please upload it again.")
+            val e = ledger.logEntry(key)
+            Pdf.init(context)
+            ledger.ensureSeeded()
+            val cards = app.repo.activeCards().filter { it.isCredit }
+            val targetCard = cards.firstOrNull { it.id == cardId }
+                ?: return@withContext Outcome("error", "Couldn't find that card.")
+            val mail = MailPdf(
+                key = key,
+                msgId = e?.msgId.orEmpty(),
+                subject = e?.subject ?: pdf.fileName,
+                from = e?.sender.orEmpty(),
+                receivedAt = e?.receivedAt ?: System.currentTimeMillis(),
+                fileName = pdf.fileName,
+                bytes = pdf.bytes,
+            )
+            val mailSrc = ledger.profileSourceOnce()
+            val profBlocked = ledger.profileRequiresAuth(mailSrc) && runCatching { ledger.profileOrThrow(mailSrc) }.isFailure
+            val prof = if (profBlocked) PdfProfile() else ledger.profile(mailSrc)
+            val r = processOne(
+                context = context,
+                ledger = ledger,
+                cards = cards,
+                profile = prof,
+                mail = mail,
+                extraPasswords = listOfNotNull(sessionPasswords[key]),
+                forceCard = targetCard,
+                preferredCard = targetCard,
+                allowOldStatement = allowOldStatement,
+                interactive = true,
+                notifyImmediately = true,
+            )
+            if (r.outcome.code in setOf("imported", "needs_review") && e?.sender?.isNotBlank() == true) {
+                ledger.rememberSender(e.sender, cardId)
+            }
+            r.outcome
+        }
+    }
+
+    /** Discards a kept pending PDF and clears any in-memory session password when the user cancels a prompt. */
+    suspend fun discardPending(context: Context, key: String) = withContext(Dispatchers.IO) {
+        sessionPasswords.remove(key)
+        if (key.isNotBlank()) {
+            CardsApp.from(context).repo.ledger.dropPdf(key)
+        }
+    }
+
+    /** Imports a PDF picked from Files or shared from another app, through the same pipeline as email. */
+    suspend fun importFile(
+        context: Context,
+        fileName: String,
+        bytes: ByteArray,
+        preferredCardId: Long? = null,
+        allowOldStatement: Boolean = false,
+    ): Outcome = mutex.withLock {
+        withContext(Dispatchers.IO) {
+            val app = CardsApp.from(context)
+            val ledger = app.repo.ledger
+            Pdf.init(context)
+            ledger.ensureSeeded()
+            val cards = app.repo.activeCards().filter { it.isCredit }
+            val mail = MailPdf("file:" + Pdf.sha256(bytes), "", fileName, "", System.currentTimeMillis(), fileName, bytes)
+            val mailSrc = ledger.profileSourceOnce()
+            val profBlocked = ledger.profileRequiresAuth(mailSrc) && runCatching { ledger.profileOrThrow(mailSrc) }.isFailure
+            val prof = if (profBlocked) PdfProfile() else ledger.profile(mailSrc)
+            val preferredCard = preferredCardId?.let { id -> cards.firstOrNull { it.id == id } }
+            val r = processOne(
+                context = context,
+                ledger = ledger,
+                cards = cards,
+                profile = prof,
+                mail = mail,
+                preferredCard = preferredCard,
+                allowOldStatement = allowOldStatement,
+                interactive = true,
+                notifyImmediately = true,
+            )
+            r.outcome
+        }
+    }
+
+    private data class ProcessResult(val outcome: Outcome, val card: Card? = null, val statement: Statement? = null)
+
+    /**
+     * [processOne] for the sync loop: a PDF that throws (parser bug, out of memory) is logged as an error so
+     * it isn't fetched again on every sync (Retry failed brings it back), and the rest of the batch carries on.
+     */
+    private suspend fun processSafelyWithStatement(
+        context: Context,
+        ledger: Ledger,
+        cards: List<Card>,
+        profile: PdfProfile,
+        mail: MailPdf,
+    ): Pair<String, Pair<Card, Statement>?> =
+        try {
+            val r = processOne(context, ledger, cards, profile, mail, interactive = false, notifyImmediately = false)
+            val pair = if (r.card != null && r.statement != null) r.card to r.statement else null
+            r.outcome.code to pair
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            logError(ledger, mail, "Couldn't read this PDF.") to null
+        } catch (_: OutOfMemoryError) {
+            logError(ledger, mail, "Too large to read on this phone") to null
+        }
+
+    private suspend fun logError(ledger: Ledger, mail: MailPdf, detail: String): String {
+        ledger.log(ImportLog(mail.key, mail.msgId, mail.subject, mail.from, mail.receivedAt, "error", detail))
+        return "error"
+    }
+
+    private suspend fun processOne(
+        context: Context,
+        ledger: Ledger,
+        cards: List<Card>,
+        profile: PdfProfile,
+        mail: MailPdf,
+        extraPasswords: List<String> = emptyList(),
+        forceCard: Card? = null,
+        preferredCard: Card? = null,
+        allowOldStatement: Boolean = false,
+        interactive: Boolean = mail.key.startsWith("file:"),
+        notifyImmediately: Boolean = true,
+    ): ProcessResult {
+        suspend fun done(
+            outcome: String,
+            detail: String,
+            message: String,
+            statementId: Long? = null,
+            keep: Boolean = false,
+            matchedCardId: Long? = null,
+            matchedCardName: String? = null,
+            detectedIssuer: String? = null,
+            detectedLast4: String? = null,
+            sourceCardName: String? = null,
+            statementEpochDay: Long? = null,
+            ageDays: Long? = null,
+            prefill: CardPrefillData? = null,
+        ): ProcessResult {
+            ledger.log(ImportLog(mail.key, mail.msgId, mail.subject, mail.from, mail.receivedAt, outcome, detail, statementId))
+            if (keep) {
+                ledger.keepPdf(mail.key, mail.fileName, mail.bytes)
+            } else {
+                ledger.dropPdf(mail.key)
+                sessionPasswords.remove(mail.key)
+            }
+            return ProcessResult(
+                Outcome(
+                    code = outcome,
+                    message = message,
+                    statementId = statementId,
+                    key = mail.key,
+                    matchedCardId = matchedCardId,
+                    matchedCardName = matchedCardName,
+                    detectedIssuer = detectedIssuer,
+                    detectedLast4 = detectedLast4,
+                    sourceCardName = sourceCardName,
+                    statementEpochDay = statementEpochDay,
+                    ageDays = ageDays,
+                    prefill = prefill,
+                ),
+            )
+        }
+
+        val hash = Pdf.sha256(mail.bytes)
+        val existingByHash = ledger.statementByHash(hash)
+        if (existingByHash != null && cards.any { it.id == existingByHash.cardId }) {
+            return done("duplicate", "Already imported", "This statement is already there.")
+        }
+
+        // A card you picked for this sender before wins over guessing by bank.
+        val remembered = if (forceCard == null) ledger.cardForSender(mail.from)?.let { id -> cards.firstOrNull { it.id == id } } else null
+        val hintCard = forceCard ?: preferredCard ?: remembered
+        val issuer = hintCard?.let { Issuers.byName(it.issuer) } ?: Issuers.bySender(mail.from)
+        val issuerCards = forceCard?.let { listOf(it) }
+            ?: cards.filter { issuer != null && Issuers.sameIssuer(it.issuer, issuer.name) }.ifEmpty { cards }
+        val orderedLast4s = buildList {
+            preferredCard?.last4?.let { add(it) }
+            issuerCards.forEach { add(it.last4) }
+            cards.forEach { add(it.last4) }
+        }.distinct()
+        val candidates = (extraPasswords + Passwords.candidates(profile, orderedLast4s)).distinct()
+
+        val (text, pages) = when (
+            val r = Pdf.extractWithOcrFallback(
+                context = context,
+                bytes = mail.bytes,
+                candidates = candidates,
+                hasExplicitAttempt = extraPasswords.isNotEmpty(),
+            )
+        ) {
+            is Pdf.Result.Text -> r.text to r.pages
+            Pdf.Result.Locked -> return done(
+                "locked",
+                if (extraPasswords.isEmpty()) "Password-protected. Tap to enter the password." else "That password didn't work.",
+                if (extraPasswords.isEmpty()) "It's password-protected." else "That password didn't work.",
+                keep = true,
+            )
+            is Pdf.Result.Failed -> return done("error", r.reason, "Couldn't open the PDF.")
+        }
+        if (text.isBlank()) return done("unparsed", "No text in the PDF (scanned image?)", "There's no text in this PDF.")
+
+        // Mail date anchors statements that print dates without a year; a picked file has no useful date.
+        val received = if (mail.key.startsWith("file:")) null
+        else java.time.Instant.ofEpochMilli(mail.receivedAt).atZone(java.time.ZoneId.systemDefault()).toLocalDate()
+        val emailSummary = if (mail.bodyText.isNotBlank()) EmailSummaryParser.parse(mail.bodyText, received) else null
+
+        // Extract bank name and masked last-4 digits before full parsing.
+        val pdfIssuer = Issuers.detect(text)
+        val senderIssuer = Issuers.bySender(mail.from)?.name
+        val pdfLast4s = Text.allLast4s(text)
+        val candidateLast4s = pdfLast4s.ifEmpty { listOfNotNull(emailSummary?.last4) }
+        val effIssuer = Issuers.canonical(pdfIssuer ?: senderIssuer)
+        val safeRemembered = remembered?.takeIf { c ->
+            (effIssuer == null || Issuers.sameIssuer(c.issuer, effIssuer)) &&
+                (candidateLast4s.isEmpty() || c.last4 in candidateLast4s)
+        }
+
+        val card: Card? = if (forceCard != null) {
+            forceCard
+        } else if (interactive && preferredCard != null) {
+            val matchesPreferred = verifyStatementBelongsToCard(
+                card = preferredCard,
+                pdfIssuer = pdfIssuer,
+                senderIssuer = senderIssuer,
+                candidateLast4s = candidateLast4s,
+                text = text,
+                otherWalletCards = cards.filter { it.id != preferredCard.id },
+            )
+            if (matchesPreferred) {
+                preferredCard
+            } else {
+                val otherMatch = matchWalletCardStrict(
+                    walletCards = cards.filter { it.id != preferredCard.id },
+                    pdfIssuer = pdfIssuer,
+                    senderIssuer = senderIssuer,
+                    candidateLast4s = candidateLast4s,
+                    text = text,
+                    rememberedCard = safeRemembered,
+                )
+                if (otherMatch != null) {
+                    val label = "${otherMatch.nickname} (•• ${otherMatch.last4})"
+                    return done(
+                        outcome = "confirm_card_match",
+                        detail = "Statement matches $label instead of ${preferredCard.nickname}.",
+                        message = "Does this statement belong to $label?",
+                        keep = true,
+                        matchedCardId = otherMatch.id,
+                        matchedCardName = otherMatch.nickname,
+                        detectedIssuer = effIssuer ?: otherMatch.issuer,
+                        detectedLast4 = candidateLast4s.firstOrNull { it == otherMatch.last4 } ?: otherMatch.last4,
+                        sourceCardName = preferredCard.nickname,
+                    )
+                }
+                null
+            }
+        } else {
+            val strictMatch = matchWalletCardStrict(cards, pdfIssuer, senderIssuer, candidateLast4s, text, safeRemembered)
+            if (interactive && strictMatch != null && candidateLast4s.isEmpty() && cards.size > 1) {
+                // Bank matched only without a clear last-4; ask confirmation before populating.
+                val label = "${strictMatch.nickname} (•• ${strictMatch.last4})"
+                return done(
+                    outcome = "confirm_card_match",
+                    detail = "Statement appears to be for $label.",
+                    message = "Does this statement belong to $label?",
+                    keep = true,
+                    matchedCardId = strictMatch.id,
+                    matchedCardName = strictMatch.nickname,
+                    detectedIssuer = effIssuer ?: strictMatch.issuer,
+                    detectedLast4 = strictMatch.last4,
+                )
+            }
+            strictMatch
+        }
+
+        if (card == null) {
+            val hintBank = effIssuer?.let { "$it " } ?: ""
+            val hintLast4 = candidateLast4s.firstOrNull()
+            if (interactive) {
+                val prefill = extractCardPrefill(text, pages, effIssuer, candidateLast4s, received, emailSummary)
+                val cardDescriptor = buildString {
+                    if (prefill.issuer != "Other") append(prefill.issuer)
+                    prefill.last4?.let {
+                        if (isNotEmpty()) append(' ')
+                        append("•• ").append(it)
+                    }
+                }.ifBlank { "this card" }
+                val hasCardIdentity = effIssuer != null || candidateLast4s.isNotEmpty() || prefill.limitPaise != null || prefill.dueEpochDay != null
+                if (hasCardIdentity) {
+                    return done(
+                        outcome = "card_not_in_app",
+                        detail = "Card $cardDescriptor is not in your wallet.",
+                        message = if (preferredCard != null) {
+                            "This statement is for $cardDescriptor, not ${preferredCard.nickname} (•• ${preferredCard.last4}), and that card isn't in your wallet yet."
+                        } else {
+                            "This statement is for $cardDescriptor, which isn't in your wallet yet."
+                        },
+                        keep = true,
+                        detectedIssuer = prefill.issuer,
+                        detectedLast4 = prefill.last4,
+                        sourceCardName = preferredCard?.nickname,
+                        prefill = prefill,
+                    )
+                }
+                return done(
+                    outcome = "unmatched",
+                    detail = "Couldn't tell which ${hintBank}card this is for. Tap to pick it.",
+                    message = "Couldn't tell which card this is for.",
+                    keep = true,
+                )
+            } else {
+                return done(
+                    "not_in_wallet",
+                    "Card $hintBank${hintLast4?.let { "•• $it " } ?: ""}not in wallet — skipped without parsing.",
+                    "Card $hintBank${hintLast4?.let { "•• $it " } ?: ""}is not in your wallet.",
+                    keep = false,
+                )
+            }
+        }
+
+        val parser = Parsers.resolve(card.issuer, text)
+        val parsed = Parsers.mergeWithEmailSummary(parser.parse(text, received, pages), emailSummary, text)
+
+        val cardStatements = ledger.statementsOnce().filter { it.cardId == card.id }
+        val dup = findDuplicateStatement(
+            statements = cardStatements,
+            fileHash = hash,
+            cardId = card.id,
+            statementEpochDay = parsed.statementDate?.toEpochDay(),
+            totalDuePaise = parsed.totalDuePaise,
+        )
+        if (dup != null) {
+            return done("duplicate", "Already imported", "This statement is already there.")
+        }
+
+        val ageDays = statementAgeDays(parsed, card)
+        if (interactive && !allowOldStatement && ageDays != null && ageDays > OLD_STATEMENT_DAYS_THRESHOLD) {
+            val stmtDate = parsed.statementDate ?: parsed.dueDate?.minusDays(card.dueOffsetDays.toLong())
+            return done(
+                outcome = "confirm_old_statement",
+                detail = "Old statement ($ageDays days old).",
+                message = if (stmtDate != null) {
+                    "This is an old statement from ${Dates.long(stmtDate)} ($ageDays days old). Do you want to proceed?"
+                } else {
+                    "This is an old statement ($ageDays days old). Do you want to proceed?"
+                },
+                keep = true,
+                matchedCardId = card.id,
+                matchedCardName = "${card.nickname} (•• ${card.last4})",
+                detectedIssuer = card.issuer,
+                detectedLast4 = card.last4,
+                statementEpochDay = stmtDate?.toEpochDay(),
+                ageDays = ageDays,
+            )
+        }
+
+        val saved = ledger.importStatement(
+            card, parsed, java.time.Instant.ofEpochMilli(mail.receivedAt).atZone(java.time.ZoneId.systemDefault()).toLocalDate().toEpochDay(),
+            mail.msgId, hash, parser.name, text,
+        )
+
+        ledger.syncCardsWithLatestStatements(listOf(card.id))
+        val ok = saved.status == Ledger.STATUS_OK
+        if (notifyImmediately) {
+            val newestStoredDay = ledger.latestStatementEpochDayFor(card.id)
+            val dueDate = saved.dueEpochDay?.let { LocalDate.ofEpochDay(it) }
+            val isLatest = newestStoredDay == null || saved.statementEpochDay >= newestStoredDay
+            val isCurrentOrUpcoming = dueDate == null || !dueDate.isBefore(LocalDate.now().minusDays(1))
+            if (isLatest && isCurrentOrUpcoming) {
+                Reminders.suppressTodayDuplicate(context, card, saved.dueEpochDay)
+                Notifications.showStatement(context, card, saved)
+            }
+        }
+        val detailMsg = if (ok) "${parsed.lines.size} lines" else saved.note
+        val outcome = Outcome(
+            code = if (ok) "imported" else "needs_review",
+            message = if (ok) "Imported to ${card.nickname} (•• ${card.last4})." else "Imported to ${card.nickname} (•• ${card.last4}), check details.",
+            statementId = saved.id,
+            key = mail.key,
+            matchedCardId = card.id,
+            matchedCardName = card.nickname,
+        )
+        ledger.log(ImportLog(mail.key, mail.msgId, mail.subject, mail.from, mail.receivedAt, outcome.code, detailMsg, saved.id))
+        ledger.dropPdf(mail.key)
+        sessionPasswords.remove(mail.key)
+        return ProcessResult(outcome, card, saved)
+    }
+
+    internal const val OLD_STATEMENT_DAYS_THRESHOLD = 30L
+
+    /** Verifies whether the parsed PDF issuer & last-4 belong to [card]. */
+    internal fun verifyStatementBelongsToCard(
+        card: Card,
+        pdfIssuer: String?,
+        senderIssuer: String?,
+        candidateLast4s: List<String>,
+        text: String,
+        otherWalletCards: List<Card> = emptyList(),
+    ): Boolean {
+        val effIssuer = Issuers.canonical(pdfIssuer ?: senderIssuer)
+        if (effIssuer != null && !Issuers.sameIssuer(card.issuer, effIssuer)) {
+            return false
+        }
+        if (candidateLast4s.isNotEmpty()) {
+            return card.last4 in candidateLast4s
+        }
+        val headerText = text.lines().take(35).joinToString("\n")
+        val cardDigitsRx = Regex("(?<!\\d)${Regex.escape(card.last4)}(?!\\d)")
+        if (cardDigitsRx.containsMatchIn(text)) return true
+        val otherCardMentioned = otherWalletCards.any { other ->
+            Regex("(?<!\\d)${Regex.escape(other.last4)}(?!\\d)").containsMatchIn(headerText)
+        }
+        if (otherCardMentioned) return false
+        return effIssuer != null && otherWalletCards.none { Issuers.sameIssuer(it.issuer, card.issuer) }
+    }
+
+    /** Finds an existing statement duplicate by file hash OR matching card, statement date, and total due. */
+    internal fun findDuplicateStatement(
+        statements: List<Statement>,
+        fileHash: String,
+        cardId: Long?,
+        statementEpochDay: Long?,
+        totalDuePaise: Long?,
+    ): Statement? {
+        statements.firstOrNull { it.fileHash == fileHash }?.let { return it }
+        if (cardId != null && statementEpochDay != null) {
+            statements.firstOrNull { s ->
+                s.cardId == cardId &&
+                    s.statementEpochDay == statementEpochDay &&
+                    (totalDuePaise == null || s.totalDuePaise == null || s.totalDuePaise == totalDuePaise)
+            }?.let { return it }
+        }
+        return null
+    }
+
+    /** Returns how many days old the statement is relative to [today], or null if its date couldn't be read. */
+    internal fun statementAgeDays(parsed: ParsedStatement, card: Card? = null, today: LocalDate = LocalDate.now()): Long? {
+        val stmtDate = parsed.statementDate
+            ?: parsed.dueDate?.minusDays((card?.dueOffsetDays ?: 20).toLong())
+            ?: return null
+        return ChronoUnit.DAYS.between(stmtDate, today)
+    }
+
+    internal fun isOldStatement(parsed: ParsedStatement, card: Card? = null, today: LocalDate = LocalDate.now()): Boolean {
+        val age = statementAgeDays(parsed, card, today) ?: return false
+        return age > OLD_STATEMENT_DAYS_THRESHOLD
+    }
+
+    /** Extracts bank, last4, network, product name, limit, billing/due dates and pending due from a PDF. */
+    internal fun extractCardPrefill(
+        text: String,
+        pages: List<PageLayout> = emptyList(),
+        detectedIssuer: String? = Issuers.detect(text),
+        candidateLast4s: List<String> = Text.allLast4s(text),
+        received: LocalDate? = null,
+        emailSummary: EmailSummary? = null,
+    ): CardPrefillData {
+        val issuer = Issuers.canonical(detectedIssuer) ?: "Other"
+        val parser = Parsers.resolve(issuer, text)
+        val parsed = Parsers.mergeWithEmailSummary(parser.parse(text, received, pages), emailSummary, text)
+        val last4 = candidateLast4s.firstOrNull() ?: parsed.last4
+        val network = detectNetworkFromText(issuer, text)
+        val variant = detectProductVariant(issuer, text)
+        val nickname = when {
+            variant == null -> if (issuer == "Other") null else "$issuer Credit Card"
+            issuer == "Other" -> variant
+            variant.contains(issuer.substringBefore(' '), ignoreCase = true) -> variant
+            else -> "$issuer $variant"
+        }
+        val stmtDay = parsed.statementDate?.toEpochDay()
+        val dueDay = parsed.dueDate?.toEpochDay()
+        val gap = if (parsed.statementDate != null && parsed.dueDate != null) {
+            ChronoUnit.DAYS.between(parsed.statementDate, parsed.dueDate).toInt().takeIf { it in 0..60 }
+        } else null
+        return CardPrefillData(
+            issuer = issuer,
+            last4 = last4,
+            network = network,
+            nickname = nickname,
+            limitPaise = parsed.creditLimitPaise?.takeIf { it > 0L },
+            statementEpochDay = stmtDay,
+            dueEpochDay = dueDay,
+            dueOffsetDays = gap,
+            totalDuePaise = parsed.totalDuePaise?.takeIf { it > 0L },
+        )
+    }
+
+    internal fun detectNetworkFromText(issuer: String, text: String): String? {
+        if (Issuers.sameIssuer(issuer, "Amex")) return "Amex"
+        val header = text.lines().take(50).joinToString("\n")
+        Regex("\\b(\\d{4,6})[Xx*\\s-]{2,}\\d{4}\\b").find(header)?.groupValues?.getOrNull(1)?.let { bin ->
+            CardNumbers.detectNetwork(bin)?.let { return it }
+        }
+        val lowHeader = header.lowercase()
+        return when {
+            Regex("\\brupay\\b").containsMatchIn(lowHeader) -> "RuPay"
+            Regex("\\bdiners(?:\\s+club)?\\b").containsMatchIn(lowHeader) -> "Diners"
+            Regex("\\bmaster\\s*card\\b").containsMatchIn(lowHeader) -> "Mastercard"
+            Regex("\\bvisa\\b").containsMatchIn(lowHeader) -> "Visa"
+            Regex("\\bamerican\\s+express\\b").containsMatchIn(lowHeader) -> "Amex"
+            else -> null
+        }
+    }
+
+    private fun detectProductVariant(issuer: String, text: String): String? {
+        val header = text.lines().take(30).joinToString(" ").lowercase()
+        val variants = PRODUCT_VARIANTS_BY_ISSUER[issuer].orEmpty() + GENERIC_PRODUCT_VARIANTS
+        return variants.firstOrNull { (_, keywords) ->
+            keywords.any { kw -> Regex("\\b${Regex.escape(kw)}\\b").containsMatchIn(header) }
+        }?.first
+    }
+
+    private val GENERIC_PRODUCT_VARIANTS = listOf(
+        "Millennia" to listOf("millennia"),
+        "Regalia Gold" to listOf("regalia gold"),
+        "Regalia" to listOf("regalia"),
+        "Infinia" to listOf("infinia"),
+        "Diners Club Black" to listOf("diners club black", "diners black"),
+        "Diners Club Privilege" to listOf("diners club privilege", "diners privilege"),
+        "Tata Neu Infinity" to listOf("tata neu infinity", "neu infinity"),
+        "Tata Neu Plus" to listOf("tata neu plus", "neu plus"),
+        "Swiggy" to listOf("swiggy"),
+        "Amazon Pay" to listOf("amazon pay", "apay"),
+        "Sapphiro" to listOf("sapphiro"),
+        "Rubyx" to listOf("rubyx"),
+        "Coral" to listOf("coral"),
+        "Emeralde" to listOf("emeralde"),
+        "SimplyCLICK" to listOf("simplyclick", "simply click"),
+        "SimplySAVE" to listOf("simplysave", "simply save"),
+        "Cashback" to listOf("cashback"),
+        "Magnus" to listOf("magnus"),
+        "Atlas" to listOf("atlas"),
+        "ACE" to listOf("ace"),
+        "Flipkart" to listOf("flipkart"),
+        "Airtel" to listOf("airtel"),
+        "Scapia" to listOf("scapia"),
+        "Jupiter Edge+" to listOf("jupiter edge", "edge+"),
+        "ixigo" to listOf("ixigo"),
+        "Zenith+" to listOf("zenith+", "zenith plus"),
+        "Zenith" to listOf("zenith"),
+        "Roarbank" to listOf("roarbank", "roar bank"),
+        "Slice" to listOf("slice"),
+        "OneCard" to listOf("onecard", "one card"),
+    )
+
+    private val PRODUCT_VARIANTS_BY_ISSUER = mapOf(
+        "HDFC Bank" to listOf(
+            "Regalia Gold" to listOf("regalia gold"),
+            "Infinia" to listOf("infinia"),
+            "Millennia" to listOf("millennia"),
+            "Tata Neu Infinity" to listOf("tata neu infinity"),
+            "Tata Neu Plus" to listOf("tata neu plus"),
+            "Swiggy" to listOf("swiggy"),
+            "MoneyBack+" to listOf("moneyback+", "moneyback"),
+            "IndianOil" to listOf("indianoil", "indian oil"),
+            "Marriott Bonvoy" to listOf("marriott", "bonvoy"),
+            "Freedom" to listOf("freedom"),
+            "Biz Black" to listOf("biz black"),
+            "Biz Power" to listOf("biz power"),
+        ),
+        "ICICI Bank" to listOf(
+            "Amazon Pay" to listOf("amazon pay"),
+            "Sapphiro" to listOf("sapphiro"),
+            "Rubyx" to listOf("rubyx"),
+            "Coral" to listOf("coral"),
+            "Emeralde" to listOf("emeralde"),
+            "MakeMyTrip" to listOf("makemytrip"),
+            "HPCL Super Saver" to listOf("hpcl", "super saver"),
+            "Platinum" to listOf("platinum"),
+        ),
+        "SBI Card" to listOf(
+            "SimplyCLICK" to listOf("simplyclick", "simply click"),
+            "SimplySAVE" to listOf("simplysave", "simply save"),
+            "Cashback" to listOf("cashback"),
+            "BPCL Octane" to listOf("octane", "bpcl"),
+            "IRCTC" to listOf("irctc"),
+            "Aurum" to listOf("aurum"),
+            "Elite" to listOf("elite"),
+            "Prime" to listOf("prime"),
+            "Pulse" to listOf("pulse"),
+        ),
+        "Axis Bank" to listOf(
+            "Magnus" to listOf("magnus"),
+            "Atlas" to listOf("atlas"),
+            "Airtel" to listOf("airtel"),
+            "Flipkart" to listOf("flipkart"),
+            "Select" to listOf("select"),
+            "Privilege" to listOf("privilege"),
+            "Reserve" to listOf("reserve"),
+            "ACE" to listOf("ace"),
+            "Neo" to listOf("neo"),
+        ),
+        "Amex" to listOf(
+            "Platinum Travel" to listOf("platinum travel"),
+            "Membership Rewards" to listOf("membership rewards", "mrcc"),
+            "Platinum Charge" to listOf("platinum charge"),
+            "Platinum Reserve" to listOf("platinum reserve"),
+            "Gold Charge" to listOf("gold card", "gold charge"),
+            "SmartEarn" to listOf("smartearn", "smart earn"),
+        ),
+    )
+
+    /**
+     * Strictly matches a PDF statement to an active credit card in the wallet without ever falling back
+     * to another bank or another card variant of the same bank when last-4 digits disagree.
+     */
+    internal fun matchWalletCardStrict(
+        walletCards: List<Card>,
+        pdfIssuer: String?,
+        senderIssuer: String?,
+        candidateLast4s: List<String>,
+        text: String,
+        rememberedCard: Card? = null,
+    ): Card? {
+        if (walletCards.isEmpty()) return null
+        val detectedIssuer = pdfIssuer ?: senderIssuer
+        var pool = if (detectedIssuer != null) {
+            walletCards.filter { Issuers.sameIssuer(it.issuer, detectedIssuer) }
+        } else {
+            walletCards
+        }
+        // If pdfIssuer and senderIssuer disagree (e.g. a secondary bank name appeared inside the PDF),
+        // also check senderIssuer if the wallet has a card from senderIssuer whose last4 matches the PDF.
+        if (pool.isEmpty() && senderIssuer != null && pdfIssuer != null && !Issuers.sameIssuer(senderIssuer, pdfIssuer)) {
+            val senderPool = walletCards.filter { Issuers.sameIssuer(it.issuer, senderIssuer) }
+            val senderMatchesLast4 = candidateLast4s.isNotEmpty() && senderPool.any { it.last4 in candidateLast4s }
+            if (senderMatchesLast4) pool = senderPool
+        }
+        // If we know the statement's bank and the user has no wallet card from that bank, reject immediately.
+        if (detectedIssuer != null && pool.isEmpty()) return null
+
+        if (candidateLast4s.isNotEmpty()) {
+            val matched = candidateLast4s.mapNotNull { l4 -> pool.singleOrNull { it.last4 == l4 } }.distinctBy { it.id }
+            if (matched.size == 1) return matched[0]
+            if (matched.size > 1) {
+                val headerLast4s = Text.allLast4s(text.lines().take(35).joinToString("\n"))
+                val headerMatched = headerLast4s.mapNotNull { l4 -> matched.singleOrNull { it.last4 == l4 } }.distinctBy { it.id }
+                if (headerMatched.size == 1) return headerMatched[0]
+                if (rememberedCard != null && matched.any { it.id == rememberedCard.id }) return rememberedCard
+            }
+            return null
+        }
+
+        // Only when the PDF exposes zero masked last-4 patterns do we inspect standalone digits / single-card issuer.
+        val headerText = text.lines().take(35).joinToString("\n")
+        val headerMentions = pool.filter { c -> Regex("(?<!\\d)${c.last4}(?!\\d)").containsMatchIn(headerText) }
+        if (headerMentions.size == 1) return headerMentions[0]
+        val allMentions = pool.filter { c -> Regex("(?<!\\d)${c.last4}(?!\\d)").containsMatchIn(text) }
+        if (allMentions.size == 1) return allMentions[0]
+        if (pdfIssuer != null && pool.size == 1) return pool[0]
+        if (rememberedCard != null && pool.any { it.id == rememberedCard.id }) return rememberedCard
+        return null
+    }
+}

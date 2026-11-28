@@ -1,0 +1,103 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="512"
+    android:viewportHeight="512">
+    <group
+        android:pivotX="256"
+        android:pivotY="256"
+        android:scaleX="0.93"
+        android:scaleY="0.93"
+        android:translateY="-5">
+        <!-- Abstract Stacked Cardholder Tiers (Sapphire + Frosted Platinum) -->
+        <path android:pathData="M156,156 C156,138 170,124 188,124 H324 C342,124 356,138 356,156 V174 H156 V156 Z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:type="linear"
+                    android:startX="156"
+                    android:startY="124"
+                    android:endX="356"
+                    android:endY="174">
+                    <item android:offset="0.0" android:color="#A660A5FA" />
+                    <item android:offset="1.0" android:color="#733B82F6" />
+                </gradient>
+            </aapt:attr>
+        </path>
+
+        <path android:pathData="M136,190 C136,172 150,158 168,158 H344 C362,158 376,172 376,190 V214 H136 V190 Z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:type="linear"
+                    android:startX="136"
+                    android:startY="158"
+                    android:endX="376"
+                    android:endY="214">
+                    <item android:offset="0.0" android:color="#D9E2E8F0" />
+                    <item android:offset="1.0" android:color="#B394A3B8" />
+                </gradient>
+            </aapt:attr>
+        </path>
+
+        <!-- Sculpted Titanium Vault Sleeve -->
+        <path
+            android:pathData="M112,224 C112,204 128,188 148,188 H196 C206,188 214,194 218,202 C226,218 240,226 256,226 C272,226 286,218 294,202 C298,194 306,188 316,188 H364 C384,188 400,204 400,224 V344 C400,374 376,398 346,398 H166 C136,398 112,374 112,344 V224 Z"
+            android:strokeWidth="8"
+            android:strokeLineJoin="round">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:type="linear"
+                    android:startX="256"
+                    android:startY="190"
+                    android:endX="256"
+                    android:endY="400">
+                    <item android:offset="0.0" android:color="#FF202430" />
+                    <item android:offset="1.0" android:color="#FF0C0E14" />
+                </gradient>
+            </aapt:attr>
+            <aapt:attr name="android:strokeColor">
+                <gradient
+                    android:type="linear"
+                    android:startX="120"
+                    android:startY="120"
+                    android:endX="392"
+                    android:endY="400">
+                    <item android:offset="0.0" android:color="#FFFFFFFF" />
+                    <item android:offset="0.45" android:color="#FFD4DAE6" />
+                    <item android:offset="1.0" android:color="#FF7F889B" />
+                </gradient>
+            </aapt:attr>
+        </path>
+
+        <!-- Minimalist Biometric Lock Core -->
+        <path android:pathData="M234,294 a22,22 0 1,0 44,0 a22,22 0 1,0 -44,0">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:type="linear"
+                    android:startX="120"
+                    android:startY="120"
+                    android:endX="392"
+                    android:endY="400">
+                    <item android:offset="0.0" android:color="#FFFFFFFF" />
+                    <item android:offset="0.45" android:color="#FFD4DAE6" />
+                    <item android:offset="1.0" android:color="#FF7F889B" />
+                </gradient>
+            </aapt:attr>
+        </path>
+        <path android:pathData="M247,306 L242,338 C241.5,341 243.8,344 246.8,344 H265.2 C268.2,344 270.5,341 270,338 L265,306 Z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:type="linear"
+                    android:startX="120"
+                    android:startY="120"
+                    android:endX="392"
+                    android:endY="400">
+                    <item android:offset="0.0" android:color="#FFFFFFFF" />
+                    <item android:offset="0.45" android:color="#FFD4DAE6" />
+                    <item android:offset="1.0" android:color="#FF7F889B" />
+                </gradient>
+            </aapt:attr>
+        </path>
+    </group>
+</vector>

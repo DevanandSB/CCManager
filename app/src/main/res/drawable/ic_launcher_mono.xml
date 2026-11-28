@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="512"
+    android:viewportHeight="512">
+    <group
+        android:pivotX="256"
+        android:pivotY="256"
+        android:scaleX="0.93"
+        android:scaleY="0.93"
+        android:translateY="-5">
+        <!-- Back cardholder tier -->
+        <path
+            android:fillColor="#99FFFFFF"
+            android:pathData="M156,156 C156,138 170,124 188,124 H324 C342,124 356,138 356,156 V174 H156 V156 Z" />
+        <!-- Front cardholder tier -->
+        <path
+            android:fillColor="#CCFFFFFF"
+            android:pathData="M136,184 C136,168 150,158 168,158 H344 C362,158 376,168 376,184 V194 H316 C304,194 295,200 290,210 C282,223 270,230 256,230 C242,230 230,223 222,210 C217,200 208,194 196,194 H136 V184 Z" />
+        <!-- Sculpted Vault Sleeve with biometric lock core cutout -->
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:fillType="evenOdd"
+            android:pathData="M112,224 C112,204 128,188 148,188 H196 C206,188 214,194 218,202 C226,218 240,226 256,226 C272,226 286,218 294,202 C298,194 306,188 316,188 H364 C384,188 400,204 400,224 V344 C400,374 376,398 346,398 H166 C136,398 112,374 112,344 V224 Z
+                M234,294 a22,22 0 1,0 44,0 a22,22 0 1,0 -44,0
+                M247,306 L242,338 C241.5,341 243.8,344 246.8,344 H265.2 C268.2,344 270.5,341 270,338 L265,306 Z" />
+    </group>
+</vector>
