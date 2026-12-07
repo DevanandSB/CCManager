@@ -22,7 +22,10 @@ fun ReplacePinDialog(card: Card, pinned: List<Card>, onReplace: (Long) -> Unit, 
         onDismissRequest = onDismiss,
         shape = RoundedCornerShape(28.dp),
         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-        title = { Text("Replace a pinned card", style = MaterialTheme.typography.titleLarge) },
+        title = {
+            SecureDialogWindow()
+            Text("Replace a pinned card", style = MaterialTheme.typography.titleLarge)
+        },
         text = {
             Column {
                 Text(

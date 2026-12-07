@@ -9,6 +9,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PersistableBundle
 import android.widget.Toast
+import com.devanandsb.ccmanager.CardsApp
 import java.util.UUID
 
 private const val CLIP_TOKEN_KEY = "com.devanandsb.ccmanager.CLIP_TOKEN"
@@ -17,6 +18,8 @@ private const val DEFAULT_CLIPBOARD_CLEAR_MS = 30_000L
 /**
  * Copies sensitive text with Android's sensitive-clipboard flag (hides previews and prevents
  * cross-device clipboard sync) and automatically clears it after [clearAfterMs] unless replaced.
+ *
+ * When Complete Data Lockdown is active, clipboard egress is blocked entirely.
  */
 fun copySensitiveText(
     context: Context,
@@ -26,6 +29,13 @@ fun copySensitiveText(
     toastMessage: String? = "$label copied!",
 ) {
     val cm = context.getSystemService(ClipboardManager::class.java) ?: return
+    val lockdown = runCatching { CardsApp.from(context).prefs.completeDataLockdown }.getOrDefault(false)
+    if (lockdown) {
+        if (Build.VERSION.SDK_INT >= 28) cm.clearPrimaryClip()
+        else cm.setPrimaryClip(ClipData.newPlainText("", ""))
+        Toast.makeText(context, "Copy blocked by Complete Data Lockdown", Toast.LENGTH_SHORT).show()
+        return
+    }
     val token = UUID.randomUUID().toString()
     val clip = ClipData.newPlainText(label, text)
     clip.description.extras = PersistableBundle().apply {

@@ -1,10 +1,10 @@
 package com.devanandsb.ccmanager.data
 
 import android.content.Context
-import androidx.core.content.edit
+import com.devanandsb.ccmanager.security.EncryptedStateStore
 
 class Prefs(context: Context) {
-    private val sp = context.getSharedPreferences("duely_settings", Context.MODE_PRIVATE)
+    private val sp = EncryptedStateStore.get(context, "prefs", legacyPrefsName = "duely_settings")
 
     /** Seconds in background before the app locks again. -1 = only when closed, 0 = immediately. */
     var lockTimeoutSec: Int
@@ -20,6 +20,26 @@ class Prefs(context: Context) {
     var offlineOnlyMode: Boolean
         get() = sp.getBoolean("offline_only_mode", false)
         set(v) = sp.edit { putBoolean("offline_only_mode", v) }
+
+    /**
+     * Complete Data Lockdown: blocks all data entering or leaving the app (network sync,
+     * Play Integrity requests, OTA updates, PDF/file imports, backups, clipboard copy, and alerts).
+     */
+    var completeDataLockdown: Boolean
+        get() = sp.getBoolean("complete_data_lockdown", false)
+        set(v) = sp.edit { putBoolean("complete_data_lockdown", v) }
+
+    /** True when any network egress/ingress is prohibited. */
+    val isNetworkBlocked: Boolean
+        get() = completeDataLockdown || offlineOnlyMode
+
+    /**
+     * Allow screenshots and screen recording across app windows.
+     * Off by default so sensitive card numbers and statements remain protected.
+     */
+    var allowScreenshots: Boolean
+        get() = sp.getBoolean("allow_screenshots", false)
+        set(v) = sp.edit { putBoolean("allow_screenshots", v) }
 
     var defaultLeads: String
         get() = sp.getString("default_leads", "5,2,0") ?: "5,2,0"

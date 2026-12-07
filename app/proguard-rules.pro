@@ -2,6 +2,27 @@
 -keep class net.zetetic.database.** { *; }
 -dontwarn net.zetetic.**
 
+# AndroidX BiometricPrompt & FragmentActivity CryptoObject callbacks
+-keep class androidx.biometric.** { *; }
+-keepclassmembers class androidx.biometric.** { *; }
+
+# Google Play Integrity API
+-keep class com.google.android.play.core.integrity.** { *; }
+-dontwarn com.google.android.play.core.integrity.**
+
+# Security & Keystore layer (preserve public contracts and DTOs under R8 full mode)
+-keep class com.devanandsb.ccmanager.security.HardwareKeyManager { *; }
+-keep class com.devanandsb.ccmanager.security.HardwareSecurityTier { *; }
+-keep class com.devanandsb.ccmanager.security.HardwareSecurityException { *; }
+-keep class com.devanandsb.ccmanager.security.TransactionSigner { *; }
+-keep class com.devanandsb.ccmanager.security.SigningChallenge { *; }
+-keep class com.devanandsb.ccmanager.security.SignedPayload { *; }
+-keep class com.devanandsb.ccmanager.security.SignerResult { *; }
+-keep class com.devanandsb.ccmanager.security.SecurityGuard { *; }
+-keep class com.devanandsb.ccmanager.security.RuntimeIntegrityReport { *; }
+-keep class com.devanandsb.ccmanager.security.IntegrityTokenResult { *; }
+-keep class com.devanandsb.ccmanager.ui.SecureCardViewModel { *; }
+
 # JavaMail loads providers and handlers by name from META-INF.
 -keep class com.sun.mail.** { *; }
 -keep class javax.mail.** { *; }

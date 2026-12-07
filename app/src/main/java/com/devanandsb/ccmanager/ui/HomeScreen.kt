@@ -1,13 +1,12 @@
 package com.devanandsb.ccmanager.ui
 
-import androidx.compose.foundation.border
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -19,9 +18,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -30,17 +29,19 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -55,6 +56,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
@@ -66,6 +68,8 @@ import com.devanandsb.ccmanager.domain.Billing
 import com.devanandsb.ccmanager.domain.CardWithDue
 import com.devanandsb.ccmanager.domain.Dates
 import com.devanandsb.ccmanager.domain.Money
+import com.devanandsb.ccmanager.security.DeviceSecurityProfile
+import com.devanandsb.ccmanager.security.ProtectionLevel
 import kotlinx.coroutines.launch
 
 /** Bottom clearance for scrolling content. */
@@ -76,6 +80,8 @@ val FloatingBarClearance = 28.dp
 fun HomeScreen(
     cards: List<CardWithDue>?,
     deviceSecure: Boolean,
+    completeDataLockdown: Boolean = false,
+    securityProfile: DeviceSecurityProfile = DeviceSecurityProfile.previewDefault(),
     onOpen: (Long) -> Unit,
     onAdd: () -> Unit,
     onAddWith: (String?) -> Unit = { onAdd() },
@@ -95,7 +101,6 @@ fun HomeScreen(
     LaunchedEffect(locked) { if (locked) { sheetFor = null; replacing = null } }
 
     val replaySplash = LocalReplaySplash.current
-    val personalizeOwner = LocalPersonalizeOwner.current
     val ownerName = LocalOwnerName.current
     val topBarEyebrow = timeOfDayGreeting().uppercase()
 
@@ -112,13 +117,6 @@ fun HomeScreen(
                     )
                 },
                 actions = {
-                    if (personalizeOwner != null) {
-                        VaultIconButton(
-                            icon = Icons.Outlined.Person,
-                            contentDescription = "Edit profile name",
-                            onClick = personalizeOwner,
-                        )
-                    }
                     VaultIconButton(
                         icon = Icons.Outlined.Settings,
                         contentDescription = "Settings",
@@ -141,6 +139,10 @@ fun HomeScreen(
                 cards.isEmpty() -> EmptyVaultStage(
                     ownerName = ownerName,
                     deviceSecure = deviceSecure,
+                    completeDataLockdown = completeDataLockdown,
+                    securityProfile = securityProfile,
+                    onInspectSecurity = replaySplash,
+                    onOpenSettings = onSettings,
                     onAddWith = onAddWith,
                 )
                 else -> {
@@ -157,6 +159,14 @@ fun HomeScreen(
                         ),
                         verticalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
+                        if (completeDataLockdown) {
+                            item("lockdown_banner") {
+                                Box(Modifier.padding(horizontal = Gutter)) {
+                                    DataLockdownBanner(onClick = onSettings)
+                                }
+                            }
+                        }
+
                         if (!deviceSecure) {
                             item("lock_warning") {
                                 Box(Modifier.padding(horizontal = Gutter)) { LockWarning() }
@@ -214,9 +224,12 @@ fun HomeScreen(
                             else CardFace(cw, ownShadow = true, modifier = mod)
                         }
 
-                        if (credit.isNotEmpty()) {
-                            item("upcoming_section") {
-                                UpcomingCarousel(credit, onOpen)
+                        item("security_footer") {
+                            Box(Modifier.padding(horizontal = Gutter, vertical = 4.dp)) {
+                                SecurityProtectionFooter(
+                                    profile = securityProfile,
+                                    onClick = replaySplash,
+                                )
                             }
                         }
                     }
@@ -231,6 +244,7 @@ fun HomeScreen(
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
             shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
         ) {
+            SecureDialogWindow()
             Row(Modifier.padding(horizontal = 24.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 BankBadge(cw.card.issuer, size = 44.dp)
                 Column(Modifier.padding(start = 14.dp)) {
@@ -354,6 +368,10 @@ private fun WealthEditorialHeader(credit: List<CardWithDue>, onOpen: (Long) -> U
 private fun EmptyVaultStage(
     ownerName: String,
     deviceSecure: Boolean,
+    completeDataLockdown: Boolean,
+    securityProfile: DeviceSecurityProfile,
+    onInspectSecurity: (() -> Unit)?,
+    onOpenSettings: () -> Unit,
     onAddWith: (String?) -> Unit,
 ) {
     val hasCustomName = remember(ownerName) { isCustomOwnerName(ownerName) }
@@ -377,6 +395,10 @@ private fun EmptyVaultStage(
             ),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
+        if (completeDataLockdown) {
+            DataLockdownBanner(onClick = onOpenSettings)
+            Spacer(Modifier.height(14.dp))
+        }
         if (!deviceSecure) {
             LockWarning()
             Spacer(Modifier.height(14.dp))
@@ -395,35 +417,101 @@ private fun EmptyVaultStage(
         )
         Spacer(Modifier.height(8.dp))
         Text(
-            "See due dates clearly, read monthly statements, and keep card numbers locked on your device.",
+            "Track due dates, statements, and card details privately on your phone.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
             modifier = Modifier.padding(horizontal = 8.dp),
         )
-        Spacer(Modifier.height(24.dp))
+        Spacer(Modifier.height(22.dp))
         CardLaunchpadDock(onAddWith)
-        Spacer(Modifier.height(18.dp))
-        val isDark = LocalIsDark.current
-        val pillBg = if (isDark) MaterialTheme.colorScheme.surfaceContainer else MaterialTheme.colorScheme.surfaceContainerLowest
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.fillMaxWidth(),
+        Spacer(Modifier.height(20.dp))
+        SecurityProtectionFooter(
+            profile = securityProfile,
+            onClick = onInspectSecurity,
+        )
+    }
+}
+
+@Composable
+private fun SecurityProtectionFooter(
+    profile: DeviceSecurityProfile,
+    onClick: (() -> Unit)?,
+) {
+    val accent = if (profile.isHardwareBacked) Good else Amber
+    val icon = when (profile.level) {
+        ProtectionLevel.HARDWARE_CHIP -> Icons.Outlined.Memory
+        ProtectionLevel.HARDWARE_TEE -> Icons.Filled.VerifiedUser
+        ProtectionLevel.SOFTWARE -> Icons.Outlined.Shield
+    }
+
+    Box(
+        modifier = Modifier.fillMaxWidth(),
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(
+            modifier = Modifier
+                .clip(CircleShape)
+                .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            listOf("Offline vault", "Bill reminders", "Statement reader", "One-tap reveal").forEach { tag ->
-                Surface(
-                    shape = CircleShape,
-                    color = pillBg,
-                    modifier = Modifier.border(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f), CircleShape),
-                ) {
-                    Text(
-                        tag,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                    )
-                }
+            Icon(
+                imageVector = icon,
+                contentDescription = profile.badgeLabel,
+                tint = accent,
+                modifier = Modifier.size(14.dp),
+            )
+            Text(
+                text = profile.badgeLabel,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun DataLockdownBanner(onClick: () -> Unit) {
+    VaultCardContainer(
+        shape = RoundedCornerShape(16.dp),
+        borderColor = Amber.copy(alpha = 0.55f),
+        onClick = onClick,
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(32.dp)
+                    .clip(CircleShape)
+                    .background(Amber.copy(alpha = 0.16f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Shield,
+                    contentDescription = "Complete Data Lockdown active",
+                    tint = Amber,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = "Complete Data Lockdown active",
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = "No data can enter or leave CC Manager · Tap to manage",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
     }
@@ -436,94 +524,6 @@ private fun LockWarning() {
             "No screen lock is set. Set a PIN, pattern or fingerprint in phone settings to lock CC Manager.",
             style = MaterialTheme.typography.bodyMedium,
         )
-    }
-}
-
-@Composable
-private fun UpcomingCarousel(cards: List<CardWithDue>, onOpen: (Long) -> Unit) {
-    val next = remember(cards) {
-        cards.filter { it.card.billingSet && !(it.due.lastCyclePaid && it.card.outstandingPaise <= 0L) }.sortedBy { it.due.dueDate }.take(6)
-    }
-    if (next.isEmpty()) return
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = Gutter),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text(
-                "Upcoming bills",
-                style = MaterialTheme.typography.titleLarge,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-            Text(
-                "${next.size} due soon",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        LazyRow(
-            contentPadding = PaddingValues(horizontal = Gutter),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            items(next, key = { it.card.id }) { cw ->
-                val level = when {
-                    cw.due.overdue || cw.due.daysLeft <= 2 -> UrgencyLevel.Urgent
-                    cw.due.daysLeft <= 5 -> UrgencyLevel.Warning
-                    else -> UrgencyLevel.Neutral
-                }
-                val accentColor = when (level) {
-                    UrgencyLevel.Urgent -> Danger
-                    UrgencyLevel.Warning -> Amber
-                    else -> MaterialTheme.colorScheme.outlineVariant
-                }
-                val dateColor = when (level) {
-                    UrgencyLevel.Urgent -> Danger
-                    UrgencyLevel.Warning -> Amber
-                    else -> MaterialTheme.colorScheme.primary
-                }
-                val badgeText = when {
-                    cw.due.overdue -> "Overdue"
-                    cw.due.daysLeft == 0L -> "Due today"
-                    else -> "${cw.due.daysLeft}d left"
-                }
-
-                VaultCardContainer(
-                    modifier = Modifier.width(224.dp),
-                    shape = MaterialTheme.shapes.large,
-                    borderColor = accentColor.copy(alpha = 0.45f),
-                    onClick = { onOpen(cw.card.id) },
-                    contentPadding = PaddingValues(16.dp),
-                ) {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        BankBadge(cw.card.issuer, size = 32.dp)
-                        Spacer(Modifier.weight(1f))
-                        UrgencyBadge(text = badgeText, level = level)
-                    }
-                    Spacer(Modifier.height(14.dp))
-                    Text(
-                        Money.inr(cw.card.outstandingPaise),
-                        style = MaterialTheme.typography.headlineMedium.tabular,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        cw.card.nickname,
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        "Due ${Dates.short(cw.due.dueDate)}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = dateColor,
-                        maxLines = 1,
-                    )
-                }
-            }
-        }
     }
 }
 

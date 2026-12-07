@@ -17,7 +17,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardCapitalization
-import androidx.core.content.edit
+import com.devanandsb.ccmanager.security.EncryptedStateStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -58,7 +58,11 @@ private const val OWNER_PREFS = "ui_personalization"
 private const val KEY_CUSTOM_NAME = "custom_owner_name"
 
 private fun ownerPrefs(context: Context) =
-    context.getSharedPreferences(OWNER_PREFS, Context.MODE_PRIVATE)
+    EncryptedStateStore.get(context, "ui_state", legacyPrefsName = OWNER_PREFS)
+
+fun clearAllUiState(context: Context) {
+    ownerPrefs(context).edit { clear() }
+}
 
 fun getCustomOwnerOverride(context: Context): String? =
     ownerPrefs(context).getString(KEY_CUSTOM_NAME, null)?.trim()?.takeIf { it.isNotBlank() }
@@ -81,7 +85,7 @@ fun setPostSpendPaise(context: Context, cardId: Long, paise: Long) {
 }
 
 fun getAppliedUnstmtPayKeys(context: Context, cardId: Long): Set<String> =
-    if (cardId <= 0L) emptySet() else ownerPrefs(context).getStringSet("applied_unstmt_pays_$cardId", emptySet())?.toSet().orEmpty()
+    if (cardId <= 0L) emptySet() else ownerPrefs(context).getStringSet("applied_unstmt_pays_$cardId", emptySet())
 
 fun addAppliedUnstmtPayKeys(context: Context, cardId: Long, keys: Set<String>) {
     if (cardId <= 0L || keys.isEmpty()) return

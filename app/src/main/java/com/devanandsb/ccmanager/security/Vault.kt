@@ -41,11 +41,10 @@ data class EncryptedDraft(
 /**
  * Field-level encryption for card secrets.
  *
- * V3 blobs (`CCV3...`) use hardware-backed (StrongBox-preferred), user-authenticated keys when the
- * device has a screen lock (`requireAuth = true`), enforcing biometric or device-credential unlock
- * within the last [Keys.AUTH_WINDOW_SECONDS] at the Keystore/TEE level for both encrypt and decrypt.
- * Legacy V1 (`duely_vault_*_v1`) and V2 (`cc_vault_*_v2`) blobs remain readable and are
- * automatically upgraded to V3 when unlocked.
+ * V4 blobs (`CCV4...`) use hardware-backed (StrongBox chip / Knox / Titan / ThinkShield / TEE),
+ * unlocked-device-required, user-authenticated keys with GCM AAD field binding when the device has
+ * a screen lock (`requireAuth = true`). Legacy V1 (`duely_vault_*_v1`), V2 (`cc_vault_*_v2`), and
+ * V3 (`cc_vault_*_v3`) blobs remain readable and are automatically upgraded to V4 when unlocked.
  */
 object Vault {
     /** The vault keys died (screen lock removed or changed): what was stored with them is unreadable for good. */
@@ -53,15 +52,24 @@ object Vault {
 
     private val V2_TAG = byteArrayOf('C'.code.toByte(), 'C'.code.toByte(), 'V'.code.toByte(), '2'.code.toByte(), 0, 0, 0, 1)
     private val V3_TAG = byteArrayOf('C'.code.toByte(), 'C'.code.toByte(), 'V'.code.toByte(), '3'.code.toByte(), 0, 0, 0, 1)
+    private val V4_TAG = byteArrayOf('C'.code.toByte(), 'C'.code.toByte(), 'V'.code.toByte(), '4'.code.toByte(), 0, 0, 0, 1)
     private val FIELDS = listOf("number", "expiry", "cvv", "holder")
 
     private fun v1Alias(field: String) = "duely_vault_${field}_v1"
     private fun v2Alias(field: String) = "cc_vault_${field}_v2"
     private fun v3Alias(field: String) = "cc_vault_${field}_v3"
+    private fun v4Alias(field: String) = "cc_vault_${field}_v4"
+    private fun v4Aad(field: String) = "CCManager:vault:$field:v4".toByteArray(Charsets.UTF_8)
 
     private fun v1Key(field: String) = Keys.getOrCreate(v1Alias(field), requireAuth = true)
-    private fun v2Key(field: String) = Keys.getOrCreate(v2Alias(field), requireAuth = false)
+    private fun v2Key(field: String) = Keys.getOrCreate(v2Alias(field), requireAuth = false, preferStrongBox = true)
     private fun v3Key(field: String) = Keys.getOrCreate(v3Alias(field), requireAuth = true, preferStrongBox = true)
+    private fun v4Key(field: String) = Keys.getOrCreate(
+        v4Alias(field),
+        requireAuth = true,
+        preferStrongBox = true,
+        unlockedDeviceRequired = true,
+    )
 
     /** Runs [op] with an auth-bound key. A dead key is deleted (so the next use makes a fresh one) and reported as [KeyLost]. */
     private fun <T> withAuthKey(alias: String, keyProvider: () -> SecretKey, op: (SecretKey) -> T): T =
@@ -87,14 +95,15 @@ object Vault {
             if (!requireAuth) {
                 V2_TAG + Keys.encrypt(v2Key(field), plain)
             } else {
-                val alias = v3Alias(field)
+                val alias = v4Alias(field)
+                val aad = v4Aad(field)
                 try {
-                    V3_TAG + Keys.encrypt(v3Key(field), plain)
+                    V4_TAG + Keys.encrypt(v4Key(field), plain, aad)
                 } catch (e: Exception) {
                     if (!Keys.isInvalidated(e)) throw e
                     // Previous key was invalidated (e.g. lock screen removed & re-enabled); recreate for new writes.
                     Keys.delete(alias)
-                    V3_TAG + Keys.encrypt(v3Key(field), plain)
+                    V4_TAG + Keys.encrypt(v4Key(field), plain, aad)
                 }
             }
         } finally {
@@ -105,12 +114,24 @@ object Vault {
     private fun dec(field: String, blob: ByteArray?): String? {
         if (blob == null) return null
         val plain = when {
+            hasTag(blob, V4_TAG) -> {
+                val payload = blob.copyOfRange(V4_TAG.size, blob.size)
+                try {
+                    withAuthKey(v4Alias(field), { v4Key(field) }) { Keys.decrypt(it, payload, v4Aad(field)) }
+                } catch (_: AEADBadTagException) {
+                    throw KeyLost()
+                } finally {
+                    payload.fill(0)
+                }
+            }
             hasTag(blob, V3_TAG) -> {
                 val payload = blob.copyOfRange(V3_TAG.size, blob.size)
                 try {
                     withAuthKey(v3Alias(field), { v3Key(field) }) { Keys.decrypt(it, payload) }
                 } catch (_: AEADBadTagException) {
                     throw KeyLost()
+                } finally {
+                    payload.fill(0)
                 }
             }
             hasTag(blob, V2_TAG) -> {
@@ -119,6 +140,8 @@ object Vault {
                     Keys.decrypt(v2Key(field), payload)
                 } catch (_: AEADBadTagException) {
                     throw KeyLost()
+                } finally {
+                    payload.fill(0)
                 }
             }
             else -> {
@@ -154,10 +177,10 @@ object Vault {
         if (!deviceSecure) return false
         return listOf(s.numberEnc, s.expiryEnc, s.cvvEnc, s.holderEnc)
             .filterNotNull()
-            .any { !hasTag(it, V3_TAG) }
+            .any { !hasTag(it, V4_TAG) }
     }
 
-    /** Re-seals legacy V1/V2 blobs into hardware auth-bound V3 blobs while authenticated. */
+    /** Re-seals legacy V1/V2/V3 blobs into V4 chip-hardened auth-bound blobs while authenticated. */
     fun upgradeIfNeeded(s: CardSecret, draft: SecretDraft, deviceSecure: Boolean): EncryptedDraft? {
         if (!needsAuthUpgrade(s, deviceSecure) || draft.isEmpty) return null
         return encrypt(draft, requireAuth = true)
@@ -169,6 +192,7 @@ object Vault {
             Keys.delete(v1Alias(f))
             Keys.delete(v2Alias(f))
             Keys.delete(v3Alias(f))
+            Keys.delete(v4Alias(f))
         }
     }
 }

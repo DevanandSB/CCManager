@@ -5,6 +5,7 @@ import com.devanandsb.ccmanager.data.Card
 import com.devanandsb.ccmanager.data.Statement
 import com.devanandsb.ccmanager.data.isCredit
 import com.devanandsb.ccmanager.domain.Billing
+import com.devanandsb.ccmanager.security.EncryptedStateStore
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.temporal.ChronoUnit
@@ -67,9 +68,11 @@ object MissingStatementChecker {
 
     fun dedupeKey(cardId: Long, statementEpochDay: Long): String = "${cardId}_$statementEpochDay"
 
+    private fun store(context: Context) =
+        EncryptedStateStore.get(context, "missing_stmt", legacyPrefsName = PREF_NAME)
+
     fun loadNotifiedKeys(context: Context): Set<String> {
-        val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-        return prefs.all.keys
+        return store(context).allKeys()
             .asSequence()
             .filter { it.startsWith(KEY_PREFIX) }
             .map { it.removePrefix(KEY_PREFIX) }
@@ -82,15 +85,20 @@ object MissingStatementChecker {
         statementEpochDay: Long,
         today: LocalDate = LocalDate.now(),
     ) {
-        val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        val prefs = store(context)
         val cutoff = today.toEpochDay() - PRUNE_DAYS
-        val editor = prefs.edit()
-        for ((k, v) in prefs.all) {
-            if (k.startsWith(KEY_PREFIX) && (v as? Long ?: 0L) < cutoff) {
-                editor.remove(k)
+        val entries = prefs.allEntries()
+        prefs.edit {
+            for ((k, v) in entries) {
+                if (k.startsWith(KEY_PREFIX) && ((v as? Number)?.toLong() ?: 0L) < cutoff) {
+                    remove(k)
+                }
             }
+            putLong("$KEY_PREFIX${dedupeKey(cardId, statementEpochDay)}", statementEpochDay)
         }
-        editor.putLong("$KEY_PREFIX${dedupeKey(cardId, statementEpochDay)}", statementEpochDay)
-        editor.apply()
+    }
+
+    fun clearHistory(context: Context) {
+        store(context).edit { clear() }
     }
 }

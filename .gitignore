@@ -33,3 +33,9 @@ release.keystore
 build.ps1
 sample_pdfs/
 sample_dumps/
+
+# MITC pipeline downloaded artifacts & logs (keep .py scripts and .json outputs tracked)
+scripts/mitc_pipeline/raw_pdfs/
+scripts/mitc_pipeline/extracted_text/
+scripts/mitc_pipeline/logs/
+

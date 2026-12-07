@@ -23,7 +23,7 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
         private const val MAX_RETRIES = 3
 
         fun enable(context: Context) {
-            if (com.devanandsb.ccmanager.CardsApp.from(context).prefs.offlineOnlyMode) {
+            if (com.devanandsb.ccmanager.CardsApp.from(context).prefs.isNetworkBlocked) {
                 disable(context)
                 return
             }

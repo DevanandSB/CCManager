@@ -321,7 +321,15 @@ fun UploadUnlockStatementScreen(
                         )
                     }
                     Surface(
-                        onClick = { if (!busy) changePicker.launch(arrayOf("application/pdf")) },
+                        onClick = {
+                            if (busy) return@Surface
+                            val lockdown = runCatching { com.devanandsb.ccmanager.CardsApp.from(context).prefs.completeDataLockdown }.getOrDefault(false)
+                            if (lockdown) {
+                                android.widget.Toast.makeText(context, "PDF import is blocked by Complete Data Lockdown.", android.widget.Toast.LENGTH_LONG).show()
+                            } else {
+                                changePicker.launch(arrayOf("application/pdf"))
+                            }
+                        },
                         enabled = !busy,
                         shape = CircleShape,
                         color = if (isDark) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.surfaceContainer,

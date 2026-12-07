@@ -47,6 +47,7 @@ class CardsApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        MlKitOcrFallbackExtractor.purgeOrphanedTempFiles(this)
         prefs = Prefs(this)
         // Installs from before onboarding existed: a database already on disk means it isn't a first run.
         // Checked before the database is opened (opening creates it).
@@ -57,13 +58,21 @@ class CardsApp : Application() {
         SweepWorker.enqueue(this)
         MissingStatementWorker.enqueue(this)
         scope.launch {
+            com.devanandsb.ccmanager.security.DeviceSecurity.inspect(this@CardsApp)
             repo.ledger.ensureSeeded()
             // Seed BIN table from bundled CSV on first run (no-op once populated).
             BinLookup.seed(this@CardsApp)
-            MlKitOcrFallbackExtractor.prewarmModuleAsync(this@CardsApp)
+            if (!prefs.isNetworkBlocked) {
+                MlKitOcrFallbackExtractor.prewarmModuleAsync(this@CardsApp)
+            }
             ensureParserUpgraded()
             Reminders.rescheduleAll(this@CardsApp)
-            if (repo.ledger.connectedMailSourcesOnce().isNotEmpty()) SyncWorker.enable(this@CardsApp)
+            if (prefs.isNetworkBlocked) {
+                SyncWorker.disable(this@CardsApp)
+                com.devanandsb.ccmanager.catalog.CatalogSyncWorker.disable(this@CardsApp)
+            } else if (repo.ledger.connectedMailSourcesOnce().isNotEmpty()) {
+                SyncWorker.enable(this@CardsApp)
+            }
         }
     }
 

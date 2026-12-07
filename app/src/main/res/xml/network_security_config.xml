@@ -1,9 +1,30 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- No cleartext, system CAs only (no user-installed CAs that could intercept mail). -->
+<!--
+  PCI-DSS v4.0 / RBI Network Security Configuration:
+  - Blocks all cleartext HTTP traffic globally.
+  - Trusts only system root CAs (blocks user-installed MitM proxy CAs).
+  - Provides a SHA-256 SPKI certificate pinning template for FinTech backend APIs.
+-->
 <network-security-config>
     <base-config cleartextTrafficPermitted="false">
         <trust-anchors>
             <certificates src="system" />
         </trust-anchors>
     </base-config>
+
+    <!--
+      Certificate Pinning Template for Production Backend API:
+      Replace `api.example-fintech.com` and the SHA-256 SPKI digests with your
+      primary leaf/intermediate pin and a separate backup CA pin, and update expiration.
+    <domain-config cleartextTrafficPermitted="false">
+        <domain includeSubdomains="true">api.example-fintech.com</domain>
+        <pin-set expiration="2028-01-01">
+            <pin digest="SHA-256">AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=</pin>
+            <pin digest="SHA-256">BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=</pin>
+        </pin-set>
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </domain-config>
+    -->
 </network-security-config>

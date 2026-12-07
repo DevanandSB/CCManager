@@ -290,7 +290,10 @@ fun StatementScreen(
             onDismissRequest = { showText = false },
             shape = RoundedCornerShape(28.dp),
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            title = { Text("Extracted text") },
+            title = {
+                SecureDialogWindow()
+                Text("Extracted text")
+            },
             text = {
                 SelectionContainer {
                     Text(

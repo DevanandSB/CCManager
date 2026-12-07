@@ -166,21 +166,21 @@ fun EditScreen(
     var original by rememberSaveable { mutableStateOf<Long?>(null) }
     var pinned by rememberSaveable { mutableStateOf(false) }
 
-    var nickname by rememberSaveable { mutableStateOf(activePrefill?.nickname.orEmpty()) }
+    var nickname by rememberEncryptedSaveable("edit_nickname", cardId) { activePrefill?.nickname.orEmpty() }
     var issuer by rememberSaveable { mutableStateOf(prefillIssuer) }
     var network by rememberSaveable {
         mutableStateOf(activePrefill?.network ?: if (prefillIssuer == "Amex") "Amex" else "Visa")
     }
-    var last4 by rememberSaveable { mutableStateOf(activePrefill?.last4.orEmpty()) }
-    var limit by rememberSaveable { mutableStateOf(activePrefill?.limitPaise?.let(Money::toInput).orEmpty()) }
+    var last4 by rememberEncryptedSaveable("edit_last4", cardId) { activePrefill?.last4.orEmpty() }
+    var limit by rememberEncryptedSaveable("edit_limit", cardId) { activePrefill?.limitPaise?.let(Money::toInput).orEmpty() }
 
     // Pending bill amount (goes into outstandingPaise) + spend after statement (informational only)
     var hasPending by rememberSaveable { mutableStateOf((activePrefill?.totalDuePaise ?: 0L) > 0L) }
-    var pendingAmount by rememberSaveable {
-        mutableStateOf(activePrefill?.totalDuePaise?.takeIf { it > 0L }?.let(Money::toInput).orEmpty())
+    var pendingAmount by rememberEncryptedSaveable("edit_pending", cardId) {
+        activePrefill?.totalDuePaise?.takeIf { it > 0L }?.let(Money::toInput).orEmpty()
     }
     var hasPostSpend by rememberSaveable { mutableStateOf(false) }
-    var postSpendAmount by rememberSaveable { mutableStateOf("") }
+    var postSpendAmount by rememberEncryptedSaveable("edit_post_spend", cardId) { "" }
 
     // Billing cycle & due date
     var knowBillingDetails by rememberSaveable { mutableStateOf(prefillBillingKnown) }
@@ -192,7 +192,7 @@ fun EditScreen(
     var loadedDue by rememberSaveable { mutableStateOf(activePrefill?.dueEpochDay) }
 
     var leads by rememberSaveable { mutableStateOf(defaultLeads) }
-    var notes by rememberSaveable { mutableStateOf("") }
+    var notes by rememberEncryptedSaveable("edit_notes", cardId) { "" }
     var art by rememberSaveable { mutableStateOf<String?>(null) }
 
     // Vaulted credentials (encrypted at rest)
@@ -235,9 +235,22 @@ fun EditScreen(
 
     var started by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(locked) {
-        if (locked || started || startWith == null) return@LaunchedEffect
+        if (locked) {
+            number = ""
+            expiry = ""
+            cvv = ""
+            return@LaunchedEffect
+        }
+        if (started || startWith == null) return@LaunchedEffect
         started = true
-        if (startWith == "scan") {
+        val lockdown = runCatching { com.devanandsb.ccmanager.CardsApp.from(appContext).prefs.completeDataLockdown }.getOrDefault(false)
+        if (lockdown && (startWith == "scan" || startWith == "tap")) {
+            android.widget.Toast.makeText(
+                context,
+                "Camera scan and NFC tap are blocked by Complete Data Lockdown.",
+                android.widget.Toast.LENGTH_LONG,
+            ).show()
+        } else if (startWith == "scan") {
             scanning = true
         } else if (startWith == "tap") {
             if (canTap) tapping = true
@@ -512,8 +525,9 @@ fun EditScreen(
         manualLast4Mode, nickname, issuer, network, last4, limit, knowBillingDetails, hasPending, pendingAmount, hasPostSpend, postSpendAmount,
         statementDay, dueOffset, billingSet, leads, notes, art.orEmpty(),
     ).joinToString("\u0000")
-    var baseline by rememberSaveable { mutableStateOf<String?>(null) }
-    LaunchedEffect(loaded) { if (loaded && baseline == null) baseline = snapshot() }
+    var baselineSealed by rememberEncryptedSaveable("edit_baseline", cardId) { "" }
+    val baseline = baselineSealed.takeIf { it.isNotEmpty() }
+    LaunchedEffect(loaded) { if (loaded && baselineSealed.isEmpty()) baselineSealed = snapshot() }
     val dirty = loaded && (
         (baseline != null && snapshot() != baseline) ||
             (!manualLast4Mode && (number.isNotEmpty() || expiry.isNotEmpty() || cvv.isNotEmpty()))
@@ -547,7 +561,10 @@ fun EditScreen(
             onDismissRequest = { duplicate = null },
             shape = RoundedCornerShape(28.dp),
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            title = { Text("You already have this card") },
+            title = {
+                SecureDialogWindow()
+                Text("You already have this card")
+            },
             text = {
                 Text("${d.nickname} (${d.issuer} ending ${d.last4}) " + if (d.archivedAt != null) "is in Archived cards." else "is already saved.")
             },
@@ -702,8 +719,22 @@ fun EditScreen(
 
                 // Quick-capture strip
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    CaptureActionTile(Icons.Outlined.PhotoCamera, "Scan card", Modifier.weight(1f)) { scanning = true }
-                    if (canTap) CaptureActionTile(Icons.Outlined.Contactless, "Tap card (NFC)", Modifier.weight(1f)) { tapping = true }
+                    CaptureActionTile(Icons.Outlined.PhotoCamera, "Scan card", Modifier.weight(1f)) {
+                        val lockdown = runCatching { com.devanandsb.ccmanager.CardsApp.from(appContext).prefs.completeDataLockdown }.getOrDefault(false)
+                        if (lockdown) {
+                            android.widget.Toast.makeText(context, "Camera scan is blocked by Complete Data Lockdown.", android.widget.Toast.LENGTH_LONG).show()
+                        } else {
+                            scanning = true
+                        }
+                    }
+                    if (canTap) CaptureActionTile(Icons.Outlined.Contactless, "Tap card (NFC)", Modifier.weight(1f)) {
+                        val lockdown = runCatching { com.devanandsb.ccmanager.CardsApp.from(appContext).prefs.completeDataLockdown }.getOrDefault(false)
+                        if (lockdown) {
+                            android.widget.Toast.makeText(context, "NFC tap is blocked by Complete Data Lockdown.", android.widget.Toast.LENGTH_LONG).show()
+                        } else {
+                            tapping = true
+                        }
+                    }
                 }
 
                 // Section 1: Card Details (2-way choice: Full number OR Last 4 only -> Nickname -> Bank & Network)
@@ -1565,6 +1596,7 @@ private fun DueDateDialog(initial: LocalDate?, removable: Boolean, onPick: (Loca
             else TextButton(onClick = onDismiss) { Text("Cancel") }
         },
     ) {
+        SecureDialogWindow()
         DatePicker(
             state,
             title = { Text("Next payment due date", Modifier.padding(start = 24.dp, end = 12.dp, top = 16.dp)) },

@@ -20,8 +20,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
@@ -35,11 +37,18 @@ import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.CreditCard
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Fingerprint
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Mail
+import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.NotificationsActive
-import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.outlined.Palette
+import androidx.compose.foundation.border
+import androidx.compose.material.icons.outlined.Screenshot
+import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material.icons.outlined.WifiOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -62,10 +71,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.DpOffset
@@ -76,6 +86,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.room.withTransaction
 import com.devanandsb.ccmanager.CardsApp
+import com.devanandsb.ccmanager.catalog.CatalogSyncWorker
 import com.devanandsb.ccmanager.data.MailCrypt
 import com.devanandsb.ccmanager.data.MailSource
 import com.devanandsb.ccmanager.data.Prefs
@@ -83,9 +94,11 @@ import com.devanandsb.ccmanager.data.ProfileCrypt
 import com.devanandsb.ccmanager.domain.Billing
 import com.devanandsb.ccmanager.domain.Dates
 import com.devanandsb.ccmanager.ingest.SyncWorker
+import com.devanandsb.ccmanager.reminders.MissingStatementChecker
 import com.devanandsb.ccmanager.reminders.Notifications
 import com.devanandsb.ccmanager.reminders.Reminders
 import com.devanandsb.ccmanager.security.Auth
+import com.devanandsb.ccmanager.security.HardwareKeyManager
 import com.devanandsb.ccmanager.security.SecurityAudit
 import com.devanandsb.ccmanager.security.Vault
 import kotlinx.coroutines.Dispatchers
@@ -95,6 +108,12 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.util.concurrent.TimeUnit
+enum class SettingsTab(val icon: ImageVector, val label: String) {
+    Appearance(Icons.Outlined.Palette, "Look"),
+    Security(Icons.Outlined.Shield, "Security"),
+    Sync(Icons.Outlined.Notifications, "Sync"),
+    Backup(Icons.Outlined.CloudUpload, "Backup")
+}
 
 @Composable
 fun SettingsScreen(
@@ -109,6 +128,8 @@ fun SettingsScreen(
     onBack: () -> Unit,
     onArchived: () -> Unit = {},
     archivedCount: Int = 0,
+    onLockdownChanged: (Boolean) -> Unit = {},
+    onAllowScreenshotsChanged: (Boolean) -> Unit = {},
     onDataWiped: () -> Unit = {},
 ) {
     val context = LocalContext.current
@@ -116,9 +137,13 @@ fun SettingsScreen(
     val activity = context as? FragmentActivity
     val scope = rememberCoroutineScope()
 
+    var activeTab by remember { mutableStateOf(SettingsTab.Appearance) }
     var fingerprintLock by remember { mutableStateOf(prefs.appLockEnabled) }
     var timeout by remember { mutableIntStateOf(prefs.lockTimeoutSec) }
+    var allowScreenshots by remember { mutableStateOf(prefs.allowScreenshots) }
     var offlineOnly by remember { mutableStateOf(prefs.offlineOnlyMode) }
+    var completeLockdown by remember { mutableStateOf(prefs.completeDataLockdown) }
+    var confirmLockdownOn by remember { mutableStateOf(false) }
     var leads by remember { mutableStateOf(prefs.defaultLeads) }
     var lastBackup by remember { mutableLongStateOf(prefs.lastBackupAt) }
     var confirmWipe by remember { mutableStateOf(false) }
@@ -127,7 +152,9 @@ fun SettingsScreen(
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         tick++
         fingerprintLock = prefs.appLockEnabled
+        allowScreenshots = prefs.allowScreenshots
         offlineOnly = prefs.offlineOnlyMode
+        completeLockdown = prefs.completeDataLockdown
     }
     val deviceSecure = remember(tick, inspection) { inspection || Auth.deviceSecure(context) }
 
@@ -197,19 +224,47 @@ fun SettingsScreen(
                         }
                         runCatching { app.db.openHelper.writableDatabase.execSQL("VACUUM") }
                         Vault.destroyAllKeys()
+                        HardwareKeyManager.deleteKey()
                         MailCrypt.destroyKey()
                         ProfileCrypt.destroyKeys()
                     }
-                    setCustomOwnerOverride(context, null)
+                    clearAllUiState(context)
+                    Reminders.clearHistory(context)
+                    MissingStatementChecker.clearHistory(context)
                     prefs.lastBackupAt = 0L
                     prefs.offlineOnlyMode = false
+                    prefs.completeDataLockdown = false
+                    prefs.allowScreenshots = false
                     lastBackup = 0L
                     offlineOnly = false
+                    completeLockdown = false
+                    allowScreenshots = false
+                    onAllowScreenshotsChanged(false)
                     wiping = false
                     confirmWipe = false
                     Toast.makeText(context, "All data deleted on this phone", Toast.LENGTH_LONG).show()
                     onDataWiped()
                 }
+            },
+        )
+    }
+
+    if (confirmLockdownOn) {
+        ConfirmDialog(
+            title = "Turn on Complete Data Lockdown?",
+            body = "No data will be allowed inside or outside CC Manager. Email sync, PDF & backup imports, OTA updates, backup exports, clipboard copy, camera/NFC scan, and notifications will all be blocked until you unlock and turn this off.",
+            confirmLabel = "Enable Lockdown",
+            destructive = true,
+            onDismiss = { confirmLockdownOn = false },
+            onConfirm = {
+                confirmLockdownOn = false
+                completeLockdown = true
+                prefs.completeDataLockdown = true
+                SyncWorker.disable(context)
+                CatalogSyncWorker.disable(context)
+                Notifications.cancelAll(context)
+                onLockdownChanged(true)
+                Toast.makeText(context, "Complete Data Lockdown enabled", Toast.LENGTH_SHORT).show()
             },
         )
     }
@@ -230,8 +285,9 @@ fun SettingsScreen(
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = Gutter)
                 .padding(top = 14.dp, bottom = 36.dp),
+            verticalArrangement = Arrangement.spacedBy(20.dp)
         ) {
-            // Identity Block matching settings.html
+            // 1. Vault Identity Card
             VaultCardContainer(
                 onClick = { personalizeOwner?.invoke() },
                 contentPadding = PaddingValues(16.dp),
@@ -243,7 +299,7 @@ fun SettingsScreen(
                 ) {
                     Box(
                         Modifier
-                            .size(44.dp)
+                            .size(46.dp)
                             .clip(CircleShape)
                             .background(MaterialTheme.colorScheme.primary),
                         contentAlignment = Alignment.Center,
@@ -254,7 +310,7 @@ fun SettingsScreen(
                             color = MaterialTheme.colorScheme.onPrimary,
                         )
                     }
-                    Column(Modifier.weight(1f)) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
                             ownerName,
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
@@ -263,473 +319,596 @@ fun SettingsScreen(
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            "All data stays on your phone",
+                            "Stored only on your phone · Tap to edit",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    Box(
-                        Modifier
-                            .size(36.dp)
-                            .clip(CircleShape)
-                            .then(if (replaySplash != null) Modifier.clickable(onClick = replaySplash) else Modifier),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            Icons.Filled.VerifiedUser,
-                            contentDescription = "Stored safely on your phone",
-                            tint = Good,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
+                    Icon(
+                        Icons.Outlined.Edit,
+                        contentDescription = "Edit name",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp),
+                    )
                 }
             }
 
-            // Appearance & Colour Section (prominently placed near the top for immediate access)
-            SectionHeader("Appearance & colour")
-            Panel { AppearanceSection(prefs) }
-            Spacer(Modifier.height(10.dp))
-            Panel(padded = false) {
-                ListRow(
-                    icon = Icons.Outlined.Person,
-                    title = "Vault owner name",
-                    subtitle = ownerName,
-                    iconTint = MaterialTheme.colorScheme.primary,
-                    chevron = true,
-                    onClick = { personalizeOwner?.invoke() },
-                )
-            }
-
-            // Gmail Accounts Section matching settings.html
+            // 2. 1-Tap Subcategory Navigation Bar
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .padding(start = 4.dp, end = 4.dp, top = 22.dp, bottom = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f), RoundedCornerShape(12.dp))
+                    .padding(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Text(
-                    "GMAIL ACCOUNTS",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.weight(1f),
-                )
-                if (connectedAccounts.isNotEmpty()) {
-                    if (mailSyncRunning) {
-                        CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-                    } else {
-                        TextButton(
-                            onClick = onSyncMail,
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                            modifier = Modifier.height(26.dp),
-                        ) {
-                            Text("Sync now", style = MaterialTheme.typography.labelMedium)
-                        }
-                    }
-                }
-            }
-
-            if (connectedAccounts.isNotEmpty()) {
-                val isDark = LocalIsDark.current
-                val mailCircleBg = if (isDark) {
-                    MaterialTheme.colorScheme.secondaryContainer
-                } else {
-                    MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f)
-                }
-                Panel(padded = false) {
-                    connectedAccounts.forEachIndexed { idx, account ->
-                        if (idx > 0) RowDivider(inset = true)
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .clickable(onClick = onMail)
-                                .heightIn(min = 60.dp)
-                                .padding(horizontal = 16.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(14.dp),
-                        ) {
-                            Box(
-                                Modifier
-                                    .size(36.dp)
-                                    .clip(CircleShape)
-                                    .background(mailCircleBg),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    Icons.Outlined.Mail,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            }
-                            Column(Modifier.weight(1f)) {
-                                Text(
-                                    account.user.trim(),
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    "App password active · ${formatMailSyncSubtitle(account.lastSyncAt)}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = Good,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            TextButton(
-                                onClick = onMail,
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                                modifier = Modifier.height(30.dp),
-                            ) {
-                                Text(
-                                    "Edit",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.primary,
-                                )
-                            }
-                        }
-                    }
-                    RowDivider(inset = false)
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .clickable(onClick = onMail)
-                            .padding(horizontal = 16.dp, vertical = 14.dp),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically,
+                SettingsTab.entries.forEach { tab ->
+                    val selected = activeTab == tab
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { activeTab = tab }
+                            .background(if (selected) MaterialTheme.colorScheme.primary else Color.Transparent)
+                            .padding(vertical = 8.dp, horizontal = 4.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         Icon(
-                            Icons.Outlined.AddCircleOutline,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(18.dp),
+                            tab.icon,
+                            contentDescription = tab.label,
+                            tint = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(24.dp)
                         )
-                        Spacer(Modifier.size(8.dp))
                         Text(
-                            "Add another Gmail account",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.primary,
+                            tab.label,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
-            } else {
-                VaultCardContainer(contentPadding = PaddingValues(20.dp)) {
-                    Column(
-                        Modifier.fillMaxWidth(),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Box(
-                            Modifier
-                                .size(48.dp)
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.surfaceContainerHigh),
-                            contentAlignment = Alignment.Center,
+            }
+
+            when (activeTab) {
+                SettingsTab.Appearance -> {
+                    Panel { AppearanceSection(prefs) }
+                }
+                SettingsTab.Security -> {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(
-                                Icons.Outlined.Mail,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(22.dp),
-                            )
+                            Text("VAULT PROTECTION", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            if (deviceSecure) {
+                                Row(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(Good.copy(alpha = 0.2f))
+                                        .padding(horizontal = 10.dp, vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(Icons.Filled.VerifiedUser, null, tint = Good, modifier = Modifier.size(12.dp))
+                                    Text("Device verified", style = MaterialTheme.typography.labelSmall, color = Good)
+                                }
+                            }
                         }
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        Panel(padded = false) {
+                            val toggleFingerprint: (Boolean) -> Unit = { checked ->
+                                if (checked) {
+                                    fingerprintLock = true
+                                    prefs.appLockEnabled = true
+                                } else if (activity != null) {
+                                    scope.launch {
+                                        val ok = Auth.authenticate(
+                                            activity,
+                                            "Turn off fingerprint lock",
+                                            "Confirm your screen lock to turn this off",
+                                        )
+                                        if (ok) {
+                                            fingerprintLock = false
+                                            prefs.appLockEnabled = false
+                                        }
+                                    }
+                                } else {
+                                    fingerprintLock = false
+                                    prefs.appLockEnabled = false
+                                }
+                            }
+                            SettingsSwitchRow(
+                                icon = Icons.Outlined.Fingerprint,
+                                title = "Fingerprint lock",
+                                subtitle = if (deviceSecure) "Require biometric or PIN to view cards"
+                                else "Set a screen lock in phone settings to enable",
+                                iconTint = MaterialTheme.colorScheme.primary,
+                                checked = fingerprintLock && deviceSecure,
+                                enabled = deviceSecure,
+                                onCheckedChange = toggleFingerprint,
+                            )
+                            if (fingerprintLock && deviceSecure) {
+                                RowDivider(inset = true)
+                                LockTimeoutRow(timeout) { timeout = it; prefs.lockTimeoutSec = it }
+                            }
+
+                            RowDivider(inset = true)
+                            val toggleScreenshots: (Boolean) -> Unit = { checked ->
+                                if (!checked) {
+                                    allowScreenshots = false
+                                    prefs.allowScreenshots = false
+                                    onAllowScreenshotsChanged(false)
+                                    Toast.makeText(context, "Screenshots & recording blocked", Toast.LENGTH_SHORT).show()
+                                } else if (deviceSecure && activity != null) {
+                                    scope.launch {
+                                        val ok = Auth.authenticate(
+                                            activity,
+                                            "Allow screenshots & screen recording",
+                                            "Confirm your screen lock to allow capturing sensitive screens",
+                                        )
+                                        if (ok) {
+                                            allowScreenshots = true
+                                            prefs.allowScreenshots = true
+                                            onAllowScreenshotsChanged(true)
+                                            Toast.makeText(context, "Screenshots & recording allowed", Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
+                                } else {
+                                    allowScreenshots = true
+                                    prefs.allowScreenshots = true
+                                    onAllowScreenshotsChanged(true)
+                                }
+                            }
+                            SettingsSwitchRow(
+                                icon = Icons.Outlined.Screenshot,
+                                title = "Allow screenshots & recording",
+                                subtitle = if (allowScreenshots) "Allowed · Screens can be captured or recorded"
+                                else "Blocked on all screens",
+                                subtitleColor = if (allowScreenshots) Amber else null,
+                                iconTint = if (allowScreenshots) Amber else MaterialTheme.colorScheme.primary,
+                                checked = allowScreenshots,
+                                enabled = true,
+                                onCheckedChange = toggleScreenshots,
+                            )
+
+                            RowDivider(inset = true)
+                            val toggleCompleteLockdown: (Boolean) -> Unit = { enable ->
+                                if (enable) {
+                                    confirmLockdownOn = true
+                                } else if (deviceSecure && activity != null) {
+                                    scope.launch {
+                                        val ok = Auth.authenticate(
+                                            activity,
+                                            "Turn off Complete Data Lockdown",
+                                            "Confirm your screen lock to allow data transfers again",
+                                        )
+                                        if (ok) {
+                                            completeLockdown = false
+                                            prefs.completeDataLockdown = false
+                                            onLockdownChanged(false)
+                                            if (!offlineOnly && connectedAccounts.isNotEmpty()) SyncWorker.enable(context)
+                                            Toast.makeText(context, "Complete Data Lockdown turned off", Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
+                                } else {
+                                    completeLockdown = false
+                                    prefs.completeDataLockdown = false
+                                    onLockdownChanged(false)
+                                    if (!offlineOnly && connectedAccounts.isNotEmpty()) SyncWorker.enable(context)
+                                }
+                            }
+                            SettingsSwitchRow(
+                                icon = Icons.Outlined.Shield,
+                                title = "Complete Data Lockdown",
+                                subtitle = if (completeLockdown) "Active · Blocks sync, imports, backups, copy & alerts"
+                                else "100% offline — blocks Gmail sync & all network",
+                                titleColor = if (completeLockdown) Amber else null,
+                                subtitleColor = if (completeLockdown) Amber else null,
+                                iconTint = if (completeLockdown) Amber else MaterialTheme.colorScheme.primary,
+                                checked = completeLockdown,
+                                enabled = true,
+                                onCheckedChange = toggleCompleteLockdown,
+                            )
+
+                            val securityReport = remember(tick, fingerprintLock, timeout, offlineOnly, completeLockdown, connectedAccounts.size, inspection) {
+                                if (inspection) null else SecurityAudit.inspect(context, prefs, connectedAccounts.size)
+                            }
+                            if (securityReport != null && !securityReport.fullyProtected) {
+                                RowDivider(inset = true)
+                                val sec = securityReport.deviceSecurity
+                                val healthColor = when {
+                                    securityReport.integrityWarning != null || !securityReport.deviceLockEnabled -> Amber
+                                    else -> MaterialTheme.colorScheme.primary
+                                }
+                                val healthTitle = when {
+                                    !securityReport.deviceLockEnabled -> "Phone screen lock is off"
+                                    securityReport.integrityWarning != null -> "Device integrity notice"
+                                    else -> "${sec.badgeLabel} · ${sec.levelTag}"
+                                }
+                                val healthSub = when {
+                                    !securityReport.deviceLockEnabled -> "Set a PIN, pattern, or biometric lock in phone settings"
+                                    securityReport.integrityWarning != null -> securityReport.integrityWarning
+                                    else -> sec.chipDetail
+                                }
+                                ListRow(
+                                    icon = Icons.Filled.Warning,
+                                    title = healthTitle,
+                                    subtitle = healthSub,
+                                    iconTint = healthColor,
+                                    chevron = replaySplash != null,
+                                    onClick = replaySplash,
+                                )
+                            }
+                        }
+                    }
+
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            "CARD & PDF TOOLS",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp)
+                        )
+                        Panel(padded = false) {
+                            ListRow(
+                                icon = Icons.Outlined.Key,
+                                title = "Saved PDF passwords",
+                                subtitle = "Manage details used to unlock bank PDFs",
+                                iconTint = Amber,
+                                chevron = true,
+                                onClick = onPasswords,
+                            )
+                            RowDivider(inset = true)
+                            ListRow(
+                                icon = Icons.Outlined.Description,
+                                title = "PDF statement reader",
+                                subtitle = "Parse and verify any bank PDF on your phone",
+                                iconTint = MaterialTheme.colorScheme.primary,
+                                chevron = true,
+                                onClick = onStatementParser,
+                            )
+                            RowDivider(inset = true)
+                            AutofillRow()
+                        }
+                    }
+                }
+                SettingsTab.Sync -> {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                "No Gmail connected yet",
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                color = MaterialTheme.colorScheme.onSurface,
-                                textAlign = TextAlign.Center,
-                            )
-                            Text(
-                                "Add a Gmail account to fetch your monthly statements automatically, or upload PDFs manually anytime.",
-                                style = MaterialTheme.typography.bodySmall,
+                                "STATEMENT SYNC",
+                                style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                textAlign = TextAlign.Center,
+                                modifier = Modifier.weight(1f),
                             )
-                        }
-                        Button(
-                            onClick = onMail,
-                            shape = CircleShape,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = MaterialTheme.colorScheme.primary,
-                                contentColor = MaterialTheme.colorScheme.onPrimary,
-                            ),
-                            contentPadding = PaddingValues(horizontal = 24.dp, vertical = 10.dp),
-                        ) {
-                            Text("Connect Gmail", style = MaterialTheme.typography.labelMedium)
-                        }
-                    }
-                }
-            }
-
-            // Security & Reminders Section matching settings.html
-            SectionHeader("Security & reminders")
-            Panel(padded = false) {
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .clickable(enabled = deviceSecure) {
-                            val next = !fingerprintLock
-                            if (next) {
-                                fingerprintLock = true
-                                prefs.appLockEnabled = true
-                            } else if (activity != null) {
-                                scope.launch {
-                                    val ok = Auth.authenticate(
-                                        activity,
-                                        "Turn off fingerprint lock",
-                                        "Confirm your screen lock to turn this off",
-                                    )
-                                    if (ok) {
-                                        fingerprintLock = false
-                                        prefs.appLockEnabled = false
+                            if (connectedAccounts.isNotEmpty()) {
+                                if (mailSyncRunning) {
+                                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                                } else {
+                                    TextButton(
+                                        onClick = onSyncMail,
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                        modifier = Modifier.height(26.dp),
+                                    ) {
+                                        Text("Sync now", style = MaterialTheme.typography.labelMedium)
                                     }
                                 }
-                            } else {
-                                fingerprintLock = false
-                                prefs.appLockEnabled = false
                             }
                         }
-                        .heightIn(min = 60.dp)
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            "Fingerprint lock",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                        Text(
-                            if (deviceSecure) "Ask for fingerprint before showing card numbers"
-                            else "Set up a screen lock in phone settings to turn this on",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Switch(
-                        checked = fingerprintLock && deviceSecure,
-                        enabled = deviceSecure,
-                        onCheckedChange = { checked ->
-                            if (checked) {
-                                fingerprintLock = true
-                                prefs.appLockEnabled = true
-                            } else if (activity != null) {
-                                scope.launch {
-                                    val ok = Auth.authenticate(
-                                        activity,
-                                        "Turn off fingerprint lock",
-                                        "Confirm your screen lock to turn this off",
-                                    )
-                                    if (ok) {
-                                        fingerprintLock = false
-                                        prefs.appLockEnabled = false
+                        
+                        if (connectedAccounts.isEmpty()) {
+                            VaultCardContainer(contentPadding = PaddingValues(18.dp)) {
+                                Row(
+                                    Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                ) {
+                                    Box(
+                                        Modifier
+                                            .size(42.dp)
+                                            .clip(RoundedCornerShape(13.dp))
+                                            .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            Icons.Outlined.Mail,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                    }
+                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(
+                                            "Connect Gmail",
+                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                        )
+                                        Text(
+                                            "Auto-fetch monthly statements or import PDFs anytime",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    Button(
+                                        onClick = onMail,
+                                        shape = CircleShape,
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = MaterialTheme.colorScheme.primary,
+                                            contentColor = MaterialTheme.colorScheme.onPrimary,
+                                        ),
+                                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                                    ) {
+                                        Text("Connect", style = MaterialTheme.typography.labelMedium)
                                     }
                                 }
-                            } else {
-                                fingerprintLock = false
-                                prefs.appLockEnabled = false
                             }
-                        },
-                    )
-                }
-                if (fingerprintLock && deviceSecure) {
-                    RowDivider(inset = false)
-                    LockTimeoutRow(timeout) { timeout = it; prefs.lockTimeoutSec = it }
-                }
-                RowDivider(inset = false)
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .clickable {
-                            val next = !offlineOnly
-                            offlineOnly = next
-                            prefs.offlineOnlyMode = next
-                            if (next) SyncWorker.disable(context)
-                            else if (connectedAccounts.isNotEmpty()) SyncWorker.enable(context)
                         }
-                        .heightIn(min = 60.dp)
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Column(Modifier.weight(1f)) {
+
+                        Panel(padded = false) {
+                            SettingsSwitchRow(
+                                icon = Icons.Outlined.WifiOff,
+                                title = "100% offline mode",
+                                subtitle = when {
+                                    completeLockdown -> "Enforced by Complete Data Lockdown"
+                                    offlineOnly -> "Everything works offline except Gmail sync"
+                                    else -> "Everything works offline except Gmail sync"
+                                },
+                                iconTint = MaterialTheme.colorScheme.primary,
+                                checked = offlineOnly || completeLockdown,
+                                enabled = !completeLockdown,
+                                onCheckedChange = { checked ->
+                                    offlineOnly = checked
+                                    prefs.offlineOnlyMode = checked
+                                    if (checked || completeLockdown) SyncWorker.disable(context)
+                                    else if (connectedAccounts.isNotEmpty()) SyncWorker.enable(context)
+                                },
+                            )
+                            if (connectedAccounts.isNotEmpty()) {
+                                RowDivider(inset = true)
+                                val isDark = LocalIsDark.current
+                                val mailCircleBg = if (isDark) {
+                                    MaterialTheme.colorScheme.secondaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f)
+                                }
+                                connectedAccounts.forEachIndexed { idx, account ->
+                                    if (idx > 0) RowDivider(inset = true)
+                                    Row(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .clickable(onClick = onMail)
+                                            .heightIn(min = 60.dp)
+                                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                    ) {
+                                        Box(
+                                            Modifier
+                                                .size(36.dp)
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .background(mailCircleBg),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(
+                                                Icons.Outlined.Mail,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        }
+                                        Column(Modifier.weight(1f)) {
+                                            Text(
+                                                account.user.trim(),
+                                                style = MaterialTheme.typography.titleSmall,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                "Connected · ${formatMailSyncSubtitle(account.lastSyncAt)}",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = Good,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                        TextButton(
+                                            onClick = onMail,
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                            modifier = Modifier.height(30.dp),
+                                        ) {
+                                            Text(
+                                                "Manage",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = MaterialTheme.colorScheme.primary,
+                                            )
+                                        }
+                                    }
+                                }
+                                RowDivider(inset = false)
+                                Row(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .clickable(onClick = onMail)
+                                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                                    horizontalArrangement = Arrangement.Center,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Icon(
+                                        Icons.Outlined.AddCircleOutline,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        "Add another Gmail account",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
-                            "Offline-only mode",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                        Text(
-                            if (offlineOnly) "All network and email sync activity is blocked"
-                            else "Allow optional email sync when Gmail is connected",
-                            style = MaterialTheme.typography.bodySmall,
+                            "BILL REMINDERS",
+                            style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp)
+                        )
+                        Panel(padded = false) {
+                            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        "Default reminder days",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                    Text(
+                                        "Sent at 9:00 AM for new cards",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                val chosen = remember(leads) { Billing.parseLeads(leads) }
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    listOf(7, 5, 3, 2, 1, 0).forEach { day ->
+                                        val selected = day in chosen
+                                        VaultFilterChip(
+                                            label = reminderLeadLabel(day),
+                                            selected = selected,
+                                            leadingIcon = if (selected) Icons.Filled.Check else null,
+                                            onClick = {
+                                                val next = if (selected) chosen - day else chosen + day
+                                                leads = next.sortedDescending().joinToString(",")
+                                                prefs.defaultLeads = leads
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                            RowDivider(inset = false)
+                            ListRow(
+                                icon = Icons.Outlined.NotificationsActive,
+                                title = "Preview bill reminder",
+                                subtitle = "See how due-date notifications look",
+                                iconTint = MaterialTheme.colorScheme.primary,
+                                chevron = true,
+                                onClick = onBillReminders,
+                            )
+                            RowDivider(inset = true)
+                            ReminderHealthRows(tick)
+                        }
+                    }
+                }
+                SettingsTab.Backup -> {
+                    Panel(padded = false) {
+                        ListRow(
+                            icon = Icons.Outlined.CloudUpload,
+                            title = "Save encrypted backup",
+                            subtitle = if (lastBackup == 0L) "Save a password-protected copy of your vault"
+                            else "Last saved ${Dates.long(Instant.ofEpochMilli(lastBackup).atZone(ZoneId.systemDefault()).toLocalDate())}",
+                            iconTint = MaterialTheme.colorScheme.primary,
+                            chevron = true,
+                            onClick = exportBackup,
+                        )
+                        RowDivider(inset = true)
+                        ListRow(
+                            icon = Icons.Outlined.CloudDownload,
+                            title = "Restore from backup",
+                            subtitle = "Replaces everything saved on this phone",
+                            iconTint = MaterialTheme.colorScheme.primary,
+                            chevron = true,
+                            onClick = restoreBackup,
+                        )
+                        RowDivider(inset = true)
+                        ListRow(
+                            icon = Icons.Outlined.Archive,
+                            title = "Archived cards",
+                            subtitle = if (archivedCount == 0) "No archived cards" else "$archivedCount archived",
+                            iconTint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            chevron = true,
+                            onClick = onArchived,
+                        )
+                        RowDivider(inset = true)
+                        ListRow(
+                            icon = Icons.Outlined.DeleteOutline,
+                            title = "Delete all data on phone",
+                            subtitle = "Permanently wipe cards, statements, and keys",
+                            iconTint = MaterialTheme.colorScheme.error,
+                            onClick = { confirmWipe = true },
                         )
                     }
-                    Switch(
-                        checked = offlineOnly,
-                        onCheckedChange = { checked ->
-                            offlineOnly = checked
-                            prefs.offlineOnlyMode = checked
-                            if (checked) SyncWorker.disable(context)
-                            else if (connectedAccounts.isNotEmpty()) SyncWorker.enable(context)
-                        },
-                    )
-                }
-                RowDivider(inset = false)
-                val securityReport = remember(tick, fingerprintLock, timeout, offlineOnly, connectedAccounts.size, inspection) {
-                    if (inspection) null else SecurityAudit.inspect(context, prefs, connectedAccounts.size)
-                }
-                if (securityReport != null) {
-                    val healthColor = when {
-                        securityReport.integrityWarning != null || !securityReport.deviceLockEnabled -> Amber
-                        securityReport.fullyProtected -> Good
-                        else -> MaterialTheme.colorScheme.primary
-                    }
-                    val healthTitle = when {
-                        !securityReport.deviceLockEnabled -> "Phone screen lock is off"
-                        securityReport.integrityWarning != null -> "Phone protection notice"
-                        securityReport.fullyProtected -> "Vault protection active"
-                        else -> "Protection mostly active"
-                    }
-                    val chipLabel = if (securityReport.hardwareBacked) "Private chip protection on" else "Device protection on"
-                    val lockModeLabel = when {
-                        timeout < 0 -> "Locks when closed"
-                        securityReport.instantLock -> "Locks immediately"
-                        else -> "Timed lock"
-                    }
-                    val healthSub = when {
-                        !securityReport.deviceLockEnabled -> "Turn on a PIN, pattern, or fingerprint in phone settings to protect saved cards."
-                        securityReport.integrityWarning != null -> securityReport.integrityWarning
-                        !securityReport.appLockEnabled -> "Turn on Fingerprint lock above to protect the app when opened."
-                        securityReport.offlineMode -> "$chipLabel · Offline-only · $lockModeLabel"
-                        else -> "$chipLabel · $lockModeLabel"
-                    }
-                    ListRow(
-                        icon = if (securityReport.fullyProtected) Icons.Filled.VerifiedUser else Icons.Filled.Warning,
-                        title = healthTitle,
-                        subtitle = healthSub,
-                        iconTint = healthColor,
-                    )
-                    RowDivider(inset = false)
-                }
-                ListRow(
-                    icon = Icons.Outlined.Key,
-                    title = "Saved PDF passwords",
-                    subtitle = "Manage details used to open bank PDFs",
-                    iconTint = Amber,
-                    chevron = true,
-                    onClick = onPasswords,
-                )
-                RowDivider(inset = false)
-                ListRow(
-                    icon = Icons.Outlined.NotificationsActive,
-                    title = "Bill due reminders",
-                    subtitle = "Preview how notifications look",
-                    iconTint = MaterialTheme.colorScheme.primary,
-                    chevron = true,
-                    onClick = onBillReminders,
-                )
-                RowDivider(inset = false)
-                ListRow(
-                    icon = Icons.Outlined.Description,
-                    title = "PDF statement reader",
-                    subtitle = "Read & check any bank PDF right on your phone",
-                    iconTint = MaterialTheme.colorScheme.primary,
-                    chevron = true,
-                    onClick = onStatementParser,
-                )
-                RowDivider(inset = false)
-                AutofillRow()
-            }
-
-            Spacer(Modifier.height(10.dp))
-            Panel {
-                val chosen = remember(leads) { Billing.parseLeads(leads) }
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(7, 5, 3, 2, 1, 0).forEach { day ->
-                        val selected = day in chosen
-                        VaultFilterChip(
-                            label = reminderLeadLabel(day),
-                            selected = selected,
-                            leadingIcon = if (selected) Icons.Filled.Check else null,
-                            onClick = {
-                                val next = if (selected) chosen - day else chosen + day
-                                leads = next.sortedDescending().joinToString(",")
-                                prefs.defaultLeads = leads
-                            },
-                        )
-                    }
-                }
-                Text(
-                    "For new cards. We will remind you at 9:00 AM on the reminder day.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 10.dp),
-                )
-            }
-            Spacer(Modifier.height(10.dp))
-            ReminderHealth(tick)
-
-            // Your Data Section matching settings.html
-            SectionHeader("Your data")
-            Panel(padded = false) {
-                ListRow(
-                    icon = Icons.Outlined.CloudUpload,
-                    title = "Save a backup file",
-                    subtitle = if (lastBackup == 0L) "Save a password-protected copy of everything"
-                    else "Last saved ${Dates.long(Instant.ofEpochMilli(lastBackup).atZone(ZoneId.systemDefault()).toLocalDate())}",
-                    iconTint = MaterialTheme.colorScheme.primary,
-                    chevron = true,
-                    onClick = exportBackup,
-                )
-                RowDivider(inset = false)
-                ListRow(
-                    icon = Icons.Outlined.CloudDownload,
-                    title = "Restore from backup",
-                    subtitle = "Replaces everything on this phone",
-                    iconTint = MaterialTheme.colorScheme.primary,
-                    chevron = true,
-                    onClick = restoreBackup,
-                )
-                RowDivider(inset = false)
-                ListRow(
-                    icon = Icons.Outlined.Archive,
-                    title = "Archived cards",
-                    subtitle = if (archivedCount == 0) "None" else "$archivedCount archived",
-                    iconTint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    chevron = true,
-                    onClick = onArchived,
-                )
-                RowDivider(inset = false)
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .clickable { confirmWipe = true }
-                        .heightIn(min = 56.dp)
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text(
-                        "Delete all data on phone",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                    Icon(
-                        Icons.Outlined.DeleteOutline,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.size(20.dp),
-                    )
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun SettingsSwitchRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    iconTint: Color,
+    checked: Boolean,
+    enabled: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    titleColor: Color? = null,
+    subtitleColor: Color? = null,
+) {
+    val isDark = LocalIsDark.current
+    val badgeBg = if (isDark) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.surfaceContainerLow
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clickable(enabled = enabled) { onCheckedChange(!checked) }
+            .heightIn(min = 62.dp)
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Box(
+            Modifier
+                .size(36.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(badgeBg),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(icon, contentDescription = null, tint = iconTint, modifier = Modifier.size(18.dp))
+        }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                title,
+                style = MaterialTheme.typography.titleSmall,
+                color = titleColor ?: MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = subtitleColor ?: MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Switch(
+            checked = checked,
+            enabled = enabled,
+            onCheckedChange = onCheckedChange,
+        )
     }
 }
 
@@ -759,40 +938,53 @@ internal fun openSystemSettings(context: Context, intent: Intent) {
 }
 
 @Composable
-private fun ReminderHealth(tick: Int) {
+private fun ReminderHealthRows(tick: Int) {
     val context = LocalContext.current
     val inspection = LocalInspectionMode.current
     val notif = remember(tick, inspection) { inspection || Notifications.enabled(context) }
     val exact = remember(tick, inspection) { inspection || Reminders.canExact(context) }
-    Panel(padded = false) {
-        if (notif && exact) {
-            ListRow(
-                icon = Icons.Filled.CheckCircle,
-                title = "Reminders are all set",
-                subtitle = "Notifications and exact alarms are ready",
-                iconTint = Good,
-            )
-            return@Panel
-        }
-        if (!notif) {
-            Health("Notifications blocked", "Tap to allow, or reminders stay silent.") {
-                openSystemSettings(context, Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
-            }
-        }
-        if (!exact) {
-            if (!notif) RowDivider()
-            Health("Exact alarms not allowed", "Reminders may arrive late. Tap to allow.") {
-                if (Build.VERSION.SDK_INT >= 31) {
-                    openSystemSettings(context, Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, "package:${context.packageName}".toUri()))
-                }
-            }
-        }
+    if (notif && exact) {
+        ListRow(
+            icon = Icons.Filled.CheckCircle,
+            title = "Notifications & exact alarms ready",
+            subtitle = "Reminders will arrive on time",
+            iconTint = Good,
+        )
+        return
     }
-}
-
-@Composable
-private fun Health(title: String, detail: String, onFix: () -> Unit) {
-    ListRow(Icons.Filled.Warning, title, detail, iconTint = Amber, chevron = true, onClick = onFix)
+    if (!notif) {
+        ListRow(
+            icon = Icons.Filled.Warning,
+            title = "Notifications blocked",
+            subtitle = "Tap to allow notifications so reminders appear",
+            iconTint = Amber,
+            chevron = true,
+            onClick = {
+                openSystemSettings(
+                    context,
+                    Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName),
+                )
+            },
+        )
+    }
+    if (!exact) {
+        if (!notif) RowDivider(inset = true)
+        ListRow(
+            icon = Icons.Filled.Warning,
+            title = "Exact alarms not allowed",
+            subtitle = "Tap to allow so reminders aren't delayed",
+            iconTint = Amber,
+            chevron = true,
+            onClick = {
+                if (Build.VERSION.SDK_INT >= 31) {
+                    openSystemSettings(
+                        context,
+                        Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, "package:${context.packageName}".toUri()),
+                    )
+                }
+            },
+        )
+    }
 }
 
 private val LockChoices = listOf(
@@ -838,8 +1030,8 @@ private fun AutofillRow() {
     ListRow(
         Icons.Outlined.CreditCard,
         if (on) "Card autofill is on" else "Fill cards at checkout",
-        if (on) "Only full-number cards are suggested (last-4-only cards stay private). Filling asks for your fingerprint or PIN."
-        else "Use CC Manager as the phone's autofill service. Only full-number cards are suggested, and every fill asks for your fingerprint or PIN.",
+        if (on) "Only full-number cards are suggested · Every fill asks for lock"
+        else "Suggest saved full-number cards at checkout (requires lock)",
         iconTint = MaterialTheme.colorScheme.primary,
         chevron = true,
         onClick = {

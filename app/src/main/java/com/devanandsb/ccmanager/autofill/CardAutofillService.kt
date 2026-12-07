@@ -32,6 +32,8 @@ class CardAutofillService : AutofillService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     override fun onFillRequest(request: FillRequest, cancel: CancellationSignal, callback: FillCallback) {
+        val app = CardsApp.from(this@CardAutofillService)
+        if (app.prefs.completeDataLockdown) return callback.onSuccess(null)
         val structure = request.fillContexts.lastOrNull()?.structure ?: return callback.onSuccess(null)
         if (structure.activityComponent.packageName == packageName) return callback.onSuccess(null)
         val fields = CardFields.find(structure)
@@ -39,7 +41,7 @@ class CardAutofillService : AutofillService() {
 
         val job = scope.launch {
             val response = runCatching {
-                val db = CardsApp.from(this@CardAutofillService).db
+                val db = app.db
                 val withSecrets = db.backup().secrets()
                     .filter { it.numberEnc != null && it.numberEnc.isNotEmpty() }
                     .map { it.cardId }

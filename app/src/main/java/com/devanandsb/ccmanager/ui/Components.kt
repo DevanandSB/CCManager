@@ -36,6 +36,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material.icons.outlined.PhoneInTalk
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -51,6 +53,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -66,17 +70,43 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
 import com.devanandsb.ccmanager.domain.Money
+import com.devanandsb.ccmanager.security.SecurityGuard
 
 val Gutter = 20.dp
 val VaultEase = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
+val LocalAllowScreenshots = compositionLocalOf { false }
+
+/**
+ * Mirrors the screenshot-protection flag onto any Compose Dialog / ModalBottomSheet window.
+ */
+@Composable
+fun SecureDialogWindow() {
+    val view = LocalView.current
+    val allowScreenshots = LocalAllowScreenshots.current
+    SideEffect {
+        var current: android.view.ViewParent? = view.parent
+        while (current != null) {
+            if (current is DialogWindowProvider) {
+                SecurityGuard.enforceWindowProtection(current.window, allowScreenshots)
+                break
+            }
+            current = current.parent
+        }
+    }
+}
 
 @Composable
 fun SectionHeader(
@@ -320,6 +350,7 @@ fun EditSheet(
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
     ) {
+        SecureDialogWindow()
         Column(
             Modifier.padding(horizontal = 20.dp).padding(bottom = 28.dp).imePadding().verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -351,7 +382,10 @@ fun ConfirmDialog(
         onDismissRequest = onDismiss,
         shape = RoundedCornerShape(28.dp),
         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-        title = { Text(title, style = MaterialTheme.typography.titleLarge) },
+        title = {
+            SecureDialogWindow()
+            Text(title, style = MaterialTheme.typography.titleLarge)
+        },
         text = { Text(body, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) },
         confirmButton = {
             TextButton(onClick = onConfirm) {
@@ -360,6 +394,103 @@ fun ConfirmDialog(
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
+}
+
+/**
+ * Mandatory scam-awareness dialog shown while the user is on an active phone call.
+ * Cannot be dismissed by tapping outside or pressing Back; the user must tap "I am fine".
+ */
+@Composable
+fun PhoneCallScamWarningDialog(onAcknowledge: () -> Unit) {
+    if (LocalLocked.current) return
+    Dialog(
+        onDismissRequest = {},
+        properties = DialogProperties(
+            dismissOnBackPress = false,
+            dismissOnClickOutside = false,
+        ),
+    ) {
+        SecureDialogWindow()
+        Surface(
+            shape = RoundedCornerShape(28.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(1.dp, Danger.copy(alpha = 0.45f), RoundedCornerShape(28.dp)),
+        ) {
+            Column(
+                modifier = Modifier.padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(56.dp)
+                        .clip(CircleShape)
+                        .background(Danger.copy(alpha = 0.14f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.PhoneInTalk,
+                        contentDescription = null,
+                        tint = Danger,
+                        modifier = Modifier.size(28.dp),
+                    )
+                }
+                Text(
+                    text = "Phone call detected — Stay alert",
+                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    textAlign = TextAlign.Center,
+                )
+                Text(
+                    text = "If you are speaking with someone claiming to be from a bank, be careful of scammers.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                )
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = Amber.copy(alpha = 0.13f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(0.75.dp, Amber.copy(alpha = 0.40f), RoundedCornerShape(16.dp)),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(14.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.Top,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Warning,
+                            contentDescription = null,
+                            tint = Amber,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = "Banks and bank employees NEVER ask for your credit card number, CVV, expiry date, PIN, or OTP.",
+                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                }
+                Button(
+                    onClick = onAcknowledge,
+                    shape = CircleShape,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp)
+                        .height(50.dp),
+                ) {
+                    Text("I am fine", style = MaterialTheme.typography.labelLarge)
+                }
+            }
+        }
+    }
 }
 
 @Composable

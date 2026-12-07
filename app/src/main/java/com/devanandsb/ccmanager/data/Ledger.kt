@@ -12,63 +12,94 @@ import com.devanandsb.ccmanager.security.Keys
 import kotlinx.coroutines.flow.Flow
 import java.security.MessageDigest
 
-/** Non-auth key for the mail password and PDF profile: background sync must read them while locked. */
+/** Non-auth key for the mail password: background sync must read it while locked. */
 object MailCrypt {
     private const val ALIAS = "duely_mail_v1"
+    private val V2_TAG = byteArrayOf('M'.code.toByte(), 'C'.code.toByte(), 'V'.code.toByte(), '2'.code.toByte())
+    private val V2_AAD = "CCManager:mail:v2".toByteArray(Charsets.UTF_8)
+
     private fun key() = Keys.getOrCreate(ALIAS, requireAuth = false, preferStrongBox = true)
+    private fun hasV2Tag(b: ByteArray) =
+        b.size > V2_TAG.size && b[0] == V2_TAG[0] && b[1] == V2_TAG[1] && b[2] == V2_TAG[2] && b[3] == V2_TAG[3]
+
     fun enc(s: String): ByteArray {
         val plain = s.toByteArray()
         return try {
-            Keys.encrypt(key(), plain)
+            V2_TAG + Keys.encrypt(key(), plain, V2_AAD)
         } finally {
             plain.fill(0)
         }
     }
+
     fun dec(b: ByteArray?): String? = b?.let {
-        val plain = Keys.decrypt(key(), it)
+        val plain = if (hasV2Tag(it)) {
+            val payload = it.copyOfRange(V2_TAG.size, it.size)
+            try {
+                Keys.decrypt(key(), payload, V2_AAD)
+            } finally {
+                payload.fill(0)
+            }
+        } else {
+            Keys.decrypt(key(), it)
+        }
         try {
             String(plain)
         } finally {
             plain.fill(0)
         }
     }
+
     fun destroyKey() = Keys.delete(ALIAS)
 }
 
 /**
  * Hardware-backed Android Keystore encryption for the PDF password profile (Name, DOB, PAN,
- * Mobile, custom patterns). Uses `requireAuth = true` whenever the device has a lock screen so
- * these secrets cannot be decrypted without biometric/PIN authorization within
- * [Keys.AUTH_WINDOW_SECONDS].
+ * Mobile, custom patterns). Uses `requireAuth = true` + `unlockedDeviceRequired = true` whenever
+ * the device has a lock screen so these secrets cannot be decrypted without biometric/PIN
+ * authorization within [Keys.AUTH_WINDOW_SECONDS].
  */
 object ProfileCrypt {
     private const val AUTH_ALIAS = "cc_pdf_profile_auth_v1"
+    private const val AUTH_V2_ALIAS = "cc_pdf_profile_auth_v2"
     private const val OPEN_ALIAS = "cc_pdf_profile_open_v1"
     private val AUTH_TAG = byteArrayOf('P'.code.toByte(), 'F'.code.toByte(), 'A'.code.toByte(), '1'.code.toByte())
+    private val AUTH_V2_TAG = byteArrayOf('P'.code.toByte(), 'F'.code.toByte(), 'A'.code.toByte(), '2'.code.toByte())
     private val OPEN_TAG = byteArrayOf('P'.code.toByte(), 'F'.code.toByte(), 'N'.code.toByte(), '1'.code.toByte())
+    private val OPEN_V2_TAG = byteArrayOf('P'.code.toByte(), 'F'.code.toByte(), 'N'.code.toByte(), '2'.code.toByte())
+    private val AUTH_V2_AAD = "CCManager:profile:auth:v2".toByteArray(Charsets.UTF_8)
+    private val OPEN_V2_AAD = "CCManager:profile:open:v2".toByteArray(Charsets.UTF_8)
 
     private fun authKey() = Keys.getOrCreate(AUTH_ALIAS, requireAuth = true, preferStrongBox = true)
+    private fun authV2Key() = Keys.getOrCreate(
+        AUTH_V2_ALIAS,
+        requireAuth = true,
+        preferStrongBox = true,
+        unlockedDeviceRequired = true,
+    )
     private fun openKey() = Keys.getOrCreate(OPEN_ALIAS, requireAuth = false, preferStrongBox = true)
 
     private fun hasTag(b: ByteArray, tag: ByteArray): Boolean =
         b.size > tag.size && b[0] == tag[0] && b[1] == tag[1] && b[2] == tag[2] && b[3] == tag[3]
 
-    fun isAuthProtected(b: ByteArray?): Boolean = b != null && hasTag(b, AUTH_TAG)
+    fun isAuthProtected(b: ByteArray?): Boolean = b != null && (hasTag(b, AUTH_V2_TAG) || hasTag(b, AUTH_TAG))
 
-    fun isLegacy(b: ByteArray?): Boolean = b != null && b.isNotEmpty() && !hasTag(b, AUTH_TAG) && !hasTag(b, OPEN_TAG)
+    fun isLegacy(b: ByteArray?): Boolean =
+        b != null && b.isNotEmpty() &&
+            !hasTag(b, AUTH_V2_TAG) && !hasTag(b, OPEN_V2_TAG) &&
+            !hasTag(b, AUTH_TAG) && !hasTag(b, OPEN_TAG)
 
     fun enc(s: String, requireAuth: Boolean): ByteArray {
         val plain = s.toByteArray()
         return try {
             if (!requireAuth) {
-                OPEN_TAG + Keys.encrypt(openKey(), plain)
+                OPEN_V2_TAG + Keys.encrypt(openKey(), plain, OPEN_V2_AAD)
             } else {
                 try {
-                    AUTH_TAG + Keys.encrypt(authKey(), plain)
+                    AUTH_V2_TAG + Keys.encrypt(authV2Key(), plain, AUTH_V2_AAD)
                 } catch (e: Throwable) {
                     if (Keys.isInvalidated(e)) {
-                        Keys.delete(AUTH_ALIAS)
-                        AUTH_TAG + Keys.encrypt(authKey(), plain)
+                        Keys.delete(AUTH_V2_ALIAS)
+                        AUTH_V2_TAG + Keys.encrypt(authV2Key(), plain, AUTH_V2_AAD)
                     } else {
                         throw e
                     }
@@ -82,6 +113,22 @@ object ProfileCrypt {
     fun dec(b: ByteArray?): String? {
         if (b == null || b.isEmpty()) return null
         return when {
+            hasTag(b, AUTH_V2_TAG) -> {
+                val payload = b.copyOfRange(AUTH_V2_TAG.size, b.size)
+                val plain = try {
+                    Keys.decrypt(authV2Key(), payload, AUTH_V2_AAD)
+                } catch (e: Throwable) {
+                    if (Keys.isInvalidated(e)) Keys.delete(AUTH_V2_ALIAS)
+                    throw e
+                } finally {
+                    payload.fill(0)
+                }
+                try {
+                    String(plain)
+                } finally {
+                    plain.fill(0)
+                }
+            }
             hasTag(b, AUTH_TAG) -> {
                 val payload = b.copyOfRange(AUTH_TAG.size, b.size)
                 val plain = try {
@@ -89,6 +136,21 @@ object ProfileCrypt {
                 } catch (e: Throwable) {
                     if (Keys.isInvalidated(e)) Keys.delete(AUTH_ALIAS)
                     throw e
+                } finally {
+                    payload.fill(0)
+                }
+                try {
+                    String(plain)
+                } finally {
+                    plain.fill(0)
+                }
+            }
+            hasTag(b, OPEN_V2_TAG) -> {
+                val payload = b.copyOfRange(OPEN_V2_TAG.size, b.size)
+                val plain = try {
+                    Keys.decrypt(openKey(), payload, OPEN_V2_AAD)
+                } finally {
+                    payload.fill(0)
                 }
                 try {
                     String(plain)
@@ -110,6 +172,7 @@ object ProfileCrypt {
 
     fun destroyKeys() {
         Keys.delete(AUTH_ALIAS)
+        Keys.delete(AUTH_V2_ALIAS)
         Keys.delete(OPEN_ALIAS)
     }
 }

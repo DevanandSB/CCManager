@@ -31,8 +31,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Contactless
 import androidx.compose.material.icons.outlined.Fingerprint
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.PhonelinkLock
 import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -66,6 +69,8 @@ import androidx.compose.ui.util.lerp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.devanandsb.ccmanager.R
+import com.devanandsb.ccmanager.security.DeviceSecurityProfile
+import com.devanandsb.ccmanager.security.ProtectionLevel
 import kotlin.math.PI
 import kotlin.math.sin
 
@@ -105,11 +110,14 @@ fun AppLogoBadge(
 }
 
 /**
- * Animated Luxury Privacy & Hardware-Encryption Showcase shown when tapping the App Logo Emblem.
- * Demonstrates air-gapped on-device persistence & fingerprint-bound cryptographic protection.
+ * Animated Luxury Privacy & Hardware-Encryption Showcase shown when tapping the App Logo Emblem
+ * or the homepage security protection footer.
  */
 @Composable
-fun VaultSecurityModal(onDismiss: () -> Unit) {
+fun VaultSecurityModal(
+    securityProfile: DeviceSecurityProfile = DeviceSecurityProfile.previewDefault(),
+    onDismiss: () -> Unit,
+) {
     val enter = remember { Animatable(0f) }
     LaunchedEffect(Unit) {
         enter.animateTo(1f, tween(520, easing = FastOutSlowInEasing))
@@ -128,10 +136,27 @@ fun VaultSecurityModal(onDismiss: () -> Unit) {
         label = "glow",
     )
 
+    val levelBadge = "${securityProfile.badgeLabel.uppercase()} · ${securityProfile.levelTag.uppercase()}"
+    val chipIcon = when (securityProfile.level) {
+        ProtectionLevel.HARDWARE_CHIP -> Icons.Outlined.Memory
+        ProtectionLevel.HARDWARE_TEE -> Icons.Outlined.VerifiedUser
+        ProtectionLevel.SOFTWARE -> Icons.Outlined.Lock
+    }
+    val chipBody = buildString {
+        append(securityProfile.chipDetail)
+        append(". ")
+        append(securityProfile.encryptionSpec)
+        if (securityProfile.fileBasedEncryption) append(" · FBE active")
+        securityProfile.verifiedBootState?.let {
+            if (it.equals("green", ignoreCase = true)) append(" · Verified boot")
+        }
+    }
+
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
+        SecureDialogWindow()
         Box(
             Modifier
                 .fillMaxSize()
@@ -209,12 +234,13 @@ fun VaultSecurityModal(onDismiss: () -> Unit) {
                         modifier = Modifier.border(0.6.dp, VaultGold.copy(alpha = 0.40f), CircleShape),
                     ) {
                         Text(
-                            "STORED ONLY ON YOUR PHONE",
+                            levelBadge,
                             color = VaultGold,
                             fontFamily = InstrumentSans,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,
-                            letterSpacing = 1.4.sp,
+                            letterSpacing = 1.1.sp,
+                            textAlign = TextAlign.Center,
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
                         )
                     }
@@ -222,31 +248,37 @@ fun VaultSecurityModal(onDismiss: () -> Unit) {
                     Spacer(Modifier.height(14.dp))
 
                     Text(
-                        "Your Cards, Only Here",
+                        "Zero-Compromise Vault",
                         style = MaterialTheme.typography.headlineMedium,
                         color = VaultPorcelain,
                         textAlign = TextAlign.Center,
                     )
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        "Every card and bill lives only on this phone. Nothing is shared online. No account needed.",
+                        "Every card, statement, setting, and UI state is encrypted on this device with zero cloud storage.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = VaultSubText,
                         textAlign = TextAlign.Center,
                     )
 
-                    Spacer(Modifier.height(20.dp))
+                    Spacer(Modifier.height(18.dp))
 
                     VaultPillarRow(
+                        icon = chipIcon,
+                        title = "${securityProfile.providerName} · ${securityProfile.levelTag}",
+                        body = chipBody,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    VaultPillarRow(
                         icon = Icons.Outlined.PhonelinkLock,
-                        title = "Completely Offline",
-                        body = "No internet, no servers, no analytics. Your data never leaves this phone.",
+                        title = "All App States Encrypted",
+                        body = "SQLCipher 256-bit DB, AES-256-GCM AAD state store, and memory-wiped OCR temp handling.",
                     )
                     Spacer(Modifier.height(10.dp))
                     VaultPillarRow(
                         icon = Icons.Outlined.Fingerprint,
-                        title = "Locked with Your Fingerprint",
-                        body = "Card numbers are protected by your fingerprint — only you can open them.",
+                        title = "Biometric & Lock-Bound Secrets",
+                        body = "Card numbers, CVVs, and PDF profiles require your fingerprint or PIN to unlock.",
                     )
 
                     Spacer(Modifier.height(22.dp))

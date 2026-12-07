@@ -59,7 +59,10 @@ fun LockScreen(onUnlock: () -> Unit, onBack: () -> Unit, triggerUnlock: Boolean 
             usePlatformDefaultWidth = false,
             decorFitsSystemWindows = false,
         ),
-    ) { LockCover(triggerUnlock, onUnlock) }
+    ) {
+        SecureDialogWindow()
+        LockCover(triggerUnlock, onUnlock)
+    }
 }
 
 @Composable

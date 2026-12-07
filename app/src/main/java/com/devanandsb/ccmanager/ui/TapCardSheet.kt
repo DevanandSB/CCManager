@@ -104,6 +104,7 @@ fun TapCardSheet(onRead: (ChipCard) -> Unit, onDismiss: () -> Unit) {
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
     ) {
+        SecureDialogWindow()
         Column(
             Modifier.fillMaxWidth().padding(horizontal = 24.dp).padding(bottom = 36.dp),
             horizontalAlignment = Alignment.CenterHorizontally,

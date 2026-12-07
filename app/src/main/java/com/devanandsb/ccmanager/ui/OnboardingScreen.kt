@@ -72,7 +72,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -124,7 +123,7 @@ fun OnboardingScreen(
     val context = LocalContext.current
     val pager = rememberPagerState { PAGES }
     val scope = rememberCoroutineScope()
-    var nameDraft by rememberSaveable { mutableStateOf(getCustomOwnerOverride(context).orEmpty()) }
+    var nameDraft by rememberEncryptedSaveable("onboarding_owner_name") { getCustomOwnerOverride(context).orEmpty() }
 
     fun saveOwnerName(value: String) {
         setCustomOwnerOverride(context, value.trim().takeIf { it.isNotBlank() })

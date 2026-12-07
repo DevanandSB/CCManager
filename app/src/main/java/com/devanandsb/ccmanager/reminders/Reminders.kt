@@ -6,11 +6,11 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.os.Build
-import androidx.core.content.edit
 import androidx.core.net.toUri
 import com.devanandsb.ccmanager.CardsApp
 import com.devanandsb.ccmanager.domain.Billing
 import com.devanandsb.ccmanager.domain.CardWithDue
+import com.devanandsb.ccmanager.security.EncryptedStateStore
 import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.ZoneId
@@ -93,7 +93,9 @@ object Reminders {
     private fun leadTime(cw: CardWithDue, lead: Int, zone: ZoneId): Long =
         cw.due.dueDate.minusDays(lead.toLong()).atTime(REMIND_TIME).atZone(zone).toInstant().toEpochMilli()
 
-    private fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    private fun prefs(context: Context) =
+        EncryptedStateStore.get(context, "reminders", legacyPrefsName = PREFS)
+
     private fun firedKey(cardId: Long, dueEpochDay: Long, lead: Int) = "$cardId:$dueEpochDay:$lead"
 
     private fun fired(context: Context, cardId: Long, dueEpochDay: Long, lead: Int) =
@@ -120,8 +122,12 @@ object Reminders {
     private fun pruneFired(context: Context) {
         val cutoff = java.time.LocalDate.now().minusDays(60).toEpochDay()
         val p = prefs(context)
-        val old = p.all.keys.filter { k -> k.split(':').getOrNull(1)?.toLongOrNull()?.let { it < cutoff } ?: true }
+        val old = p.allKeys().filter { k -> k.split(':').getOrNull(1)?.toLongOrNull()?.let { it < cutoff } ?: true }
         if (old.isNotEmpty()) p.edit { old.forEach { remove(it) } }
+    }
+
+    fun clearHistory(context: Context) {
+        prefs(context).edit { clear() }
     }
 
     /**

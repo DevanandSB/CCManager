@@ -169,7 +169,7 @@ class MlKitOcrFallbackExtractor(
                 PdfExtractionOutput.Error("Couldn't read this scanned PDF.")
             } finally {
                 runCatching { pfd?.close() }
-                runCatching { tempPdfFile?.delete() }
+                tempPdfFile?.let { com.devanandsb.ccmanager.security.EncryptedStateStore.secureDeleteFile(it) }
             }
         }
 
@@ -345,12 +345,13 @@ class MlKitOcrFallbackExtractor(
 
     private fun prepareDecryptedTempFile(bytes: ByteArray, candidates: List<String>): PrepResult {
         PdfBoxInitializer.ensureInitialized(context)
+        val dir = File(context.cacheDir, OCR_TMP_DIR).apply { mkdirs() }
         val pwList = (listOf("") + candidates).distinct()
         for (pw in pwList) {
             try {
                 PDDocument.load(bytes, pw).use { doc ->
                     doc.isAllSecurityToBeRemoved = true
-                    val temp = File.createTempFile("cc_ocr_", ".pdf", context.cacheDir)
+                    val temp = File.createTempFile("cc_ocr_", ".pdf", dir)
                     doc.save(temp)
                     return PrepResult.Ready(temp)
                 }
@@ -364,9 +365,21 @@ class MlKitOcrFallbackExtractor(
     }
 
     companion object {
+        private const val OCR_TMP_DIR = "ocr_tmp"
         private const val TARGET_LONG_EDGE_PX = 2200f
         private const val OCR_Y_TOLERANCE = 7
         private const val MAX_OCR_PAGES = 16
+
+        fun purgeOrphanedTempFiles(context: Context) {
+            runCatching {
+                File(context.cacheDir, OCR_TMP_DIR).listFiles()?.forEach {
+                    com.devanandsb.ccmanager.security.EncryptedStateStore.secureDeleteFile(it)
+                }
+                context.cacheDir.listFiles { f -> f.name.startsWith("cc_ocr_") && f.name.endsWith(".pdf") }?.forEach {
+                    com.devanandsb.ccmanager.security.EncryptedStateStore.secureDeleteFile(it)
+                }
+            }
+        }
 
         private val SUMMARY_BOX_KEYWORDS = listOf(
             "total", "minimum", "min.", "due", "limit", "opening", "previous", "statement", "bill",
@@ -396,6 +409,8 @@ class MlKitOcrFallbackExtractor(
 
         /** Pre-warms the Play Services OCR optional module silently in the background. */
         fun prewarmModuleAsync(context: Context) {
+            val app = runCatching { com.devanandsb.ccmanager.CardsApp.from(context) }.getOrNull()
+            if (app?.prefs?.isNetworkBlocked == true) return
             runCatching {
                 val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
                 val client = ModuleInstall.getClient(context.applicationContext)

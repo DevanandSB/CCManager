@@ -3,10 +3,10 @@ package com.devanandsb.ccmanager
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
-import android.view.WindowManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -16,6 +16,7 @@ import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -25,7 +26,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -35,6 +39,9 @@ import androidx.navigation.navArgument
 import com.devanandsb.ccmanager.ingest.StatementSync
 import com.devanandsb.ccmanager.reminders.Notifications
 import com.devanandsb.ccmanager.security.Auth
+import com.devanandsb.ccmanager.security.DeviceSecurity
+import com.devanandsb.ccmanager.security.DeviceSecurityProfile
+import com.devanandsb.ccmanager.security.SecurityGuard
 import com.devanandsb.ccmanager.statementparser.presentation.StatementParserScreen
 import com.devanandsb.ccmanager.ui.Appearance
 import com.devanandsb.ccmanager.ui.ArchivedScreen
@@ -43,6 +50,7 @@ import com.devanandsb.ccmanager.ui.ConfirmDialog
 import com.devanandsb.ccmanager.ui.MailScreen
 import com.devanandsb.ccmanager.ui.PasswordsScreen
 import com.devanandsb.ccmanager.ui.StatementScreen
+import com.devanandsb.ccmanager.ui.LocalAllowScreenshots
 import com.devanandsb.ccmanager.ui.LocalLocked
 import com.devanandsb.ccmanager.ui.LocalNavAnimatedScope
 import com.devanandsb.ccmanager.ui.LocalOwnerName
@@ -52,6 +60,7 @@ import com.devanandsb.ccmanager.ui.LocalSharedTransitionScope
 import com.devanandsb.ccmanager.ui.LocalStatementLoading
 import com.devanandsb.ccmanager.ui.OwnerResolution
 import com.devanandsb.ccmanager.ui.PersonalizeOwnerSheet
+import com.devanandsb.ccmanager.ui.PhoneCallScamWarningDialog
 import com.devanandsb.ccmanager.ui.resolveMobileOwnerName
 import com.devanandsb.ccmanager.ui.resolveMobileOwnerNameAsync
 import com.devanandsb.ccmanager.ui.setCustomOwnerOverride
@@ -76,6 +85,11 @@ import kotlinx.coroutines.launch
 class MainActivity : FragmentActivity() {
     private var locked by mutableStateOf(true)
     private var deviceSecure by mutableStateOf(true)
+    private var completeDataLockdown by mutableStateOf(false)
+    private var allowScreenshots by mutableStateOf(false)
+    private var isInPhoneCall by mutableStateOf(false)
+    private var callWarningAckedForCurrentCall by mutableStateOf(false)
+    private var securityProfile by mutableStateOf(DeviceSecurityProfile.previewDefault())
     private var pendingCard by mutableStateOf<Long?>(null)
     private var pendingCardUpload by mutableStateOf(false)
     private var pendingStatement by mutableStateOf<Long?>(null)
@@ -92,18 +106,30 @@ class MainActivity : FragmentActivity() {
         private const val SHORTCUT_ADD = "add"
     }
 
+    private fun refreshCallState() {
+        val active = SecurityGuard.isInActivePhoneCall(this)
+        if (!active) {
+            callWarningAckedForCurrentCall = false
+        }
+        isInPhoneCall = active
+    }
+
     @OptIn(ExperimentalSharedTransitionApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
-        // No screenshots, no preview in recents.
-        window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
-        if (Build.VERSION.SDK_INT >= 33) setRecentsScreenshotEnabled(false)
 
         val app = CardsApp.from(this)
+        allowScreenshots = app.prefs.allowScreenshots
+        // Block or allow screenshots and recents preview based on user preference (blocked by default).
+        SecurityGuard.enforceScreenProtection(this, allowScreenshots)
+
         Appearance.paletteId = app.prefs.palette
         Appearance.mode = app.prefs.themeMode
-        deviceSecure = Auth.deviceSecure(this)
+        securityProfile = DeviceSecurity.inspect(this)
+        deviceSecure = securityProfile.deviceLockEnabled
+        completeDataLockdown = app.prefs.completeDataLockdown
+        refreshCallState()
         // Nothing to protect before the first-run screens are done, so no lock on a fresh install.
         locked = deviceSecure && app.prefs.onboarded && app.prefs.appLockEnabled
         // Recreated (rotation, process death): the launch intent was already handled, don't open Add card again.
@@ -133,8 +159,34 @@ class MainActivity : FragmentActivity() {
                 }
                 var ownerRefreshTick by androidx.compose.runtime.remember { androidx.compose.runtime.mutableIntStateOf(0) }
                 var personalizeOwnerSheet by androidx.compose.runtime.remember { mutableStateOf(false) }
-                androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                val lifecycleOwner = LocalLifecycleOwner.current
+                LaunchedEffect(allowScreenshots) {
+                    SecurityGuard.enforceScreenProtection(this@MainActivity, allowScreenshots)
+                }
+                androidx.lifecycle.compose.LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
                     ownerRefreshTick++
+                    completeDataLockdown = app.prefs.completeDataLockdown
+                    allowScreenshots = app.prefs.allowScreenshots
+                    SecurityGuard.enforceScreenProtection(this@MainActivity, allowScreenshots)
+                    refreshCallState()
+                }
+                DisposableEffect(Unit) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        val am = getSystemService(AudioManager::class.java)
+                        val listener = AudioManager.OnModeChangedListener { refreshCallState() }
+                        runCatching { am?.addOnModeChangedListener(mainExecutor, listener) }
+                        onDispose { runCatching { am?.removeOnModeChangedListener(listener) } }
+                    } else {
+                        onDispose {}
+                    }
+                }
+                LaunchedEffect(lifecycleOwner) {
+                    lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                        while (true) {
+                            refreshCallState()
+                            kotlinx.coroutines.delay(2000L)
+                        }
+                    }
                 }
                 var ownerState by androidx.compose.runtime.remember {
                     val hasCustom = com.devanandsb.ccmanager.ui.getCustomOwnerOverride(this@MainActivity) != null
@@ -182,7 +234,13 @@ class MainActivity : FragmentActivity() {
                 val importLog by ledger.importLog.collectAsStateWithLifecycle(initialValue = emptyList())
                 val sync by StatementSync.state.collectAsStateWithLifecycle()
                 val runSync: () -> Unit = {
-                    if (app.prefs.offlineOnlyMode) {
+                    if (app.prefs.completeDataLockdown) {
+                        android.widget.Toast.makeText(
+                            this@MainActivity,
+                            "Complete Data Lockdown is on. Turn it off in Settings to sync.",
+                            android.widget.Toast.LENGTH_SHORT,
+                        ).show()
+                    } else if (app.prefs.offlineOnlyMode) {
                         android.widget.Toast.makeText(
                             this@MainActivity,
                             "Offline-only mode is on. Turn it off in Settings to sync.",
@@ -193,17 +251,25 @@ class MainActivity : FragmentActivity() {
                     }
                 }
                 val pickGoogleAccount: ((String) -> Unit) -> Unit = { cb ->
-                    pickingAccount = true
-                    onGmailPicked = cb
-                    @Suppress("DEPRECATION")
-                    val intent = android.accounts.AccountManager.newChooseAccountIntent(
-                        null, null, arrayOf("com.google"), null, null, null, null,
-                    )
-                    runCatching { accountPickerLauncher.launch(intent) }
-                        .onFailure {
-                            pickingAccount = false
-                            onGmailPicked = null
-                        }
+                    if (app.prefs.completeDataLockdown) {
+                        android.widget.Toast.makeText(
+                            this@MainActivity,
+                            "Blocked by Complete Data Lockdown.",
+                            android.widget.Toast.LENGTH_SHORT,
+                        ).show()
+                    } else {
+                        pickingAccount = true
+                        onGmailPicked = cb
+                        @Suppress("DEPRECATION")
+                        val intent = android.accounts.AccountManager.newChooseAccountIntent(
+                            null, null, arrayOf("com.google"), null, null, null, null,
+                        )
+                        runCatching { accountPickerLauncher.launch(intent) }
+                            .onFailure {
+                                pickingAccount = false
+                                onGmailPicked = null
+                            }
+                    }
                 }
                 val pendingKeys by ledger.pendingKeys.collectAsStateWithLifecycle(initialValue = emptyList())
                 val needsYou = importLog.filter { it.outcome in FIXABLE && it.key in pendingKeys }
@@ -264,6 +330,7 @@ class MainActivity : FragmentActivity() {
                     LocalOwnerName provides ownerState.name,
                     LocalPersonalizeOwner provides { personalizeOwnerSheet = true },
                     LocalStatementLoading provides statementLoading,
+                    LocalAllowScreenshots provides allowScreenshots,
                 ) {
                 val importPdfForCard = rememberPdfImporterForCard(onImported)
                 LaunchedEffect(locked, pendingImport) {
@@ -317,6 +384,8 @@ class MainActivity : FragmentActivity() {
                                 HomeScreen(
                                     cards = cards,
                                     deviceSecure = deviceSecure,
+                                    completeDataLockdown = completeDataLockdown,
+                                    securityProfile = securityProfile,
                                     onOpen = { nav.navigate("card/$it") },
                                     onAdd = { nav.navigate("edit/0") },
                                     onAddWith = { start ->
@@ -482,7 +551,11 @@ class MainActivity : FragmentActivity() {
                                 onBack = { nav.popBackStack() },
                                 onArchived = { nav.navigate("archived") },
                                 archivedCount = archived.size,
+                                onLockdownChanged = { completeDataLockdown = it },
+                                onAllowScreenshotsChanged = { allowScreenshots = it },
                                 onDataWiped = {
+                                    completeDataLockdown = false
+                                    allowScreenshots = false
                                     ownerRefreshTick++
                                     nav.popBackStack("home", inclusive = false)
                                 },
@@ -571,7 +644,7 @@ class MainActivity : FragmentActivity() {
                         SplashOverlay { showSplash = false }
                     }
                     if (showVaultModal && !locked && !showSplash) {
-                        VaultSecurityModal { showVaultModal = false }
+                        VaultSecurityModal(securityProfile = securityProfile) { showVaultModal = false }
                     }
                     if (personalizeOwnerSheet && !locked && !showSplash) {
                         PersonalizeOwnerSheet(
@@ -586,6 +659,11 @@ class MainActivity : FragmentActivity() {
                                 setCustomOwnerOverride(this@MainActivity, null)
                                 ownerRefreshTick++
                             },
+                        )
+                    }
+                    if (isInPhoneCall && !callWarningAckedForCurrentCall && !locked && !showSplash) {
+                        PhoneCallScamWarningDialog(
+                            onAcknowledge = { callWarningAckedForCurrentCall = true },
                         )
                     }
                     importPrompt?.takeIf { !locked && !showSplash }?.let { prompt ->
@@ -714,8 +792,17 @@ class MainActivity : FragmentActivity() {
             ACTION_SCAN_CARD -> pendingAdd = "scan"
             ACTION_TAP_CARD -> pendingAdd = "tap"
         }
-        // A PDF shared from another app (e.g. a Gmail attachment). Reject untrusted schemes or internal app files.
+        // A PDF shared from another app (e.g. a Gmail attachment). Reject untrusted schemes, internal app files,
+        // or any external data when Complete Data Lockdown is active.
         if (intent?.action == Intent.ACTION_SEND && intent.type == "application/pdf") {
+            if (CardsApp.from(this).prefs.completeDataLockdown) {
+                android.widget.Toast.makeText(
+                    this,
+                    "Incoming PDF blocked by Complete Data Lockdown.",
+                    android.widget.Toast.LENGTH_LONG,
+                ).show()
+                return
+            }
             @Suppress("DEPRECATION")
             val uri = if (Build.VERSION.SDK_INT >= 33) intent.getParcelableExtra(Intent.EXTRA_STREAM, android.net.Uri::class.java)
             else intent.getParcelableExtra(Intent.EXTRA_STREAM) as? android.net.Uri
@@ -739,7 +826,9 @@ class MainActivity : FragmentActivity() {
         super.onStart()
         val app = CardsApp.from(this)
 
-        deviceSecure = Auth.deviceSecure(this)
+        securityProfile = DeviceSecurity.inspect(this)
+        deviceSecure = securityProfile.deviceLockEnabled
+        completeDataLockdown = app.prefs.completeDataLockdown
         if (!deviceSecure || !app.prefs.onboarded || !app.prefs.appLockEnabled) {
             locked = false
             return

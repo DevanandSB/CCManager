@@ -159,7 +159,13 @@ fun rememberExportBackup(onSaved: () -> Unit = {}): () -> Unit {
             )
         }
     }
-    return { exporting = true }
+    return {
+        if (app.prefs.completeDataLockdown) {
+            toast(context, "Backup export is blocked by Complete Data Lockdown.")
+        } else {
+            exporting = true
+        }
+    }
 }
 
 /**
@@ -251,7 +257,13 @@ fun rememberRestoreBackup(onRestored: (Int) -> Unit = {}): () -> Unit {
             },
         )
     }
-    return { picker.launch(arrayOf("*/*")) }
+    return {
+        if (app.prefs.completeDataLockdown) {
+            toast(context, "Backup restore is blocked by Complete Data Lockdown.")
+        } else {
+            picker.launch(arrayOf("*/*"))
+        }
+    }
 }
 
 @Composable

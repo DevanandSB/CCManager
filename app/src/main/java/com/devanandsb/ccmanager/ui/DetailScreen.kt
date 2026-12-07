@@ -157,7 +157,12 @@ fun DetailScreen(
         }
     }
     LaunchedEffect(cardId) { if (cardId != null) secret = repo.secret(cardId) }
-    LaunchedEffect(locked) { if (locked) tiltPromptDir = null }
+    LaunchedEffect(locked) {
+        if (locked) {
+            tiltPromptDir = null
+            revealed = null
+        }
+    }
     LaunchedEffect(revealed) {
         if (revealed != null) {
             // Wait 5 seconds after revealing card details before detecting flip-back tilts.

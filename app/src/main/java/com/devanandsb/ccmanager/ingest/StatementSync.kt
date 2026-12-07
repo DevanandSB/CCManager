@@ -87,6 +87,9 @@ object StatementSync {
 
     private suspend fun doRun(context: Context): SyncSummary {
         val app = CardsApp.from(context)
+        if (app.prefs.completeDataLockdown) {
+            return SyncSummary("Complete Data Lockdown is active.")
+        }
         if (app.prefs.offlineOnlyMode) {
             return SyncSummary("Offline-only mode is on.")
         }
@@ -403,6 +406,12 @@ object StatementSync {
     ): Outcome = mutex.withLock {
         withContext(Dispatchers.IO) {
             val app = CardsApp.from(context)
+            if (app.prefs.completeDataLockdown) {
+                return@withContext Outcome(
+                    "error",
+                    "Blocked by Complete Data Lockdown. Turn it off in Settings to import PDFs.",
+                )
+            }
             val ledger = app.repo.ledger
             Pdf.init(context)
             ledger.ensureSeeded()

@@ -78,6 +78,7 @@ fun BankSheet(selected: String, onSelect: (String) -> Unit, onDismiss: () -> Uni
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
     ) {
+        SecureDialogWindow()
         SheetTitle("Bank")
         SheetSearchField(query, { query = it }, "Search banks")
         LazyColumn(

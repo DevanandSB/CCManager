@@ -268,8 +268,16 @@ fun rememberPdfImporterForCard(onOutcome: (StatementSync.Outcome, Long?) -> Unit
         }
     }
     return { cid ->
-        pendingCardId = cid
-        launcher.launch(arrayOf("application/pdf"))
+        if (runCatching { com.devanandsb.ccmanager.CardsApp.from(context).prefs.completeDataLockdown }.getOrDefault(false)) {
+            android.widget.Toast.makeText(
+                context,
+                "Blocked by Complete Data Lockdown. Turn it off in Settings to import PDFs.",
+                android.widget.Toast.LENGTH_LONG,
+            ).show()
+        } else {
+            pendingCardId = cid
+            launcher.launch(arrayOf("application/pdf"))
+        }
     }
 }
 
@@ -283,6 +291,9 @@ suspend fun importUri(
     loadingController: StatementLoadingController? = null,
     preferredCardId: Long? = null,
 ): StatementSync.Outcome {
+    if (runCatching { com.devanandsb.ccmanager.CardsApp.from(context).prefs.completeDataLockdown }.getOrDefault(false)) {
+        return StatementSync.Outcome("error", "Blocked by Complete Data Lockdown. Turn it off in Settings to import PDFs.")
+    }
     val read = withContext(Dispatchers.IO) {
         runCatching {
             val name = context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->

@@ -3,6 +3,9 @@ package com.devanandsb.ccmanager.statementparser.presentation
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.widget.Toast
+import com.devanandsb.ccmanager.CardsApp
+import com.devanandsb.ccmanager.ui.SecureDialogWindow
 import com.devanandsb.ccmanager.ui.copySensitiveText
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -56,7 +59,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import com.devanandsb.ccmanager.ui.LocalStatementLoading
 import androidx.compose.ui.Alignment
@@ -188,7 +190,17 @@ fun StatementParserScreen(
                         }
 
                         Button(
-                            onClick = { pdfPickerLauncher.launch(arrayOf("application/pdf")) },
+                            onClick = {
+                                if (runCatching { CardsApp.from(context).prefs.completeDataLockdown }.getOrDefault(false)) {
+                                    Toast.makeText(
+                                        context,
+                                        "PDF import is blocked by Complete Data Lockdown.",
+                                        Toast.LENGTH_LONG,
+                                    ).show()
+                                } else {
+                                    pdfPickerLauncher.launch(arrayOf("application/pdf"))
+                                }
+                            },
                             enabled = !uiState.isLoading,
                             shape = RoundedCornerShape(14.dp),
                             colors = ButtonDefaults.buttonColors(
@@ -548,12 +560,15 @@ private fun PdfPasswordDialog(
     onSubmit: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    var password by rememberSaveable { mutableStateOf("") }
-    var visible by rememberSaveable { mutableStateOf(false) }
+    var password by remember { mutableStateOf("") }
+    var visible by remember { mutableStateOf(false) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        icon = { Icon(Icons.Outlined.Lock, contentDescription = null) },
+        icon = {
+            SecureDialogWindow()
+            Icon(Icons.Outlined.Lock, contentDescription = null)
+        },
         title = { Text("PDF Password Required") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {

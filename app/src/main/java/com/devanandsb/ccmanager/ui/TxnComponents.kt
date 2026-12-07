@@ -296,6 +296,7 @@ fun TxnSheet(
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
     ) {
+        SecureDialogWindow()
         Column(
             Modifier
                 .padding(horizontal = 20.dp)

@@ -141,6 +141,7 @@ fun ScanCardScreen(onResult: (ScannedCard) -> Unit, onDismiss: () -> Unit) {
     val stageBg = if (granted) Color(0xFF06070B) else MaterialTheme.colorScheme.background
 
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        SecureDialogWindow()
         Box(Modifier.fillMaxSize().background(stageBg)) {
             if (granted) {
                 CameraReader(

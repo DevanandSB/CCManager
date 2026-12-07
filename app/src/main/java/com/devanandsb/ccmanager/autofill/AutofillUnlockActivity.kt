@@ -7,7 +7,6 @@ import android.os.Bundle
 import android.service.autofill.Dataset
 import android.service.autofill.Field
 import android.service.autofill.Presentations
-import android.view.WindowManager
 import android.view.autofill.AutofillManager
 import android.widget.RemoteViews
 import android.widget.Toast
@@ -16,6 +15,7 @@ import androidx.lifecycle.lifecycleScope
 import com.devanandsb.ccmanager.CardsApp
 import com.devanandsb.ccmanager.R
 import com.devanandsb.ccmanager.security.Auth
+import com.devanandsb.ccmanager.security.SecurityGuard
 import com.devanandsb.ccmanager.security.Vault
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -29,8 +29,12 @@ import kotlinx.coroutines.withContext
 class AutofillUnlockActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
-        if (Build.VERSION.SDK_INT >= 33) setRecentsScreenshotEnabled(false)
+        val app = CardsApp.from(this)
+        SecurityGuard.enforceScreenProtection(this, app.prefs.allowScreenshots)
+        if (app.prefs.completeDataLockdown) {
+            Toast.makeText(applicationContext, "Autofill blocked by Complete Data Lockdown.", Toast.LENGTH_SHORT).show()
+            return finishWith(null)
+        }
         // Runs again after a rotation too: the old instance's flow died with it, and an invisible activity
         // that never finishes would swallow every tap. A prompt still on screen reconnects to this one.
         val cardId = intent.getLongExtra(EXTRA_CARD, 0L)

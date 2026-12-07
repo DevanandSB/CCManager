@@ -61,7 +61,11 @@ object Notifications {
         false
     }
 
+    private fun isDataLockdownActive(context: Context): Boolean =
+        runCatching { com.devanandsb.ccmanager.CardsApp.from(context).prefs.completeDataLockdown }.getOrDefault(false)
+
     fun showDue(context: Context, cw: CardWithDue, minDuePaise: Long? = null) {
+        if (isDataLockdownActive(context)) return
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) return
@@ -128,6 +132,7 @@ object Notifications {
     }
 
     fun showStatement(context: Context, card: Card, s: Statement) {
+        if (isDataLockdownActive(context)) return
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) return
@@ -197,6 +202,7 @@ object Notifications {
 
     /** Sends a realistic BigPictureStyle test notification matching Android 17 / Hello OS notification shade. */
     fun sendTestPreview(context: Context, sample: CardWithDue?): Boolean {
+        if (isDataLockdownActive(context)) return false
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) return false
@@ -457,6 +463,7 @@ object Notifications {
         statementDate: LocalDate,
         gmailConnected: Boolean,
     ): Boolean {
+        if (isDataLockdownActive(context)) return false
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) return false
@@ -503,5 +510,9 @@ object Notifications {
         val mgr = NotificationManagerCompat.from(context)
         mgr.cancel(notificationId(cardId))
         mgr.cancel(missingStatementNotificationId(cardId))
+    }
+
+    fun cancelAll(context: Context) {
+        runCatching { NotificationManagerCompat.from(context).cancelAll() }
     }
 }

@@ -63,6 +63,9 @@ fun DateField(
                 if (clearable && value != null) TextButton(onClick = { open = false; onChange(null) }) { Text("Clear") }
                 else TextButton(onClick = { open = false }) { Text("Cancel") }
             },
-        ) { DatePicker(state) }
+        ) {
+            SecureDialogWindow()
+            DatePicker(state)
+        }
     }
 }

@@ -77,6 +77,7 @@ fun DesignSheet(issuer: String, nickname: String, selected: String?, onSelect: (
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
     ) {
+        SecureDialogWindow()
         SheetTitle("Card design", "Done", ::done)
         SheetSearchField(query, { query = it }, "Search designs, Paytm, AU, CSB, Jupiter…")
         LazyVerticalGrid(

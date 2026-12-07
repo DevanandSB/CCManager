@@ -108,7 +108,10 @@ fun DayPickerField(
             onDismissRequest = { open = false },
             shape = RoundedCornerShape(28.dp),
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            title = { Text(label, style = MaterialTheme.typography.titleLarge) },
+            title = {
+                SecureDialogWindow()
+                Text(label, style = MaterialTheme.typography.titleLarge)
+            },
             text = {
                 Column {
                     (1..31).chunked(7).forEach { week ->

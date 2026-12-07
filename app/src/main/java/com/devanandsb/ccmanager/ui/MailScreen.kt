@@ -290,7 +290,7 @@ private fun Setup(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var user by rememberSaveable { mutableStateOf("") }
+    var user by rememberEncryptedSaveable("mail_user", isAdditional) { "" }
     var password by remember { mutableStateOf("") }
     var extra by rememberSaveable { mutableStateOf("") }
     var status by remember { mutableStateOf<String?>(null) }
@@ -330,8 +330,13 @@ private fun Setup(
         Column(verticalArrangement = Arrangement.spacedBy(20.dp)) {
             Step(1, "Create an app password", "Google account → Security → App passwords", reached = true) {
                 InlineAction("Open Google App Passwords") {
-                    openedGoogle = true
-                    runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, "https://myaccount.google.com/apppasswords".toUri())) }
+                    val lockdown = runCatching { com.devanandsb.ccmanager.CardsApp.from(context).prefs.completeDataLockdown }.getOrDefault(false)
+                    if (lockdown) {
+                        android.widget.Toast.makeText(context, "Blocked by Complete Data Lockdown.", android.widget.Toast.LENGTH_SHORT).show()
+                    } else {
+                        openedGoogle = true
+                        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, "https://myaccount.google.com/apppasswords".toUri())) }
+                    }
                 }
             }
             Step(2, "Sign in with Gmail & App Password", null, reached = openedGoogle || user.isNotBlank() || password.isNotBlank()) {
@@ -421,6 +426,15 @@ private fun Setup(
         enabled = !busy && canConnect,
         modifier = Modifier.fillMaxWidth(),
         onClick = {
+            val prefs = com.devanandsb.ccmanager.CardsApp.from(context).prefs
+            if (prefs.completeDataLockdown) {
+                status = "Blocked by Complete Data Lockdown."
+                return@VaultPrimaryButton
+            }
+            if (prefs.offlineOnlyMode) {
+                status = "Blocked by Offline-only mode."
+                return@VaultPrimaryButton
+            }
             scope.launch {
                 busy = true
                 status = "Connecting…"
@@ -732,6 +746,15 @@ private fun AccountEditorRow(
                     }
                 }) { Text("Save") }
                 OutlinedButton(enabled = !busy, shape = CircleShape, onClick = {
+                    val prefs = com.devanandsb.ccmanager.CardsApp.from(context).prefs
+                    if (prefs.completeDataLockdown) {
+                        status = "Blocked by Complete Data Lockdown."
+                        return@OutlinedButton
+                    }
+                    if (prefs.offlineOnlyMode) {
+                        status = "Blocked by Offline-only mode."
+                        return@OutlinedButton
+                    }
                     scope.launch {
                         busy = true; status = "Connecting…"
                         val pw = password.ifBlank { MailCrypt.dec(account.passwordEnc).orEmpty() }
