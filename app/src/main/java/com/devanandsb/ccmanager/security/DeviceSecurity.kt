@@ -38,6 +38,7 @@ data class DeviceSecurityProfile(
     val verifiedBootState: String?,
     val strongBiometricAvailable: Boolean,
     val deviceLockEnabled: Boolean,
+    val unlockedDeviceRequiredSupported: Boolean = true,
 ) {
     val isHardwareBacked: Boolean
         get() = level != ProtectionLevel.SOFTWARE
@@ -61,6 +62,7 @@ data class DeviceSecurityProfile(
             verifiedBootState = "green",
             strongBiometricAvailable = true,
             deviceLockEnabled = true,
+            unlockedDeviceRequiredSupported = true,
         )
     }
 }
@@ -88,6 +90,7 @@ object DeviceSecurity {
         val chipDetail: String,
         val encryptionSpec: String,
         val verifiedBootState: String?,
+        val unlockedDeviceRequiredSupported: Boolean,
     )
 
     fun inspect(context: Context): DeviceSecurityProfile {
@@ -113,6 +116,7 @@ object DeviceSecurity {
             verifiedBootState = staticInfo.verifiedBootState,
             strongBiometricAvailable = strongBio,
             deviceLockEnabled = deviceLock,
+            unlockedDeviceRequiredSupported = staticInfo.unlockedDeviceRequiredSupported,
         )
     }
 
@@ -158,6 +162,8 @@ object DeviceSecurity {
             systemProperty("ro.mot.build.customerid").isNotEmpty() ||
             hasFeature(pm, "com.motorola.software.thinkshield")
 
+        val unlockedSupported = Keys.isUnlockedDeviceRequiredSupported("cc_vault_number_v4")
+
         return classifyStaticHardware(
             effectiveLevel = effectiveLevel,
             manufacturer = manufacturer,
@@ -168,6 +174,7 @@ object DeviceSecurity {
             hasKnoxSignals = hasKnoxSignals,
             hasThinkShieldSignals = isMotorola,
             verifiedBootState = verifiedBoot,
+            unlockedDeviceRequiredSupported = unlockedSupported,
         )
     }
 
@@ -184,6 +191,7 @@ object DeviceSecurity {
         deviceLockEnabled: Boolean = true,
         strongBiometricAvailable: Boolean = true,
         fileBasedEncryption: Boolean = true,
+        unlockedDeviceRequiredSupported: Boolean = effectiveLevel != ProtectionLevel.SOFTWARE,
     ): DeviceSecurityProfile {
         val info = classifyStaticHardware(
             effectiveLevel = effectiveLevel,
@@ -195,6 +203,7 @@ object DeviceSecurity {
             hasKnoxSignals = hasKnoxSignals,
             hasThinkShieldSignals = hasThinkShieldSignals,
             verifiedBootState = verifiedBootState,
+            unlockedDeviceRequiredSupported = unlockedDeviceRequiredSupported,
         )
         return DeviceSecurityProfile(
             level = info.level,
@@ -208,6 +217,7 @@ object DeviceSecurity {
             verifiedBootState = info.verifiedBootState,
             strongBiometricAvailable = strongBiometricAvailable,
             deviceLockEnabled = deviceLockEnabled,
+            unlockedDeviceRequiredSupported = info.unlockedDeviceRequiredSupported,
         )
     }
 
@@ -221,6 +231,7 @@ object DeviceSecurity {
         hasKnoxSignals: Boolean,
         hasThinkShieldSignals: Boolean,
         verifiedBootState: String?,
+        unlockedDeviceRequiredSupported: Boolean = true,
     ): StaticHardwareInfo {
         val isSamsung = manufacturer.equals("samsung", ignoreCase = true) || brand.equals("samsung", ignoreCase = true)
         val isGoogle = manufacturer.equals("Google", ignoreCase = true) || brand.equals("Google", ignoreCase = true)
@@ -256,6 +267,7 @@ object DeviceSecurity {
                     chipDetail = detail,
                     encryptionSpec = encSpec,
                     verifiedBootState = verifiedBootState,
+                    unlockedDeviceRequiredSupported = unlockedDeviceRequiredSupported,
                 )
             }
 
@@ -273,6 +285,7 @@ object DeviceSecurity {
                     chipDetail = "Google $titanGen Security Chip (StrongBox)",
                     encryptionSpec = encSpec,
                     verifiedBootState = verifiedBootState,
+                    unlockedDeviceRequiredSupported = unlockedDeviceRequiredSupported,
                 )
             }
 
@@ -291,6 +304,7 @@ object DeviceSecurity {
                     chipDetail = detail,
                     encryptionSpec = encSpec,
                     verifiedBootState = verifiedBootState,
+                    unlockedDeviceRequiredSupported = unlockedDeviceRequiredSupported,
                 )
             }
 
@@ -310,6 +324,7 @@ object DeviceSecurity {
                     chipDetail = "$socLabel (Discrete Hardware Chip)",
                     encryptionSpec = encSpec,
                     verifiedBootState = verifiedBootState,
+                    unlockedDeviceRequiredSupported = unlockedDeviceRequiredSupported,
                 )
             }
 
@@ -323,6 +338,7 @@ object DeviceSecurity {
                     chipDetail = "ARM TrustZone / Keymaster Hardware TEE",
                     encryptionSpec = encSpec,
                     verifiedBootState = verifiedBootState,
+                    unlockedDeviceRequiredSupported = unlockedDeviceRequiredSupported,
                 )
             }
 
@@ -336,6 +352,7 @@ object DeviceSecurity {
                     chipDetail = "Best-Case Software Enclave (AES-256-GCM + HKDF-SHA256)",
                     encryptionSpec = encSpec,
                     verifiedBootState = verifiedBootState,
+                    unlockedDeviceRequiredSupported = unlockedDeviceRequiredSupported,
                 )
             }
         }

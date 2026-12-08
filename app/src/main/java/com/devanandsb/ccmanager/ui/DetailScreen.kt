@@ -100,6 +100,7 @@ import com.devanandsb.ccmanager.domain.Dates
 import com.devanandsb.ccmanager.domain.Money
 import com.devanandsb.ccmanager.security.Auth
 import com.devanandsb.ccmanager.security.SecretDraft
+import com.devanandsb.ccmanager.security.SecurityGuard
 import com.devanandsb.ccmanager.security.Vault
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -234,21 +235,27 @@ fun DetailScreen(
         unlocking = true
         val secureDevice = Auth.deviceSecure(context)
         suspend fun decryptAndUpgrade(): SecretDraft = withContext(Dispatchers.IO) {
-            val decrypted = Vault.decrypt(sec)
-            Vault.upgradeIfNeeded(sec, decrypted, secureDevice)?.let { upgraded ->
+            val decrypted = Vault.decrypt(
+                cardId = c.id,
+                s = sec,
+                deviceSecure = secureDevice,
+                allowLegacyMigration = true,
+            )
+            Vault.upgradeIfNeeded(c.id, sec, decrypted, secureDevice)?.let { upgraded ->
                 repo.upgradeSecret(c.id, upgraded)
                 secret = repo.secret(c.id)
             }
             decrypted
         }
         return try {
+            SecurityGuard.assertSafeForSecretReveal(context)
             if (!secureDevice) decryptAndUpgrade()
             else if (activity != null) Auth.unlockVault(activity, title, c.nickname) { decryptAndUpgrade() }
             else decryptAndUpgrade()
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
-            val msg = if (e is Vault.KeyLost) e.message else "Couldn't open card details. Please try again."
+            val msg = if (e is Vault.KeyLost || e is SecurityException) e.message else "Couldn't open card details. Please try again."
             Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
             null
         } finally {

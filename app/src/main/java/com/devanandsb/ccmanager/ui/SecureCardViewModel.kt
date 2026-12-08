@@ -106,6 +106,14 @@ class SecureCardViewModel(application: Application) : AndroidViewModel(applicati
             _uiState.value = SecureCardUiState.Authenticating
 
             val appContext = getApplication<Application>()
+            try {
+                SecurityGuard.assertSafeForSecretReveal(appContext)
+            } catch (sec: SecurityException) {
+                _uiState.value = SecureCardUiState.Blocked(
+                    sec.message ?: "Device runtime integrity check failed.",
+                )
+                return@launch
+            }
             val runtime: RuntimeIntegrityReport = SecurityGuard.inspectRuntime(appContext)
             if (runtime.debuggerDetected || runtime.hookingDetected || runtime.rootDetected) {
                 _uiState.value = SecureCardUiState.Blocked(
@@ -147,12 +155,17 @@ class SecureCardViewModel(application: Application) : AndroidViewModel(applicati
                         return@launch
                     }
                     activeSecret = secret
-                    startAutoWipeTimer(
-                        secret = secret,
-                        tier = signed.payload.securityTier,
-                        integrityPresent = integrityToken != null,
-                        ttlSeconds = ttlSeconds,
-                    )
+                    try {
+                        startAutoWipeTimer(
+                            secret = secret,
+                            tier = signed.payload.securityTier,
+                            integrityPresent = integrityToken != null,
+                            ttlSeconds = ttlSeconds,
+                        )
+                    } catch (t: Throwable) {
+                        secret.wipe()
+                        throw t
+                    }
                 }
                 is SignerResult.Cancelled -> _uiState.value = SecureCardUiState.Locked
                 is SignerResult.BiometricNotEnrolled -> _uiState.value = SecureCardUiState.Blocked(
@@ -173,19 +186,28 @@ class SecureCardViewModel(application: Application) : AndroidViewModel(applicati
     ) {
         countdownJob?.cancel()
         countdownJob = viewModelScope.launch {
-            for (remaining in ttlSeconds downTo 1) {
-                _uiState.value = SecureCardUiState.Unlocked(
-                    pan = secret.panString(),
-                    cvv = secret.cvvString(),
-                    expiry = secret.expiryString(),
-                    tokenReference = secret.tokenReferenceString(),
-                    securityTier = tier,
-                    integrityTokenPresent = integrityPresent,
-                    secondsRemaining = remaining,
-                )
-                delay(1_000L)
+            try {
+                for (remaining in ttlSeconds downTo 1) {
+                    _uiState.value = SecureCardUiState.Unlocked(
+                        pan = secret.panString(),
+                        cvv = secret.cvvString(),
+                        expiry = secret.expiryString(),
+                        tokenReference = secret.tokenReferenceString(),
+                        securityTier = tier,
+                        integrityTokenPresent = integrityPresent,
+                        secondsRemaining = remaining,
+                    )
+                    delay(1_000L)
+                }
+            } finally {
+                secret.wipe()
+                if (activeSecret === secret) {
+                    activeSecret = null
+                }
+                if (_uiState.value is SecureCardUiState.Unlocked) {
+                    _uiState.value = SecureCardUiState.Locked
+                }
             }
-            wipeSensitiveState()
         }
     }
 

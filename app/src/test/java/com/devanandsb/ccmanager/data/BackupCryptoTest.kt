@@ -2,6 +2,7 @@ package com.devanandsb.ccmanager.data
 
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class BackupCryptoTest {
@@ -24,5 +25,18 @@ class BackupCryptoTest {
         assertThrows(Backup.WrongPassword::class.java) {
             Backup.open(tamperedHeader, pw.copyOf())
         }
+    }
+
+    @Test
+    fun `backup open rejects gzip decompression bomb exceeding 64 MiB`() {
+        val oversizedPlain = ByteArray(Backup.MAX_UNCOMPRESSED_BACKUP_BYTES + 1024 * 1024)
+        val pw = "StrongVaultPass!2026".toCharArray()
+        val sealed = Backup.seal(oversizedPlain, pw.copyOf())
+        assertTrue(sealed.size < 1024 * 1024) // highly compressed bomb fits easily in sealed limit
+
+        val ex = assertThrows(SecurityException::class.java) {
+            Backup.open(sealed, pw.copyOf())
+        }
+        assertTrue(ex.message.orEmpty().contains("maximum uncompressed size"))
     }
 }

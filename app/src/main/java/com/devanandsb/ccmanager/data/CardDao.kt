@@ -30,6 +30,9 @@ interface CardDao {
     @Query("SELECT * FROM card_secrets WHERE cardId = :id")
     suspend fun secret(id: Long): CardSecret?
 
+    @Query("SELECT cardId FROM card_secrets WHERE numberEnc IS NOT NULL AND length(numberEnc) > 0")
+    suspend fun cardIdsWithNumbers(): List<Long>
+
     @Upsert
     suspend fun upsertSecret(secret: CardSecret)
 

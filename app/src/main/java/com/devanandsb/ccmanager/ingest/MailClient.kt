@@ -1,9 +1,12 @@
 package com.devanandsb.ccmanager.ingest
 
+import android.content.Context
+import com.devanandsb.ccmanager.data.Prefs
 import com.sun.mail.iap.Argument
 import com.sun.mail.imap.IMAPFolder
 import com.sun.mail.imap.IMAPStore
 import com.sun.mail.imap.protocol.IMAPResponse
+import java.io.ByteArrayOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -48,9 +51,22 @@ class MailPdf(
  * mails with a PDF come back, not every alert and OTP from the bank. Headers and structure for all hits
  * are fetched in one round trip; only the PDF parts are downloaded.
  */
-class MailClient(private val host: String, private val port: Int, private val user: String, private val password: String) {
+class MailClient(
+    private val context: Context,
+    private val host: String,
+    private val port: Int,
+    private val user: String,
+    private val password: String,
+) {
 
     private inline fun <T> withStore(block: (Store) -> T): T {
+        if (Prefs(context.applicationContext).isNetworkBlocked) {
+            throw SecurityException("Network access blocked by offline or lockdown mode.")
+        }
+        if (host.isBlank()) throw SecurityException("IMAP host must not be blank.")
+        if (port !in 1..65535 || port in INSECURE_PORTS) {
+            throw SecurityException("Refusing non-TLS or invalid IMAP port: $port")
+        }
         val props = Properties().apply {
             put("mail.store.protocol", "imaps")
             put("mail.imaps.host", host)
@@ -58,8 +74,10 @@ class MailClient(private val host: String, private val port: Int, private val us
             put("mail.imaps.ssl.enable", "true")
             put("mail.imaps.ssl.checkserveridentity", "true")
             put("mail.imaps.ssl.protocols", "TLSv1.3 TLSv1.2")
-            put("mail.imaps.connectiontimeout", "20000")
-            put("mail.imaps.timeout", "60000")
+            put("mail.imaps.starttls.enable", "false")
+            put("mail.imaps.connectiontimeout", TIMEOUT_MS.toString())
+            put("mail.imaps.timeout", TIMEOUT_MS.toString())
+            put("mail.imaps.writetimeout", TIMEOUT_MS.toString())
             put("mail.imaps.fetchsize", "1048576")
             put("mail.imaps.partialfetch", "false") // fetch each PDF part in one go
         }
@@ -183,7 +201,21 @@ class MailClient(private val host: String, private val port: Int, private val us
                             failure = "Attachment too large (${size / 1_048_576} MB)"; EMPTY
                         } else {
                             bodyText = runCatching { extractBodyText(msg) }.getOrDefault("")
-                            part.inputStream.use { it.readBytes() }
+                            part.inputStream.use { input ->
+                                val buf = ByteArray(8192)
+                                val out = ByteArrayOutputStream()
+                                var total = 0
+                                while (true) {
+                                    val n = input.read(buf)
+                                    if (n < 0) break
+                                    total += n
+                                    if (total > MAX_PDF_BYTES) {
+                                        throw SecurityException("PDF attachment exceeded maximum size")
+                                    }
+                                    out.write(buf, 0, n)
+                                }
+                                out.toByteArray()
+                            }
                         }
                     } catch (_: OutOfMemoryError) {
                         failure = "Attachment too large to read on this phone"; EMPTY
@@ -330,6 +362,8 @@ class MailClient(private val host: String, private val port: Int, private val us
 
         /** Encoded (base64) size above which an attachment isn't downloaded; statements are a few MB at most. */
         private const val MAX_PDF_BYTES = 40 * 1_048_576
+        private const val TIMEOUT_MS = 15_000
+        private val INSECURE_PORTS = setOf(25, 80, 110, 143, 587)
         private val EMPTY = ByteArray(0)
     }
 }

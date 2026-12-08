@@ -1,15 +1,45 @@
 package com.devanandsb.ccmanager.security
 
+import com.devanandsb.ccmanager.data.CardSecret
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import javax.crypto.AEADBadTagException
+import javax.crypto.SecretKey
+import javax.crypto.spec.SecretKeySpec
 
 class SecurityEngineTest {
+
+    private class InMemoryVaultBackend : Vault.CryptoBackend {
+        private val keys = HashMap<String, SecretKey>()
+
+        override fun getOrCreate(
+            alias: String,
+            requireAuth: Boolean,
+            preferStrongBox: Boolean,
+            unlockedDeviceRequired: Boolean,
+        ): SecretKey = keys.getOrPut(alias) {
+            val material = ByteArray(32) { idx -> ((alias.hashCode() + idx * 17) and 0xFF).toByte() }
+            SecretKeySpec(material, "AES")
+        }
+
+        override fun encrypt(key: SecretKey, plain: ByteArray, aad: ByteArray?): ByteArray =
+            Keys.encryptWithRawKey(key.encoded, plain, aad)
+
+        override fun decrypt(key: SecretKey, blob: ByteArray, aad: ByteArray?): ByteArray =
+            Keys.decryptWithRawKey(key.encoded, blob, aad)
+
+        override fun delete(alias: String) {
+            keys.remove(alias)
+        }
+
+        override fun isInvalidated(e: Throwable): Boolean = false
+    }
 
     @Test
     fun `samsung knox detected for hardware chip, tee, and software`() {
@@ -135,6 +165,117 @@ class SecurityEngineTest {
         assertThrows(AEADBadTagException::class.java) {
             Keys.decryptWithRawKey(k1, tampered, aad)
         }
+    }
+
+    @Test
+    fun `vault binds cardId in gcm aad and rejects cross-card ciphertext swap`() {
+        val originalBackend = Vault.backend
+        Vault.backend = InMemoryVaultBackend()
+        try {
+            val draft = SecretDraft("4111111111111111", "12/29", "742", "DEV ANAND")
+            val encV4 = Vault.encrypt(cardId = 101L, d = draft, requireAuth = true)
+            val secretCard101 = CardSecret(101L, encV4.number, encV4.expiry, encV4.cvv, encV4.holder)
+
+            val decrypted = Vault.decryptSensitive(cardId = 101L, s = secretCard101, deviceSecure = true)
+            try {
+                assertEquals("4111111111111111", String(decrypted.number))
+                assertEquals("12/29", String(decrypted.expiry))
+                assertEquals("742", String(decrypted.cvv))
+                assertEquals("DEV ANAND", String(decrypted.holder))
+            } finally {
+                decrypted.wipe()
+            }
+            assertTrue(decrypted.number.all { it == '\u0000' })
+            assertTrue(decrypted.cvv.all { it == '\u0000' })
+
+            // Swapping Card 101's ciphertexts into Card 202 must fail GCM AAD verification.
+            val swappedNumberSecret = CardSecret(202L, encV4.number, null, null, null)
+            val ex = assertThrows(Vault.KeyLost::class.java) {
+                Vault.decrypt(cardId = 202L, s = swappedNumberSecret, deviceSecure = true)
+            }
+            assertTrue(ex.cause is AEADBadTagException)
+
+            val swappedCvvSecret = CardSecret(202L, null, null, encV4.cvv, null)
+            assertThrows(Vault.KeyLost::class.java) {
+                Vault.decrypt(cardId = 202L, s = swappedCvvSecret, deviceSecure = true)
+            }
+
+            // V2 unauthenticated blobs also bind cardId in AAD.
+            val encV2 = Vault.encrypt(cardId = 101L, d = draft, requireAuth = false)
+            val swappedV2 = CardSecret(202L, encV2.number, null, null, null)
+            assertThrows(Vault.KeyLost::class.java) {
+                Vault.decrypt(cardId = 202L, s = swappedV2, deviceSecure = false)
+            }
+        } finally {
+            Vault.backend = originalBackend
+        }
+    }
+
+    @Test
+    fun `vault rejects unauthenticated downgrade on secure device unless migrating`() {
+        val originalBackend = Vault.backend
+        Vault.backend = InMemoryVaultBackend()
+        try {
+            val draft = SecretDraft("4111111111111111", "08/30", "123", "")
+            val encV2 = Vault.encrypt(cardId = 7L, d = draft, requireAuth = false)
+            val downgradedSecret = CardSecret(7L, encV2.number, encV2.expiry, encV2.cvv, encV2.holder)
+
+            // On a secure device, decrypt without explicit migration must reject V2 blob.
+            assertThrows(SecurityException::class.java) {
+                Vault.decrypt(cardId = 7L, s = downgradedSecret, deviceSecure = true, allowLegacyMigration = false)
+            }
+
+            // Explicit migration path decrypts and re-seals into cardId-bound V4.
+            val migratedDraft = Vault.decryptSensitive(
+                cardId = 7L,
+                s = downgradedSecret,
+                deviceSecure = true,
+                allowLegacyMigration = true,
+            )
+            try {
+                val upgraded = Vault.upgradeIfNeeded(7L, downgradedSecret, migratedDraft, deviceSecure = true)
+                assertNotNull(upgraded)
+                val upgradedSecret = CardSecret(7L, upgraded!!.number, upgraded.expiry, upgraded.cvv, upgraded.holder)
+                val reopened = Vault.decrypt(cardId = 7L, s = upgradedSecret, deviceSecure = true, allowLegacyMigration = false)
+                assertEquals("4111111111111111", reopened.number)
+                assertEquals("123", reopened.cvv)
+            } finally {
+                migratedDraft.wipe()
+            }
+        } finally {
+            Vault.backend = originalBackend
+        }
+    }
+
+    @Test
+    fun `security guard detects magisk ksu apatch and system overlay mounts`() {
+        assertTrue(SecurityGuard.isSuspiciousMountInfoLine("123 45 0:12 / /system rw,relatime - overlay overlay rw,lowerdir=/system"))
+        assertTrue(SecurityGuard.isSuspiciousMountInfoLine("124 45 0:13 / /vendor/bin rw - tmpfs magisk rw"))
+        assertTrue(SecurityGuard.isSuspiciousMountInfoLine("125 45 0:14 / /data/adb/ksu rw - ext4 /dev/block/ksu rw"))
+        assertTrue(SecurityGuard.isSuspiciousMountInfoLine("126 45 0:15 / /data/adb/ap rw - ext4 /dev/block/apatch rw"))
+        assertFalse(SecurityGuard.isSuspiciousMountInfoLine("101 1 253:0 / /system ro,relatime - ext4 /dev/block/dm-0 ro"))
+        assertFalse(SecurityGuard.isSuspiciousMountInfoLine("102 1 253:1 / /data/user/0 rw - f2fs /dev/block/dm-1 rw"))
+    }
+
+    @Test
+    fun `security report requires unlockedDeviceRequired for fullyProtected`() {
+        val profile = DeviceSecurity.classify(ProtectionLevel.HARDWARE_CHIP, manufacturer = "Google", unlockedDeviceRequiredSupported = false)
+        assertFalse(profile.unlockedDeviceRequiredSupported)
+        val reportWithoutUnlockedReq = SecurityReport(
+            deviceLockEnabled = true,
+            appLockEnabled = true,
+            instantLock = true,
+            offlineMode = true,
+            completeDataLockdown = false,
+            strongBiometricReady = true,
+            hardwareBacked = true,
+            unlockedDeviceRequired = false,
+            integrityWarning = null,
+            runtimeIntegrity = RuntimeIntegrityReport(false, false, false, false, false, emptyList()),
+            deviceSecurity = profile,
+        )
+        assertFalse(reportWithoutUnlockedReq.fullyProtected)
+        assertTrue(reportWithoutUnlockedReq.copy(unlockedDeviceRequired = true).fullyProtected)
     }
 
     @Test

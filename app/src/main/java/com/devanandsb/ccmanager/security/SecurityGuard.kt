@@ -163,12 +163,52 @@ object SecurityGuard {
 
     fun hasRootIndicators(): Boolean {
         if (ROOT_PATHS.any { runCatching { File(it).exists() }.getOrDefault(false) }) return true
-        val roDebuggable = runCatching {
-            val cls = Class.forName("android.os.SystemProperties")
-            cls.getMethod("get", String::class.java, String::class.java)
-                .invoke(null, "ro.debuggable", "0") as? String
-        }.getOrNull()
-        return roDebuggable == "1"
+        if (systemProperty("ro.debuggable") == "1") return true
+        if (systemProperty("ro.boot.flash.locked") == "0") return true
+        if (systemProperty("ro.boot.vbmeta.device_state").equals("unlocked", ignoreCase = true)) return true
+        val suspiciousMount = runCatching {
+            File("/proc/self/mountinfo").useLines { lines ->
+                lines.any { isSuspiciousMountInfoLine(it) }
+            }
+        }.getOrDefault(false)
+        return suspiciousMount
+    }
+
+    internal fun isSuspiciousMountInfoLine(line: String): Boolean {
+        val lower = line.lowercase()
+        if ("magisk" in lower || "ksu" in lower || "apatch" in lower) return true
+        val parts = lower.split(' ')
+        if (parts.size >= 5) {
+            val mountPoint = parts[4]
+            val separatorIdx = parts.indexOf("-")
+            val fsType = if (separatorIdx >= 0 && separatorIdx + 1 < parts.size) parts[separatorIdx + 1] else ""
+            val onSystemOrVendor = mountPoint == "/system" ||
+                mountPoint.startsWith("/system/") ||
+                mountPoint == "/vendor" ||
+                mountPoint.startsWith("/vendor/")
+            if (onSystemOrVendor && ("overlay" in fsType || "overlay" in lower)) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun systemProperty(key: String): String = runCatching {
+        val cls = Class.forName("android.os.SystemProperties")
+        (cls.getMethod("get", String::class.java, String::class.java)
+            .invoke(null, key, "") as? String).orEmpty().trim()
+    }.getOrDefault("")
+
+    /**
+     * Blocks sensitive card/CVV decryption and backup export when a debugger or dynamic hooking
+     * framework is active on non-debuggable builds.
+     */
+    fun assertSafeForSecretReveal(context: Context) {
+        val isDebuggableBuild = (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+        if (isDebuggableBuild) return
+        if (isDebuggerAttached() || hasHookingIndicators()) {
+            throw SecurityException("Secret access blocked: debugger or runtime instrumentation detected.")
+        }
     }
 
     fun hasHookingIndicators(): Boolean {

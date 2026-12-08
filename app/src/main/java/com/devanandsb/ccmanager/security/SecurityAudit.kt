@@ -15,12 +15,13 @@ data class SecurityReport(
     val completeDataLockdown: Boolean,
     val strongBiometricReady: Boolean,
     val hardwareBacked: Boolean,
+    val unlockedDeviceRequired: Boolean,
     val integrityWarning: String?,
     val runtimeIntegrity: RuntimeIntegrityReport,
     val deviceSecurity: DeviceSecurityProfile,
 ) {
     val fullyProtected: Boolean
-        get() = deviceLockEnabled && appLockEnabled && hardwareBacked && integrityWarning == null
+        get() = deviceLockEnabled && appLockEnabled && hardwareBacked && unlockedDeviceRequired && integrityWarning == null
 }
 
 object SecurityAudit {
@@ -36,6 +37,7 @@ object SecurityAudit {
             completeDataLockdown = prefs.completeDataLockdown,
             strongBiometricReady = profile.strongBiometricAvailable,
             hardwareBacked = profile.isHardwareBacked,
+            unlockedDeviceRequired = profile.unlockedDeviceRequiredSupported,
             integrityWarning = runtime.primaryWarning,
             runtimeIntegrity = runtime,
             deviceSecurity = profile,

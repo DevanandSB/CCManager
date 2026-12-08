@@ -11,10 +11,12 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.devanandsb.ccmanager.CardsApp
+import com.devanandsb.ccmanager.data.Prefs
 import com.devanandsb.ccmanager.security.EncryptedStateStore
-import java.net.HttpURLConnection
+import java.io.ByteArrayOutputStream
 import java.net.URL
 import java.util.concurrent.TimeUnit
+import javax.net.ssl.HttpsURLConnection
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -27,14 +29,15 @@ sealed interface RevaluationSyncResult {
 
 /**
  * Verifies & applies ECDSA-P256 signed OTA devaluation delta patches when the device is online.
- * Respects CardKeep's air-gapped offline mode until the user connects to the internet or triggers
- * the manual "Revaluation happened" update button.
+ * Respects CardKeep's air-gapped offline mode, enforces HTTPS-only URLs with no cleartext
+ * redirects, pins the OTA signing public key, and caps response sizes.
  */
 object OtaCatalogSync {
     private const val PREFS = "cc_catalog_ota"
     private const val KEY_PATCH_VERSION = "patch_version"
     private const val KEY_PATCH_SUMMARY = "patch_summary"
     private const val TIMEOUT_MS = 10_000
+    internal const val MAX_OTA_RESPONSE_BYTES = 5 * 1024 * 1024
 
     private fun store(context: Context) =
         EncryptedStateStore.get(context, "ota_catalog", legacyPrefsName = PREFS)
@@ -52,25 +55,25 @@ object OtaCatalogSync {
 
     /**
      * Checks & applies the latest signed OTA devaluation patch if newer than [currentPatchVersion].
-     * Returns [RevaluationSyncResult.ConnectToInternetRequired] when offline so the UI can ask the user
-     * to connect to the internet and then apply automatically once connected.
+     * Returns [RevaluationSyncResult.ConnectToInternetRequired] when offline or network-blocked.
      */
     suspend fun checkAndApplyUpdate(
         context: Context,
         manifestUrl: String,
-        allowOverridingOfflinePref: Boolean = false,
     ): RevaluationSyncResult = withContext(Dispatchers.IO) {
-        val prefs = runCatching { CardsApp.from(context).prefs }.getOrNull()
-        if (prefs?.completeDataLockdown == true) {
-            return@withContext RevaluationSyncResult.ConnectToInternetRequired(true)
+        val prefs = Prefs(context.applicationContext)
+        if (prefs.isNetworkBlocked) {
+            return@withContext RevaluationSyncResult.ConnectToInternetRequired(prefs.offlineOnlyMode || prefs.completeDataLockdown)
         }
-        val offlinePref = prefs?.offlineOnlyMode == true
-        if ((offlinePref && !allowOverridingOfflinePref) || !isNetworkConnected(context)) {
-            return@withContext RevaluationSyncResult.ConnectToInternetRequired(offlinePref)
+        if (!isNetworkConnected(context)) {
+            return@withContext RevaluationSyncResult.ConnectToInternetRequired(false)
         }
         try {
-            val manifestJson = fetchBytes(manifestUrl).toString(Charsets.UTF_8)
+            val manifestJson = fetchBytes(context, manifestUrl).toString(Charsets.UTF_8)
             val manifest = CatalogJson.decodeFromString(OtaManifest.serializer(), manifestJson)
+            if (manifest.publicKeySpkiB64.isNotBlank() && manifest.publicKeySpkiB64 != CndbCrypto.DEFAULT_OTA_PUB_KEY_B64) {
+                throw SecurityException("Untrusted OTA manifest public key")
+            }
             val localVer = currentPatchVersion(context)
             val latest = manifest.latestPatch
             if (latest == null || manifest.latestVersion <= localVer) {
@@ -78,14 +81,13 @@ object OtaCatalogSync {
             }
 
             val baseUrl = manifestUrl.substringBeforeLast('/')
-            val patchUrl = if (latest.file.startsWith("http")) latest.file else "$baseUrl/${latest.file}"
-            val patchBlob = fetchBytes(patchUrl)
-            val pubKey = manifest.publicKeySpkiB64.ifBlank { CndbCrypto.DEFAULT_OTA_PUB_KEY_B64 }
+            val patchUrl = if (latest.file.contains("://")) latest.file else "$baseUrl/${latest.file}"
+            val patchBlob = fetchBytes(context, patchUrl)
 
             val delta = CndbCrypto.verifyAndDecodePatch(
                 blob = patchBlob,
                 expectedSha256Hex = latest.patchSha256,
-                publicKeySpkiB64 = pubKey,
+                publicKeySpkiB64 = CndbCrypto.DEFAULT_OTA_PUB_KEY_B64,
             )
             if (delta.patchVersion <= localVer) {
                 return@withContext RevaluationSyncResult.AlreadyUpToDate(localVer)
@@ -107,16 +109,48 @@ object OtaCatalogSync {
         }
     }
 
-    private fun fetchBytes(urlStr: String): ByteArray {
-        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+    internal fun validateHttpsUrl(urlStr: String): URL {
+        val url = URL(urlStr.trim())
+        if (!url.protocol.equals("https", ignoreCase = true) || url.host.isNullOrBlank()) {
+            throw SecurityException("OTA catalog sync requires a valid HTTPS URL")
+        }
+        return url
+    }
+
+    private fun fetchBytes(context: Context, urlStr: String): ByteArray {
+        if (Prefs(context.applicationContext).isNetworkBlocked) {
+            throw SecurityException("Network access blocked by offline or lockdown mode.")
+        }
+        val url = validateHttpsUrl(urlStr)
+        val conn = (url.openConnection() as? HttpsURLConnection
+            ?: throw SecurityException("HTTPS connection required")).apply {
             connectTimeout = TIMEOUT_MS
             readTimeout = TIMEOUT_MS
-            instanceFollowRedirects = true
+            instanceFollowRedirects = false
+            useCaches = false
         }
         return try {
             val code = conn.responseCode
             if (code !in 200..299) throw IllegalStateException("HTTP $code")
-            conn.inputStream.use { it.readBytes() }
+            val contentLength = conn.contentLengthLong
+            if (contentLength > MAX_OTA_RESPONSE_BYTES) {
+                throw SecurityException("OTA response exceeds maximum allowed size")
+            }
+            conn.inputStream.use { input ->
+                val buf = ByteArray(8192)
+                val out = ByteArrayOutputStream()
+                var total = 0
+                while (true) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    total += n
+                    if (total > MAX_OTA_RESPONSE_BYTES) {
+                        throw SecurityException("OTA response exceeds maximum allowed size")
+                    }
+                    out.write(buf, 0, n)
+                }
+                out.toByteArray()
+            }
         } finally {
             conn.disconnect()
         }

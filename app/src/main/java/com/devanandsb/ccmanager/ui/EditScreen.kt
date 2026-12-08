@@ -117,7 +117,6 @@ import com.devanandsb.ccmanager.domain.Issuers
 import com.devanandsb.ccmanager.domain.Money
 import com.devanandsb.ccmanager.ingest.StatementSync
 import com.devanandsb.ccmanager.security.Auth
-import com.devanandsb.ccmanager.security.EncryptedDraft
 import com.devanandsb.ccmanager.security.SecretDraft
 import com.devanandsb.ccmanager.security.Vault
 import kotlinx.coroutines.Dispatchers
@@ -392,8 +391,17 @@ fun EditScreen(
     var duplicate by remember { mutableStateOf<PendingSave?>(null) }
     var savedPostSpendP by remember { mutableLongStateOf(0L) }
 
-    suspend fun commit(card: Card, enc: EncryptedDraft?, clearSecrets: Boolean = false) {
-        val savedId = repo.save(card, enc, clearSecrets = clearSecrets)
+    suspend fun commit(
+        card: Card,
+        draft: SecretDraft,
+        manualLast4Only: Boolean,
+        requireAuth: Boolean,
+        clearSecrets: Boolean = false,
+    ) {
+        val savedId = repo.saveWithCardId(card, clearSecrets = clearSecrets) { resolvedId ->
+            if (draft.isEmpty || manualLast4Only) null
+            else Vault.encrypt(resolvedId, draft, requireAuth = requireAuth)
+        }
         setPostSpendPaise(appContext, savedId, savedPostSpendP)
         number = ""
         expiry = ""
@@ -479,36 +487,44 @@ fun EditScreen(
         scope.launch {
             saving = true
             try {
-                val (enc, dup) = if (needsVaultWrite && secureDevice && activity != null) {
-                    Auth.withVault(activity, "Save card details") {
-                        withContext(Dispatchers.IO) {
-                            val encrypted = Vault.encrypt(draft, requireAuth = true)
-                            val full = effectiveDigits.takeIf { it.length >= 12 && encrypted.number != null }
-                            val found = if (isNew || effectiveDigits.length >= 12) {
-                                findDuplicate(repo, card, full, networkKnown)
+                if (needsVaultWrite && secureDevice && activity != null) {
+                    val check = Auth.withVault(activity, "Save card details") {
+                        val found = withContext(Dispatchers.IO) {
+                            val full = effectiveDigits.takeIf { it.length >= 12 }
+                            if (isNew || effectiveDigits.length >= 12) {
+                                findDuplicate(repo, card, full, networkKnown, secureDevice = true)
                             } else null
-                            encrypted to found
                         }
-                    } ?: run {
+                        if (found == null) {
+                            withContext(Dispatchers.IO) {
+                                commit(card, draft, manualLast4Mode, requireAuth = true, clearSecrets = shouldClearSecrets)
+                            }
+                            emptyList()
+                        } else {
+                            listOf(found)
+                        }
+                    }
+                    if (check == null) {
                         error = "Verify your lock screen to save card details securely."
                         scroll.animateScrollTo(0)
-                        return@launch
+                    } else if (check.isNotEmpty()) {
+                        duplicate = PendingSave(card, draft, manualLast4Mode, requireAuth = true, shouldClearSecrets, check.first())
                     }
                 } else {
-                    withContext(Dispatchers.IO) {
-                        val encrypted = if (draft.isEmpty || manualLast4Mode) null else Vault.encrypt(draft, requireAuth = secureDevice)
-                        val full = effectiveDigits.takeIf { it.length >= 12 && encrypted?.number != null }
-                        val found = if (isNew || effectiveDigits.length >= 12) {
-                            findDuplicate(repo, card, full, networkKnown)
+                    val dup = withContext(Dispatchers.IO) {
+                        val full = effectiveDigits.takeIf { it.length >= 12 }
+                        if (isNew || effectiveDigits.length >= 12) {
+                            findDuplicate(repo, card, full, networkKnown, secureDevice)
                         } else null
-                        encrypted to found
+                    }
+                    if (dup != null) {
+                        duplicate = PendingSave(card, draft, manualLast4Mode, requireAuth = secureDevice, shouldClearSecrets, dup)
+                    } else {
+                        withContext(Dispatchers.IO) {
+                            commit(card, draft, manualLast4Mode, requireAuth = secureDevice, clearSecrets = shouldClearSecrets)
+                        }
                     }
                 }
-                if (dup != null) {
-                    duplicate = PendingSave(card, enc, dup)
-                    return@launch
-                }
-                commit(card, enc, clearSecrets = shouldClearSecrets)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -572,14 +588,31 @@ fun EditScreen(
                 TextButton(
                     onClick = {
                         duplicate = null
+                        val activity = context as? FragmentActivity
                         scope.launch {
                             saving = true
                             try {
-                                commit(p.card, p.enc)
+                                val needsAuth = !p.draft.isEmpty && !p.manualLast4Only && p.requireAuth && activity != null
+                                if (needsAuth) {
+                                    val committed = Auth.withVault(activity, "Save card details") {
+                                        withContext(Dispatchers.IO) {
+                                            commit(p.card, p.draft, p.manualLast4Only, p.requireAuth, p.clearSecrets)
+                                        }
+                                        true
+                                    }
+                                    if (committed == null) {
+                                        error = "Verify your lock screen to save card details securely."
+                                        scroll.animateScrollTo(0)
+                                    }
+                                } else {
+                                    withContext(Dispatchers.IO) {
+                                        commit(p.card, p.draft, p.manualLast4Only, p.requireAuth, p.clearSecrets)
+                                    }
+                                }
                             } catch (e: kotlinx.coroutines.CancellationException) {
                                 throw e
                             } catch (e: Exception) {
-                                error = "Couldn't save the card. Please try again."
+                                error = if (e is Vault.KeyLost) e.message else "Couldn't save the card. Please try again."
                                 scroll.animateScrollTo(0)
                             } finally {
                                 saving = false
@@ -1549,14 +1582,31 @@ private fun CaptureActionTile(icon: ImageVector, label: String, modifier: Modifi
     }
 }
 
-private class PendingSave(val card: Card, val enc: EncryptedDraft?, val match: Card)
+private class PendingSave(
+    val card: Card,
+    val draft: SecretDraft,
+    val manualLast4Only: Boolean,
+    val requireAuth: Boolean,
+    val clearSecrets: Boolean,
+    val match: Card,
+)
 
-private suspend fun findDuplicate(repo: Repo, card: Card, full: String?, networkKnown: Boolean): Card? {
+private suspend fun findDuplicate(
+    repo: Repo,
+    card: Card,
+    full: String?,
+    networkKnown: Boolean,
+    secureDevice: Boolean,
+): Card? {
     val candidates = repo.allCards().filter { it.id != card.id && it.last4 == card.last4 }.sortedBy { it.archivedAt != null }
     for (c in candidates) {
         val blob = if (full != null) repo.secret(c.id)?.numberEnc else null
         val theirs = blob?.let { b ->
-            withContext(Dispatchers.IO) { runCatching { Vault.decrypt(CardSecret(c.id, b, null, null, null)).number }.getOrNull() }
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    Vault.decrypt(c.id, CardSecret(c.id, b, null, null, null), deviceSecure = secureDevice).number
+                }.getOrNull()
+            }
         }
         if (theirs != null) {
             if (theirs.filter(Char::isDigit) == full) return c

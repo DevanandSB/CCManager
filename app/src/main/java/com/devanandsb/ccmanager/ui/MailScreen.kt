@@ -438,7 +438,7 @@ private fun Setup(
             scope.launch {
                 busy = true
                 status = "Connecting…"
-                val r = StatementSync.test("imap.gmail.com", 993, user, password)
+                val r = StatementSync.test(context, "imap.gmail.com", 993, user, password)
                 if (r.startsWith("Connected")) {
                     ledger.saveMailAccount(0, user, password, "imap.gmail.com", 993, extra, 120, null)
                     SyncWorker.enable(context)
@@ -758,7 +758,7 @@ private fun AccountEditorRow(
                     scope.launch {
                         busy = true; status = "Connecting…"
                         val pw = password.ifBlank { MailCrypt.dec(account.passwordEnc).orEmpty() }
-                        status = StatementSync.test(host, account.port, user, pw)
+                        status = StatementSync.test(context, host, account.port, user, pw)
                         busy = false
                     }
                 }) { Text("Test") }

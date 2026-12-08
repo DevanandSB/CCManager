@@ -142,6 +142,44 @@ class Repo(private val dao: CardDao, private val ledgerDao: LedgerDao, private v
         return id
     }
 
+    /**
+     * Inserts or updates [card] inside a single transaction and calls [encryptForCard] with the
+     * resolved [Card.id] so new cards bind their vault GCM AAD to the actual inserted row id.
+     */
+    suspend fun saveWithCardId(
+        card: Card,
+        clearSecrets: Boolean = false,
+        encryptForCard: ((Long) -> EncryptedDraft?)? = null,
+    ): Long {
+        val id = CardsApp.from(context).db.withTransaction {
+            val resolvedId = if (card.id == 0L) {
+                dao.insert(card)
+            } else {
+                card.id.also { dao.update(card.copy(archivedAt = dao.card(it)?.archivedAt)) }
+            }
+            if (clearSecrets) {
+                dao.deleteSecret(resolvedId)
+            } else if (encryptForCard != null) {
+                val secrets = encryptForCard(resolvedId)
+                if (secrets != null) {
+                    val old = dao.secret(resolvedId)
+                    dao.upsertSecret(
+                        CardSecret(
+                            cardId = resolvedId,
+                            numberEnc = secrets.number ?: old?.numberEnc,
+                            expiryEnc = secrets.expiry ?: old?.expiryEnc,
+                            cvvEnc = secrets.cvv ?: old?.cvvEnc,
+                            holderEnc = secrets.holder ?: old?.holderEnc,
+                        ),
+                    )
+                }
+            }
+            resolvedId
+        }
+        reschedule(id)
+        return id
+    }
+
     suspend fun delete(id: Long) {
         Reminders.cancel(context, id)
         dao.delete(id)

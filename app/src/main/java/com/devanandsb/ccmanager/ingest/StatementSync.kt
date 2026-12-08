@@ -69,10 +69,12 @@ object StatementSync {
     }
 
     /** Connects and reports which folder would be searched. */
-    suspend fun test(host: String, port: Int, user: String, password: String): String = withContext(Dispatchers.IO) {
+    suspend fun test(context: Context, host: String, port: Int, user: String, password: String): String = withContext(Dispatchers.IO) {
         try {
-            "Connected. Searching “${MailClient(host, port, user, password.replace(" ", "")).test()}”."
-        } catch (e: javax.mail.AuthenticationFailedException) {
+            "Connected. Searching “${MailClient(context, host, port, user, password.replace(" ", "")).test()}”."
+        } catch (_: SecurityException) {
+            "Connection blocked by security or offline settings."
+        } catch (_: javax.mail.AuthenticationFailedException) {
             "Sign-in failed. Gmail needs an app password, not your normal password."
         } catch (_: Exception) {
             "Couldn't connect. Check your email, app password, and internet connection."
@@ -145,7 +147,7 @@ object StatementSync {
             var acctProblems = 0
 
             try {
-                val client = MailClient(src.host, src.port, src.user, password)
+                val client = MailClient(context, src.host, src.port, src.user, password)
                 val found = client.fetchStatements(since, exact, domains, skip = { key -> ledger.alreadySeen(key) }) { i, total, mail, failure ->
                     _state.value = SyncState(true, "${prefix}Reading statement ${i + 1} of $total…")
                     val res = if (failure != null) {

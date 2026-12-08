@@ -1,5 +1,4 @@
 import java.io.File
-import java.util.Properties
 
 plugins {
     id("com.android.application")
@@ -31,15 +30,17 @@ fun loadDotEnv(file: File): Map<String, String> {
 }
 
 val dotEnv = loadDotEnv(rootProject.file(".env"))
-val keyProps = Properties().apply {
-    val f = rootProject.file("keystore.properties")
-    if (f.exists()) f.inputStream().use { load(it) }
-}
 
-fun secretProp(envKey: String, legacyKey: String): String? =
+fun secretProp(envKey: String): String? =
     dotEnv[envKey]?.takeIf { it.isNotBlank() }
         ?: System.getenv(envKey)?.takeIf { it.isNotBlank() }
-        ?: keyProps.getProperty(legacyKey)?.takeIf { it.isNotBlank() }
+        ?: (project.findProperty(envKey) as? String)?.takeIf { it.isNotBlank() }
+
+fun isWeakSigningSecret(secret: String?): Boolean {
+    if (secret.isNullOrBlank() || secret.length < 16) return true
+    val lower = secret.trim().lowercase()
+    return lower in setOf("password", "changeme", "123456", "12345678", "android", "secret", "keystore", "cardkeep", "ccmanager")
+}
 
 // versionCode counts commits, so every build from a newer commit installs as an update.
 // CI checks out full history for this; without git it falls back to 1.
@@ -61,11 +62,55 @@ android {
     }
 
     signingConfigs {
-        val storeFilePath = secretProp("RELEASE_STORE_FILE", "storeFile")
-        val storePass = secretProp("RELEASE_STORE_PASSWORD", "storePassword")
-        val alias = secretProp("RELEASE_KEY_ALIAS", "keyAlias")
-        val keyPass = secretProp("RELEASE_KEY_PASSWORD", "keyPassword")
-        if (storeFilePath != null && storePass != null && alias != null && keyPass != null) {
+        val storeFilePath = secretProp("RELEASE_STORE_FILE")
+        val storePass = secretProp("RELEASE_STORE_PASSWORD")
+        val alias = secretProp("RELEASE_KEY_ALIAS")
+        val keyPass = secretProp("RELEASE_KEY_PASSWORD")
+
+        fun validateReleaseSigning() {
+            if (storeFilePath == null || storePass == null || alias == null || keyPass == null) {
+                throw GradleException(
+                    "Release signing credentials missing: RELEASE_STORE_FILE, RELEASE_STORE_PASSWORD, " +
+                        "RELEASE_KEY_ALIAS, and RELEASE_KEY_PASSWORD must be provided via environment or .env.",
+                )
+            }
+            if (isWeakSigningSecret(storePass) || isWeakSigningSecret(keyPass)) {
+                throw GradleException(
+                    "Release signing password rejected: RELEASE_STORE_PASSWORD and RELEASE_KEY_PASSWORD " +
+                        "must be at least 16 characters and must not use weak placeholder values.",
+                )
+            }
+            val ksFile = rootProject.file(storeFilePath)
+            if (!ksFile.isFile) {
+                throw GradleException("Release keystore file not found at: ${ksFile.path}")
+            }
+        }
+
+        val releaseTaskRequested = gradle.startParameter.taskNames.any { raw ->
+            val name = raw.substringAfterLast(':')
+            name.equals("assembleRelease", ignoreCase = true) ||
+                name.equals("bundleRelease", ignoreCase = true)
+        }
+        if (releaseTaskRequested) {
+            validateReleaseSigning()
+        }
+        gradle.taskGraph.whenReady {
+            val runningReleaseBuild = allTasks.any { task ->
+                task.project == project && (
+                    task.name == "assembleRelease" ||
+                        task.name == "bundleRelease" ||
+                        task.name == "packageRelease" ||
+                        task.name == "signReleaseBundle"
+                    )
+            }
+            if (runningReleaseBuild) {
+                validateReleaseSigning()
+            }
+        }
+
+        if (storeFilePath != null && storePass != null && alias != null && keyPass != null &&
+            !isWeakSigningSecret(storePass) && !isWeakSigningSecret(keyPass)
+        ) {
             create("release") {
                 storeFile = rootProject.file(storeFilePath)
                 storePassword = storePass
@@ -97,7 +142,11 @@ android {
     }
     kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }
 
-    lint { checkReleaseBuilds = false }
+    lint {
+        checkReleaseBuilds = true
+        abortOnError = true
+        warningsAsErrors = false
+    }
 
     packaging {
         resources {

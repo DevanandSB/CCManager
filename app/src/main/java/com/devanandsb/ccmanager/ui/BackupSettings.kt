@@ -31,7 +31,8 @@ import com.devanandsb.ccmanager.data.Backup
 import com.devanandsb.ccmanager.domain.Dates
 import com.devanandsb.ccmanager.reminders.Reminders
 import com.devanandsb.ccmanager.security.Auth
-import com.devanandsb.ccmanager.security.SecretDraft
+import com.devanandsb.ccmanager.security.SecurityGuard
+import com.devanandsb.ccmanager.security.SensitiveDraft
 import com.devanandsb.ccmanager.security.Vault
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -119,27 +120,49 @@ fun rememberExportBackup(onSaved: () -> Unit = {}): () -> Unit {
                 scope.launch {
                     busy = true
                     val r = runCatching {
+                        SecurityGuard.assertSafeForSecretReveal(activity)
                         val secureDevice = Auth.deviceSecure(activity)
                         val secrets = Auth.withVault(activity, "Save a backup file") {
                             withContext(Dispatchers.IO) {
                                 app.db.backup().secrets().associateBy({ it.cardId }) { s ->
-                                    val decrypted = Vault.decrypt(s)
-                                    Vault.upgradeIfNeeded(s, decrypted, secureDevice)?.let { upgraded ->
+                                    val decrypted = Vault.decryptSensitive(
+                                        cardId = s.cardId,
+                                        s = s,
+                                        deviceSecure = secureDevice,
+                                        allowLegacyMigration = true,
+                                    )
+                                    Vault.upgradeIfNeeded(s.cardId, s, decrypted, secureDevice)?.let { upgraded ->
                                         app.repo.upgradeSecret(s.cardId, upgraded)
                                     }
                                     decrypted
                                 }
                             }
                         } ?: return@runCatching null
-                        withContext(Dispatchers.Default) {
-                            Backup.seal(Backup.collect(app.db, secrets, app.prefs), password)
+                        try {
+                            withContext(Dispatchers.Default) {
+                                val plainJson = Backup.collect(app.db, secrets, app.prefs)
+                                try {
+                                    Backup.seal(plainJson, password)
+                                } finally {
+                                    plainJson.fill(0)
+                                }
+                            }
+                        } finally {
+                            secrets.values.forEach { it.wipe() }
                         }
                     }
                     password.fill('\u0000')
                     busy = false
                     r.exceptionOrNull()?.let {
                         if (it is CancellationException) throw it
-                        toast(context, if (it is Vault.KeyLost) it.message ?: "Couldn't create backup." else "Couldn't create backup. Please try again.")
+                        toast(
+                            context,
+                            when (it) {
+                                is Vault.KeyLost -> it.message ?: "Couldn't create backup."
+                                is SecurityException -> it.message ?: "Backup export blocked for security."
+                                else -> "Couldn't create backup. Please try again."
+                            },
+                        )
                         return@launch
                     }
                     val bytes = r.getOrNull()
@@ -202,7 +225,16 @@ fun rememberRestoreBackup(onRestored: (Int) -> Unit = {}): () -> Unit {
                 pw = ""
                 scope.launch {
                     busy = true
-                    val r = withContext(Dispatchers.Default) { runCatching { Backup.parse(Backup.open(file, password)) } }
+                    val r = withContext(Dispatchers.Default) {
+                        runCatching {
+                            val opened = Backup.open(file, password)
+                            try {
+                                Backup.parse(opened)
+                            } finally {
+                                opened.fill(0)
+                            }
+                        }
+                    }
                     password.fill('\u0000')
                     busy = false
                     r.onSuccess { ready = it; opening = null }
@@ -234,14 +266,22 @@ fun rememberRestoreBackup(onRestored: (Int) -> Unit = {}): () -> Unit {
                         Auth.withVault(activity, "Restore backup") {
                             val secureDevice = Auth.deviceSecure(activity)
                             withContext(Dispatchers.Default) {
-                                Backup.restore(app.db, c, app.prefs, requireProfileAuth = false) { d: SecretDraft ->
-                                    Vault.encrypt(d, requireAuth = secureDevice).let { Backup.CardSecretBlobs(it.number, it.expiry, it.cvv, it.holder) }
+                                Backup.restore(app.db, c, app.prefs, requireProfileAuth = secureDevice) { cid, d: SensitiveDraft ->
+                                    Vault.encrypt(cid, d, requireAuth = secureDevice)
+                                        .let { Backup.CardSecretBlobs(it.number, it.expiry, it.cvv, it.holder) }
                                 }
                             }
                         }
                     }.getOrElse {
                         if (it is CancellationException) throw it
-                        toast(context, if (it is Vault.KeyLost || it is Backup.WrongPassword) it.message ?: "Couldn't restore backup." else "Couldn't restore backup. Please try again.")
+                        toast(
+                            context,
+                            if (it is Vault.KeyLost || it is Backup.WrongPassword || it is IllegalArgumentException) {
+                                it.message ?: "Couldn't restore backup."
+                            } else {
+                                "Couldn't restore backup. Please try again."
+                            },
+                        )
                         return@launch
                     } ?: run {
                         toast(context, "Restore cancelled"); return@launch

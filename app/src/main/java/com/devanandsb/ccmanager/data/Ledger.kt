@@ -18,9 +18,17 @@ object MailCrypt {
     private val V2_TAG = byteArrayOf('M'.code.toByte(), 'C'.code.toByte(), 'V'.code.toByte(), '2'.code.toByte())
     private val V2_AAD = "CCManager:mail:v2".toByteArray(Charsets.UTF_8)
 
-    private fun key() = Keys.getOrCreate(ALIAS, requireAuth = false, preferStrongBox = true)
+    private fun key() = Keys.getOrCreate(
+        ALIAS,
+        requireAuth = false,
+        preferStrongBox = true,
+        unlockedDeviceRequired = true,
+    )
+
     private fun hasV2Tag(b: ByteArray) =
         b.size > V2_TAG.size && b[0] == V2_TAG[0] && b[1] == V2_TAG[1] && b[2] == V2_TAG[2] && b[3] == V2_TAG[3]
+
+    fun isLegacy(b: ByteArray?): Boolean = b != null && b.isNotEmpty() && !hasV2Tag(b)
 
     fun enc(s: String): ByteArray {
         val plain = s.toByteArray()
@@ -31,7 +39,7 @@ object MailCrypt {
         }
     }
 
-    fun dec(b: ByteArray?): String? = b?.let {
+    fun dec(b: ByteArray?, allowLegacyMigration: Boolean = false): String? = b?.let {
         val plain = if (hasV2Tag(it)) {
             val payload = it.copyOfRange(V2_TAG.size, it.size)
             try {
@@ -40,6 +48,9 @@ object MailCrypt {
                 payload.fill(0)
             }
         } else {
+            if (!allowLegacyMigration) {
+                throw SecurityException("Legacy unauthenticated mail password blob rejected")
+            }
             Keys.decrypt(key(), it)
         }
         try {
@@ -110,7 +121,7 @@ object ProfileCrypt {
         }
     }
 
-    fun dec(b: ByteArray?): String? {
+    fun dec(b: ByteArray?, allowLegacyMigration: Boolean = false): String? {
         if (b == null || b.isEmpty()) return null
         return when {
             hasTag(b, AUTH_V2_TAG) -> {
@@ -130,6 +141,9 @@ object ProfileCrypt {
                 }
             }
             hasTag(b, AUTH_TAG) -> {
+                if (!allowLegacyMigration) {
+                    throw SecurityException("Legacy V1 auth profile blob rejected without migration flag")
+                }
                 val payload = b.copyOfRange(AUTH_TAG.size, b.size)
                 val plain = try {
                     Keys.decrypt(authKey(), payload)
@@ -159,14 +173,27 @@ object ProfileCrypt {
                 }
             }
             hasTag(b, OPEN_TAG) -> {
-                val plain = Keys.decrypt(openKey(), b.copyOfRange(OPEN_TAG.size, b.size))
+                if (!allowLegacyMigration) {
+                    throw SecurityException("Legacy V1 open profile blob rejected without migration flag")
+                }
+                val payload = b.copyOfRange(OPEN_TAG.size, b.size)
+                val plain = try {
+                    Keys.decrypt(openKey(), payload)
+                } finally {
+                    payload.fill(0)
+                }
                 try {
                     String(plain)
                 } finally {
                     plain.fill(0)
                 }
             }
-            else -> MailCrypt.dec(b)
+            else -> {
+                if (!allowLegacyMigration) {
+                    throw SecurityException("Legacy untagged profile blob rejected without migration flag")
+                }
+                MailCrypt.dec(b, allowLegacyMigration = true)
+            }
         }
     }
 

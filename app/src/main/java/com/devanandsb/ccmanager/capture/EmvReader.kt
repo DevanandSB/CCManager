@@ -1,6 +1,7 @@
 package com.devanandsb.ccmanager.capture
 
 import android.nfc.tech.IsoDep
+import com.devanandsb.ccmanager.domain.CardNumbers
 import java.security.SecureRandom
 import java.time.LocalDate
 
@@ -14,6 +15,9 @@ data class ChipCard(val number: String, val expiry: String?, val holder: String?
  */
 object EmvReader {
     private val PPSE = "2PAY.SYS.DDF01".toByteArray()
+    private const val MAX_TEXT_TLV_BYTES = 64
+    private const val MAX_PAN_TLV_BYTES = 32
+    private const val MAX_EXPIRY_TLV_BYTES = 8
 
     fun read(tag: IsoDep): ChipCard? {
         tag.timeout = 5000
@@ -43,16 +47,24 @@ object EmvReader {
         val fci = body(select)
         val pdol = Tlv.find(fci, 0x9F38)
         // Some banks put their name in the app's preferred name (9F12) or label (50), e.g. "HDFC BANK".
-        val label = listOf(0x9F12, 0x50).mapNotNull { t -> Tlv.find(fci, t)?.let { String(it, Charsets.ISO_8859_1) } }.joinToString(" ")
+        val label = listOf(0x9F12, 0x50).mapNotNull { t ->
+            Tlv.find(fci, t)?.let { sanitizeEmvText(it, MAX_TEXT_TLV_BYTES) }
+        }.joinToString(" ")
         val gpo = tag.transceive(apdu(0x80, 0xA8, 0x00, 0x00, gpoData(pdol)))
         val fields = mutableMapOf<Int, ByteArray>()
-        if (ok(gpo)) {
-            val g = body(gpo)
-            collect(g, fields)
-            afl(g)?.let { readAfl(tag, it, fields) }
+        return try {
+            if (ok(gpo)) {
+                val g = body(gpo)
+                collect(g, fields)
+                afl(g)?.let { readAfl(tag, it, fields) }
+            }
+            if (fields[0x5A] == null && fields[0x57] == null) bruteRead(tag, fields)
+            toCard(fields, aid)?.copy(issuer = com.devanandsb.ccmanager.domain.Issuers.detect(label))
+        } finally {
+            fields[0x5A]?.fill(0)
+            fields[0x57]?.fill(0)
+            fields.values.forEach { it.fill(0) }
         }
-        if (fields[0x5A] == null && fields[0x57] == null) bruteRead(tag, fields)
-        return toCard(fields, aid)?.copy(issuer = com.devanandsb.ccmanager.domain.Issuers.detect(label))
     }
 
     // ---- Commands ----
@@ -130,20 +142,54 @@ object EmvReader {
     }
 
     private fun collect(data: ByteArray, into: MutableMap<Int, ByteArray>) {
-        for (t in listOf(0x5A, 0x57, 0x5F24, 0x5F20, 0x9F0B)) Tlv.find(data, t)?.let { into.putIfAbsent(t, it) }
+        for (t in listOf(0x5A, 0x57, 0x5F24, 0x5F20, 0x9F0B)) {
+            Tlv.find(data, t)?.let { raw ->
+                val maxLen = when (t) {
+                    0x5A, 0x57 -> MAX_PAN_TLV_BYTES
+                    0x5F24 -> MAX_EXPIRY_TLV_BYTES
+                    else -> MAX_TEXT_TLV_BYTES
+                }
+                val bounded = if (raw.size > maxLen) raw.copyOf(maxLen) else raw
+                if (bounded !== raw) raw.fill(0)
+                if (into.putIfAbsent(t, bounded) != null) bounded.fill(0)
+            }
+        }
     }
 
-    private fun toCard(f: Map<Int, ByteArray>, aid: ByteArray): ChipCard? {
-        val track2 = f[0x57]?.let(::hex)
-        val pan = (f[0x5A]?.let(::hex) ?: track2?.substringBefore('D'))?.trimEnd('F')?.filter(Char::isDigit)
-        if (pan == null || pan.length !in 12..19) return null
-        // Expiry: 5F24 is YYMMDD; track 2 has YYMM right after the separator.
-        val yymm = f[0x5F24]?.let(::hex)?.take(4) ?: track2?.substringAfter('D', "")?.take(4)
-        val expiry = yymm?.takeIf { it.length == 4 && it.all(Char::isDigit) }?.let { "${it.substring(2, 4)}/${it.substring(0, 2)}" }
-        val name = (f[0x5F20] ?: f[0x9F0B])?.let { String(it, Charsets.ISO_8859_1) }
-            ?.replace('/', ' ')?.replace(Regex("\\s+"), " ")?.trim()
-            ?.takeIf { n -> n.length > 2 && n.any(Char::isLetter) && !n.contains("CARDHOLDER", true) && !n.contains("VALUED", true) }
-        return ChipCard(pan, expiry, name, networkFor(aid))
+    internal fun sanitizeEmvText(raw: ByteArray, maxBytes: Int = MAX_TEXT_TLV_BYTES): String {
+        val len = minOf(raw.size, maxBytes)
+        val rawStr = String(raw, 0, len, Charsets.ISO_8859_1)
+        val cleaned = buildString(len) {
+            for (ch in rawStr) {
+                if (!ch.isISOControl()) append(ch)
+            }
+        }
+        return cleaned.replace('/', ' ').replace(Regex("\\s+"), " ").trim()
+    }
+
+    internal fun toCard(f: Map<Int, ByteArray>, aid: ByteArray): ChipCard? {
+        try {
+            val track2 = f[0x57]?.let { hex(it, MAX_PAN_TLV_BYTES) }
+            val pan = (f[0x5A]?.let { hex(it, MAX_PAN_TLV_BYTES) } ?: track2?.substringBefore('D'))
+                ?.trimEnd('F')
+                ?.filter(Char::isDigit)
+            if (pan == null || pan.length !in 12..19 || !CardNumbers.luhnValid(pan)) return null
+            // Expiry: 5F24 is YYMMDD; track 2 has YYMM right after the separator.
+            val yymm = f[0x5F24]?.let { hex(it, MAX_EXPIRY_TLV_BYTES) }?.take(4)
+                ?: track2?.substringAfter('D', "")?.take(4)
+            val expiry = yymm?.takeIf { it.length == 4 && it.all(Char::isDigit) }
+                ?.let { "${it.substring(2, 4)}/${it.substring(0, 2)}" }
+            val name = (f[0x5F20] ?: f[0x9F0B])
+                ?.let { sanitizeEmvText(it, MAX_TEXT_TLV_BYTES) }
+                ?.takeIf { n ->
+                    n.length > 2 && n.any(Char::isLetter) &&
+                        !n.contains("CARDHOLDER", true) && !n.contains("VALUED", true)
+                }
+            return ChipCard(pan, expiry, name, networkFor(aid))
+        } finally {
+            f[0x5A]?.fill(0)
+            f[0x57]?.fill(0)
+        }
     }
 
     private fun networkFor(aid: ByteArray): String? {
@@ -169,7 +215,12 @@ object EmvReader {
 
     private fun ok(r: ByteArray) = r.size >= 2 && r[r.size - 2] == 0x90.toByte() && r[r.size - 1] == 0x00.toByte()
     private fun body(r: ByteArray) = r.copyOf(r.size - 2)
-    private fun hex(b: ByteArray) = b.joinToString("") { "%02X".format(it) }
+    private fun hex(b: ByteArray, maxBytes: Int = b.size): String {
+        val limit = minOf(b.size, maxBytes)
+        val sb = StringBuilder(limit * 2)
+        for (i in 0 until limit) sb.append("%02X".format(b[i]))
+        return sb.toString()
+    }
     private fun bytes(h: String) = ByteArray(h.length / 2) { h.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
 }
 

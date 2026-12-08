@@ -1,7 +1,7 @@
 package com.devanandsb.ccmanager.data
 
 import androidx.room.withTransaction
-import com.devanandsb.ccmanager.security.SecretDraft
+import com.devanandsb.ccmanager.security.SensitiveDraft
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
@@ -29,6 +29,7 @@ object Backup {
     private const val ITERATIONS = 600_000
     private const val FORMAT = 1
     private const val MAX_BACKUP_BYTES = 64 * 1024 * 1024
+    internal const val MAX_UNCOMPRESSED_BACKUP_BYTES = 64 * 1024 * 1024
     private val PENDING_PDF_OUTCOMES = setOf("locked", "unmatched")
 
     class WrongPassword : Exception("Wrong password, or not a Cards backup")
@@ -109,85 +110,124 @@ object Backup {
     private fun readInt(b: ByteArray, o: Int) =
         (b[o].toInt() and 0xFF shl 24) or (b[o + 1].toInt() and 0xFF shl 16) or (b[o + 2].toInt() and 0xFF shl 8) or (b[o + 3].toInt() and 0xFF)
     private fun gzip(b: ByteArray) = ByteArrayOutputStream().also { o -> GZIPOutputStream(o).use { it.write(b) } }.toByteArray()
-    private fun gunzip(b: ByteArray) = GZIPInputStream(ByteArrayInputStream(b)).use { it.readBytes() }
+
+    private fun gunzip(b: ByteArray): ByteArray {
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(8192)
+        var total = 0L
+        return try {
+            GZIPInputStream(ByteArrayInputStream(b)).use { gis ->
+                while (true) {
+                    val n = gis.read(buf)
+                    if (n < 0) break
+                    total += n
+                    if (total > MAX_UNCOMPRESSED_BACKUP_BYTES) {
+                        throw SecurityException("Backup exceeds maximum uncompressed size")
+                    }
+                    out.write(buf, 0, n)
+                }
+            }
+            out.toByteArray()
+        } finally {
+            buf.fill(0)
+        }
+    }
 
     // ---------- Export ----------
 
-    /** Builds the JSON. [secrets] are the decrypted card secrets by card id (needs an unlocked vault). */
-    suspend fun collect(db: AppDatabase, secrets: Map<Long, SecretDraft>, prefs: Prefs): ByteArray {
+    /**
+     * Builds the JSON and immediately wipes all [SensitiveDraft] buffers in [secrets] in a `finally` block.
+     * [secrets] are the decrypted card secrets by card id (needs an unlocked vault).
+     */
+    suspend fun collect(db: AppDatabase, secrets: Map<Long, SensitiveDraft>, prefs: Prefs): ByteArray {
         val d = db.backup()
-        val o = JSONObject()
-            .put("format", FORMAT)
-            .put("createdAt", System.currentTimeMillis())
-            .put("cards", JSONArray(d.cards().map { c ->
-                JSONObject().put("id", c.id).put("nickname", c.nickname).put("issuer", c.issuer).put("network", c.network)
-                    .put("last4", c.last4).put("limitPaise", c.limitPaise).put("outstandingPaise", c.outstandingPaise)
-                    .put("statementDay", c.statementDay).put("dueOffsetDays", c.dueOffsetDays).put("color", c.color)
-                    .put("pinned", c.pinned).put("reminderLeads", c.reminderLeads).put("notes", c.notes)
-                    .put("createdAt", c.createdAt).putOpt("archivedAt", c.archivedAt).put("kind", c.kind).putOpt("art", c.art)
-                    .put("billingSet", c.billingSet)
-                    .apply {
-                        secrets[c.id]?.let { s ->
-                            put("secret", JSONObject().put("number", s.number).put("expiry", s.expiry).put("cvv", s.cvv).put("holder", s.holder))
+        return try {
+            val o = JSONObject()
+                .put("format", FORMAT)
+                .put("createdAt", System.currentTimeMillis())
+                .put("cards", JSONArray(d.cards().map { c ->
+                    JSONObject().put("id", c.id).put("nickname", c.nickname).put("issuer", c.issuer).put("network", c.network)
+                        .put("last4", c.last4).put("limitPaise", c.limitPaise).put("outstandingPaise", c.outstandingPaise)
+                        .put("statementDay", c.statementDay).put("dueOffsetDays", c.dueOffsetDays).put("color", c.color)
+                        .put("pinned", c.pinned).put("reminderLeads", c.reminderLeads).put("notes", c.notes)
+                        .put("createdAt", c.createdAt).putOpt("archivedAt", c.archivedAt).put("kind", c.kind).putOpt("art", c.art)
+                        .put("billingSet", c.billingSet)
+                        .apply {
+                            secrets[c.id]?.let { s ->
+                                put(
+                                    "secret",
+                                    JSONObject()
+                                        .put("number", String(s.number))
+                                        .put("expiry", String(s.expiry))
+                                        .put("cvv", String(s.cvv))
+                                        .put("holder", String(s.holder)),
+                                )
+                            }
                         }
-                    }
-            }))
-            .put("payments", JSONArray(d.payments().map {
-                JSONObject().put("id", it.id).put("cardId", it.cardId).put("dueEpochDay", it.dueEpochDay)
-                    .put("paidOnEpochDay", it.paidOnEpochDay).put("amountPaise", it.amountPaise)
-            }))
-            .put("statements", JSONArray(d.statements().map { s ->
-                JSONObject().put("id", s.id).put("cardId", s.cardId).put("statementEpochDay", s.statementEpochDay)
-                    .putOpt("periodStartEpochDay", s.periodStartEpochDay).putOpt("dueEpochDay", s.dueEpochDay)
-                    .putOpt("totalDuePaise", s.totalDuePaise).putOpt("minDuePaise", s.minDuePaise).putOpt("openingPaise", s.openingPaise)
-                    .put("debitsPaise", s.debitsPaise).put("creditsPaise", s.creditsPaise).put("status", s.status).put("note", s.note)
-                    .put("sourceMsgId", s.sourceMsgId).put("fileHash", s.fileHash).put("parser", s.parser).put("rawText", s.rawText)
-                    .put("importedAt", s.importedAt).putOpt("rewardPointsBalance", s.rewardPointsBalance)
-                    .putOpt("rewardPointsEarned", s.rewardPointsEarned).putOpt("cashbackPaise", s.cashbackPaise)
-                    .putOpt("rewardUnit", s.rewardUnit).putOpt("creditLimitPaise", s.creditLimitPaise)
-            }))
-            .put("transactions", JSONArray(d.txns().map { t ->
-                JSONObject().put("id", t.id).put("cardId", t.cardId).putOpt("statementId", t.statementId).put("epochDay", t.epochDay)
-                    .put("merchant", t.merchant).put("amountPaise", t.amountPaise).put("isCredit", t.isCredit)
-                    .putOpt("categoryId", t.categoryId).put("reference", t.reference).put("dedupeKey", t.dedupeKey)
-                    .put("kind", t.kind).put("note", t.note).put("sourceText", t.sourceText)
-            }))
-            .put("categories", JSONArray(d.categories().map { JSONObject().put("id", it.id).put("name", it.name).put("color", it.color) }))
-            .put("rules", JSONArray(d.rules().map {
-                JSONObject().put("id", it.id).put("categoryId", it.categoryId).put("pattern", it.pattern).put("priority", it.priority)
-            }))
-            .put("importLog", JSONArray(d.importLog().map { l ->
-                JSONObject().put("key", l.key).put("msgId", l.msgId).put("subject", l.subject).put("sender", l.sender)
-                    .put("receivedAt", l.receivedAt).put("outcome", l.outcome).put("detail", l.detail)
-                    .putOpt("statementId", l.statementId).put("at", l.at)
-            }))
-            .put("senderCards", JSONArray(d.senderCards().map { JSONObject().put("sender", it.sender).put("cardId", it.cardId) }))
-            .put("holderNames", JSONArray(db.dao().holderNames().map {
-                JSONObject().put("name", it.name).put("lastUsed", it.lastUsed).put("uses", it.uses)
-            }))
-            .put("prefs", JSONObject()
-                .put("lockTimeoutSec", prefs.lockTimeoutSec).put("defaultLeads", prefs.defaultLeads)
-                .put("palette", prefs.palette).put("themeMode", prefs.themeMode))
-        val allMail = d.mailSources()
-        val sharedProfile = allMail.firstNotNullOfOrNull { runCatching { ProfileCrypt.dec(it.profileEnc) }.getOrNull() }
-        allMail.firstOrNull()?.let { m ->
-            o.put("mail", JSONObject().put("host", m.host).put("port", m.port).put("user", m.user)
-                .put("extraSenders", m.extraSenders).put("lookbackDays", m.lookbackDays)
-                .putOpt("profile", sharedProfile))
-        }
-        val activeAccounts = allMail.filter { it.user.isNotBlank() }
-        if (activeAccounts.isNotEmpty() || sharedProfile != null) {
-            o.put("mailAccounts", JSONArray(activeAccounts.map { m ->
-                JSONObject().put("host", m.host).put("port", m.port).put("user", m.user)
+                }))
+                .put("payments", JSONArray(d.payments().map {
+                    JSONObject().put("id", it.id).put("cardId", it.cardId).put("dueEpochDay", it.dueEpochDay)
+                        .put("paidOnEpochDay", it.paidOnEpochDay).put("amountPaise", it.amountPaise)
+                }))
+                .put("statements", JSONArray(d.statements().map { s ->
+                    JSONObject().put("id", s.id).put("cardId", s.cardId).put("statementEpochDay", s.statementEpochDay)
+                        .putOpt("periodStartEpochDay", s.periodStartEpochDay).putOpt("dueEpochDay", s.dueEpochDay)
+                        .putOpt("totalDuePaise", s.totalDuePaise).putOpt("minDuePaise", s.minDuePaise).putOpt("openingPaise", s.openingPaise)
+                        .put("debitsPaise", s.debitsPaise).put("creditsPaise", s.creditsPaise).put("status", s.status).put("note", s.note)
+                        .put("sourceMsgId", s.sourceMsgId).put("fileHash", s.fileHash).put("parser", s.parser).put("rawText", s.rawText)
+                        .put("importedAt", s.importedAt).putOpt("rewardPointsBalance", s.rewardPointsBalance)
+                        .putOpt("rewardPointsEarned", s.rewardPointsEarned).putOpt("cashbackPaise", s.cashbackPaise)
+                        .putOpt("rewardUnit", s.rewardUnit).putOpt("creditLimitPaise", s.creditLimitPaise)
+                }))
+                .put("transactions", JSONArray(d.txns().map { t ->
+                    JSONObject().put("id", t.id).put("cardId", t.cardId).putOpt("statementId", t.statementId).put("epochDay", t.epochDay)
+                        .put("merchant", t.merchant).put("amountPaise", t.amountPaise).put("isCredit", t.isCredit)
+                        .putOpt("categoryId", t.categoryId).put("reference", t.reference).put("dedupeKey", t.dedupeKey)
+                        .put("kind", t.kind).put("note", t.note).put("sourceText", t.sourceText)
+                }))
+                .put("categories", JSONArray(d.categories().map { JSONObject().put("id", it.id).put("name", it.name).put("color", it.color) }))
+                .put("rules", JSONArray(d.rules().map {
+                    JSONObject().put("id", it.id).put("categoryId", it.categoryId).put("pattern", it.pattern).put("priority", it.priority)
+                }))
+                .put("importLog", JSONArray(d.importLog().map { l ->
+                    JSONObject().put("key", l.key).put("msgId", l.msgId).put("subject", l.subject).put("sender", l.sender)
+                        .put("receivedAt", l.receivedAt).put("outcome", l.outcome).put("detail", l.detail)
+                        .putOpt("statementId", l.statementId).put("at", l.at)
+                }))
+                .put("senderCards", JSONArray(d.senderCards().map { JSONObject().put("sender", it.sender).put("cardId", it.cardId) }))
+                .put("holderNames", JSONArray(db.dao().holderNames().map {
+                    JSONObject().put("name", it.name).put("lastUsed", it.lastUsed).put("uses", it.uses)
+                }))
+                .put("prefs", JSONObject()
+                    .put("lockTimeoutSec", prefs.lockTimeoutSec).put("defaultLeads", prefs.defaultLeads)
+                    .put("palette", prefs.palette).put("themeMode", prefs.themeMode))
+            val allMail = d.mailSources()
+            val sharedProfile = allMail.firstNotNullOfOrNull { runCatching { ProfileCrypt.dec(it.profileEnc) }.getOrNull() }
+            allMail.firstOrNull()?.let { m ->
+                o.put("mail", JSONObject().put("host", m.host).put("port", m.port).put("user", m.user)
                     .put("extraSenders", m.extraSenders).put("lookbackDays", m.lookbackDays)
-            }))
-            o.putOpt("profile", sharedProfile)
+                    .putOpt("profile", sharedProfile))
+            }
+            val activeAccounts = allMail.filter { it.user.isNotBlank() }
+            if (activeAccounts.isNotEmpty() || sharedProfile != null) {
+                o.put("mailAccounts", JSONArray(activeAccounts.map { m ->
+                    JSONObject().put("host", m.host).put("port", m.port).put("user", m.user)
+                        .put("extraSenders", m.extraSenders).put("lookbackDays", m.lookbackDays)
+                }))
+                o.putOpt("profile", sharedProfile)
+            }
+            o.toString().toByteArray(Charsets.UTF_8)
+        } finally {
+            secrets.values.forEach { it.wipe() }
         }
-        return o.toString().toByteArray()
     }
 
     fun parse(plain: ByteArray): Contents {
-        val json = runCatching { JSONObject(String(plain)) }.getOrNull() ?: throw WrongPassword()
+        val json = try {
+            runCatching { JSONObject(String(plain, Charsets.UTF_8)) }.getOrNull() ?: throw WrongPassword()
+        } finally {
+            plain.fill(0)
+        }
         if (json.optInt("format") > FORMAT) throw IllegalStateException("This backup is from a newer version of Cards. Update the app first.")
         return Contents(json)
     }
@@ -196,9 +236,15 @@ object Backup {
 
     /**
      * Replaces everything with the backup. [encrypt] turns plain secrets into this phone's vault blobs
-     * (needs an unlocked vault). Returns the number of cards restored.
+     * bound to each card's `cardId` (needs an unlocked vault). Returns the number of cards restored.
      */
-    suspend fun restore(db: AppDatabase, contents: Contents, prefs: Prefs, requireProfileAuth: Boolean = false, encrypt: (SecretDraft) -> CardSecretBlobs): Int {
+    suspend fun restore(
+        db: AppDatabase,
+        contents: Contents,
+        prefs: Prefs,
+        requireProfileAuth: Boolean,
+        encrypt: (cardId: Long, draft: SensitiveDraft) -> CardSecretBlobs,
+    ): Int {
         val j = contents.json
         val d = db.backup()
         fun arr(k: String) = j.optJSONArray(k) ?: JSONArray()
@@ -207,23 +253,93 @@ object Backup {
         fun <T> map(k: String, f: (JSONObject) -> T) = (0 until arr(k).length()).map { f(arr(k).getJSONObject(it)) }
 
         val cards = map("cards") { c ->
+            val id = c.getLong("id")
+            val nickname = c.getString("nickname")
+            val issuer = c.getString("issuer")
+            val network = c.getString("network")
+            val last4 = c.getString("last4")
+            val limitPaise = c.optLong("limitPaise")
+            val outstandingPaise = c.optLong("outstandingPaise")
+            val statementDay = c.optInt("statementDay", 1)
+            val dueOffsetDays = c.optInt("dueOffsetDays", 20)
+            val notes = c.optString("notes")
+            val kind = c.optString("kind", CardKind.CREDIT)
+            require(id > 0L) { "Invalid card id in backup" }
+            require(last4.length <= 4 && last4.all { it.isDigit() }) { "Invalid card last4 in backup" }
+            require(statementDay in 1..31) { "Invalid statementDay in backup" }
+            require(dueOffsetDays in 0..60) { "Invalid dueOffsetDays in backup" }
+            require(limitPaise >= 0L && outstandingPaise >= 0L) { "Invalid card balance in backup" }
+            require(kind in CardKind.all) { "Invalid card kind in backup" }
+            require(nickname.length <= 120 && issuer.length <= 120 && network.length <= 60 && notes.length <= 10_000) {
+                "Invalid card text field in backup"
+            }
             Card(
-                id = c.getLong("id"), nickname = c.getString("nickname"), issuer = c.getString("issuer"), network = c.getString("network"),
-                last4 = c.getString("last4"), limitPaise = c.optLong("limitPaise"), outstandingPaise = c.optLong("outstandingPaise"),
-                statementDay = c.optInt("statementDay", 1), dueOffsetDays = c.optInt("dueOffsetDays", 20), color = c.getLong("color"),
-                pinned = c.optBoolean("pinned"), reminderLeads = c.optString("reminderLeads", "5,2,0"), notes = c.optString("notes"),
+                id = id, nickname = nickname, issuer = issuer, network = network,
+                last4 = last4, limitPaise = limitPaise, outstandingPaise = outstandingPaise,
+                statementDay = statementDay, dueOffsetDays = dueOffsetDays, color = c.getLong("color"),
+                pinned = c.optBoolean("pinned"), reminderLeads = c.optString("reminderLeads", "5,2,0"), notes = notes,
                 createdAt = c.optLong("createdAt", System.currentTimeMillis()), archivedAt = c.lOrNull("archivedAt"),
-                kind = c.optString("kind", CardKind.CREDIT),
+                kind = kind,
                 art = c.optString("art").ifBlank { null },
                 // Older backups predate optional billing: their cycles were always set.
                 billingSet = c.optBoolean("billingSet", true),
             )
         }
+        // Validate restored mail settings before touching the database.
+        val validatedMultiMail = if (j.has("mailAccounts")) map("mailAccounts") { m ->
+            val host = m.optString("host", "imap.gmail.com").ifBlank { "imap.gmail.com" }
+            val port = m.optInt("port", 993)
+            val user = m.optString("user")
+            val lookbackDays = m.optInt("lookbackDays", 120)
+            require(port in 1..65535) { "Invalid mail port in backup" }
+            require(lookbackDays in 1..3650) { "Invalid mail lookbackDays in backup" }
+            require(host.length <= 255 && host.none { it.isWhitespace() || it.isISOControl() }) { "Invalid mail host in backup" }
+            require(user.length <= 320 && user.none { it.isISOControl() }) { "Invalid mail user in backup" }
+            MailSource(
+                host = host, port = port, user = user,
+                passwordEnc = null,
+                extraSenders = m.optString("extraSenders"),
+                profileEnc = null,
+                lookbackDays = lookbackDays,
+            )
+        } else emptyList()
+        val legacyMailObj = j.optJSONObject("mail")
+        if (legacyMailObj != null) {
+            val host = legacyMailObj.optString("host", "imap.gmail.com").ifBlank { "imap.gmail.com" }
+            val port = legacyMailObj.optInt("port", 993)
+            val user = legacyMailObj.optString("user")
+            val lookbackDays = legacyMailObj.optInt("lookbackDays", 120)
+            require(port in 1..65535) { "Invalid mail port in backup" }
+            require(lookbackDays in 1..3650) { "Invalid mail lookbackDays in backup" }
+            require(host.length <= 255 && host.none { it.isWhitespace() || it.isISOControl() }) { "Invalid mail host in backup" }
+            require(user.length <= 320 && user.none { it.isISOControl() }) { "Invalid mail user in backup" }
+        }
+        j.optJSONObject("prefs")?.let { p ->
+            val timeout = p.optInt("lockTimeoutSec", prefs.lockTimeoutSec)
+            val leads = p.optString("defaultLeads", prefs.defaultLeads)
+            val pal = p.optString("palette", prefs.palette)
+            val mode = p.optString("themeMode", prefs.themeMode)
+            require(timeout in -1..86_400) { "Invalid lockTimeoutSec in backup" }
+            require(mode in setOf("system", "light", "dark")) { "Invalid themeMode in backup" }
+            require(pal.length in 1..64 && pal.none { it.isISOControl() }) { "Invalid palette in backup" }
+            require(leads.length <= 64 && leads.none { it.isISOControl() }) { "Invalid defaultLeads in backup" }
+        }
+
         // Encrypt before touching the database, so a failed unlock leaves everything as it was.
         val secrets = map("cards") { c ->
+            val cid = c.getLong("id")
             c.optJSONObject("secret")?.let { s ->
-                val draft = SecretDraft(s.optString("number"), s.optString("expiry"), s.optString("cvv"), s.optString("holder"))
-                if (draft.isEmpty) null else encrypt(draft).let { b -> CardSecret(c.getLong("id"), b.number, b.expiry, b.cvv, b.holder) }
+                val draft = SensitiveDraft(
+                    number = s.optString("number").toCharArray(),
+                    expiry = s.optString("expiry").toCharArray(),
+                    cvv = s.optString("cvv").toCharArray(),
+                    holder = s.optString("holder").toCharArray(),
+                )
+                try {
+                    if (draft.isEmpty) null else encrypt(cid, draft).let { b -> CardSecret(cid, b.number, b.expiry, b.cvv, b.holder) }
+                } finally {
+                    draft.wipe()
+                }
             }
         }.filterNotNull()
 
@@ -278,40 +394,37 @@ object Backup {
             // Email: keep this phone's saved app password for any matching account email; otherwise it must be re-entered.
             val oldAccounts = d.mailSources()
             d.clearMailSource()
-            val topProfile = j.sOrNull("profile") ?: j.optJSONObject("mail")?.sOrNull("profile")
+            val topProfile = j.sOrNull("profile") ?: legacyMailObj?.sOrNull("profile")
             val restoredProfileEnc = topProfile?.let { ProfileCrypt.enc(it, requireAuth = requireProfileAuth) }
-            val multi = if (j.has("mailAccounts")) map("mailAccounts") { m ->
-                val user = m.optString("user")
+            val multi = validatedMultiMail.map { ms ->
                 MailSource(
-                    host = m.optString("host", "imap.gmail.com"), port = m.optInt("port", 993), user = user,
-                    passwordEnc = oldAccounts.firstOrNull { it.user.equals(user, true) }?.passwordEnc,
-                    extraSenders = m.optString("extraSenders"),
+                    host = ms.host, port = ms.port, user = ms.user,
+                    passwordEnc = oldAccounts.firstOrNull { it.user.equals(ms.user, true) }?.passwordEnc,
+                    extraSenders = ms.extraSenders,
                     profileEnc = null,
-                    lookbackDays = m.optInt("lookbackDays", 120),
+                    lookbackDays = ms.lookbackDays,
                 )
-            } else emptyList()
+            }
             if (multi.isNotEmpty()) {
                 val withProfile = multi.mapIndexed { idx, ms ->
                     if (idx == 0) MailSource(ms.id, ms.host, ms.port, ms.user, ms.passwordEnc, ms.extraSenders, restoredProfileEnc, ms.lookbackDays)
                     else ms
                 }
                 d.putMailSources(withProfile)
-            } else {
-                val m = j.optJSONObject("mail")
-                if (m != null) {
-                    val user = m.optString("user")
-                    d.putMailSource(
-                        MailSource(
-                            host = m.optString("host", "imap.gmail.com"), port = m.optInt("port", 993), user = user,
-                            passwordEnc = oldAccounts.firstOrNull { it.user.equals(user, true) }?.passwordEnc,
-                            extraSenders = m.optString("extraSenders"),
-                            profileEnc = restoredProfileEnc,
-                            lookbackDays = m.optInt("lookbackDays", 120),
-                        ),
-                    )
-                } else if (restoredProfileEnc != null) {
-                    d.putMailSource(MailSource(profileEnc = restoredProfileEnc))
-                }
+            } else if (legacyMailObj != null) {
+                val host = legacyMailObj.optString("host", "imap.gmail.com").ifBlank { "imap.gmail.com" }
+                val user = legacyMailObj.optString("user")
+                d.putMailSource(
+                    MailSource(
+                        host = host, port = legacyMailObj.optInt("port", 993), user = user,
+                        passwordEnc = oldAccounts.firstOrNull { it.user.equals(user, true) }?.passwordEnc,
+                        extraSenders = legacyMailObj.optString("extraSenders"),
+                        profileEnc = restoredProfileEnc,
+                        lookbackDays = legacyMailObj.optInt("lookbackDays", 120),
+                    ),
+                )
+            } else if (restoredProfileEnc != null) {
+                d.putMailSource(MailSource(profileEnc = restoredProfileEnc))
             }
         }
 

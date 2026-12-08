@@ -399,8 +399,19 @@ class EncryptedStateStore private constructor(
             val activeSeed = seed ?: ByteArray(32).also {
                 SecureRandom().nextBytes(it)
                 val wrapped = Keys.encrypt(masterKey, it, envAad)
-                seedFile.writeBytes(wrapped)
-                wrapped.fill(0)
+                try {
+                    val tmp = File(dir, "$ENV_SEED_FILE.tmp")
+                    FileOutputStream(tmp).use { out ->
+                        out.write(wrapped)
+                        out.fd.sync()
+                    }
+                    if (!tmp.renameTo(seedFile)) {
+                        seedFile.writeBytes(wrapped)
+                        tmp.delete()
+                    }
+                } finally {
+                    wrapped.fill(0)
+                }
             }
             val salt = signingSalt(context)
             return try {

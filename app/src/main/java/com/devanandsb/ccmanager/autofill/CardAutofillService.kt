@@ -1,6 +1,7 @@
 package com.devanandsb.ccmanager.autofill
 
 import android.app.PendingIntent
+import android.content.ComponentName
 import android.content.Intent
 import android.os.Build
 import android.os.CancellationSignal
@@ -42,10 +43,7 @@ class CardAutofillService : AutofillService() {
         val job = scope.launch {
             val response = runCatching {
                 val db = app.db
-                val withSecrets = db.backup().secrets()
-                    .filter { it.numberEnc != null && it.numberEnc.isNotEmpty() }
-                    .map { it.cardId }
-                    .toSet()
+                val withSecrets = db.dao().cardIdsWithNumbers().toSet()
                 val cards = db.dao().cards().filter { it.archivedAt == null && it.id in withSecrets }
                     .sortedWith(compareByDescending<com.devanandsb.ccmanager.data.Card> { it.pinned }.thenBy { it.nickname })
                 if (cards.isEmpty()) return@runCatching null
@@ -54,11 +52,16 @@ class CardAutofillService : AutofillService() {
                     val label = "${card.nickname}  ·  •• ${card.last4}"
                     val sub = "${card.issuer} ${CardKind.label(card.kind).lowercase()} · Unlock to fill"
                     val view = presentation(label, sub)
-                    val intent = Intent(this@CardAutofillService, AutofillUnlockActivity::class.java)
-                        .putExtra(AutofillUnlockActivity.EXTRA_CARD, card.id)
+                    val intent = Intent(AutofillUnlockActivity.ACTION_UNLOCK_CARD).apply {
+                        component = ComponentName(this@CardAutofillService, AutofillUnlockActivity::class.java)
+                        setPackage(packageName)
+                        putExtra(AutofillUnlockActivity.EXTRA_CARD, card.id)
+                    }
                     val sender = PendingIntent.getActivity(
-                        this@CardAutofillService, card.id.toInt(), intent,
-                        PendingIntent.FLAG_CANCEL_CURRENT or PendingIntent.FLAG_MUTABLE,
+                        this@CardAutofillService,
+                        card.id.toInt(),
+                        intent,
+                        PendingIntent.FLAG_CANCEL_CURRENT or PendingIntent.FLAG_IMMUTABLE,
                     ).intentSender
                     val ds = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                         val presentations = Presentations.Builder().setMenuPresentation(view).build()

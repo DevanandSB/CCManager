@@ -12,6 +12,7 @@ import java.security.InvalidAlgorithmParameterException
 import java.security.KeyStore
 import java.security.ProviderException
 import java.security.UnrecoverableKeyException
+import java.util.concurrent.ConcurrentHashMap
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.Mac
@@ -33,6 +34,8 @@ object Keys {
     private const val TRANSFORM = "AES/GCM/NoPadding"
     private const val IV_LEN = 12
     private const val STRONGBOX_PROBE_ALIAS = "cc_hw_probe_v1"
+    private const val UNLOCKED_PROBE_ALIAS = "cc_unlocked_probe_v1"
+    private val unlockedDeviceSupport = ConcurrentHashMap<String, Boolean>()
 
     /** Seconds a vault key stays usable after a biometric / device-credential auth. */
     const val AUTH_WINDOW_SECONDS = 15
@@ -78,7 +81,9 @@ object Keys {
     ): SecretKey {
         if (unlockedDeviceRequired && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             try {
-                return generate(alias, requireAuth, strongBox, unlockedDeviceRequired = true)
+                return generate(alias, requireAuth, strongBox, unlockedDeviceRequired = true).also {
+                    unlockedDeviceSupport[alias] = true
+                }
             } catch (e: StrongBoxUnavailableException) {
                 if (strongBox) throw e
             } catch (e: ProviderException) {
@@ -90,7 +95,9 @@ object Keys {
                 // Retry without unlockedDeviceRequired.
             }
         }
-        return generate(alias, requireAuth, strongBox, unlockedDeviceRequired = false)
+        return generate(alias, requireAuth, strongBox, unlockedDeviceRequired = false).also {
+            unlockedDeviceSupport[alias] = false
+        }
     }
 
     private fun generate(
@@ -182,8 +189,37 @@ object Keys {
             else -> false
         }
 
+    /**
+     * Reports whether `setUnlockedDeviceRequired(true)` succeeded for [alias] (or is supported by
+     * this device's Keystore HAL when probing a previously generated key).
+     */
+    fun isUnlockedDeviceRequiredSupported(alias: String): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return false
+        unlockedDeviceSupport[alias]?.let { return it }
+        return canUseUnlockedDeviceProbe().also { supported ->
+            unlockedDeviceSupport[alias] = supported
+        }
+    }
+
+    private fun canUseUnlockedDeviceProbe(): Boolean = runCatching {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return false
+        val ks = KeyStore.getInstance(STORE).apply { load(null) }
+        val existing = ks.getKey(UNLOCKED_PROBE_ALIAS, null) as? SecretKey
+        if (existing != null) {
+            unlockedDeviceSupport[UNLOCKED_PROBE_ALIAS] = true
+            return true
+        }
+        generate(UNLOCKED_PROBE_ALIAS, requireAuth = false, strongBox = false, unlockedDeviceRequired = true)
+        unlockedDeviceSupport[UNLOCKED_PROBE_ALIAS] = true
+        true
+    }.getOrElse {
+        unlockedDeviceSupport[UNLOCKED_PROBE_ALIAS] = false
+        false
+    }
+
     /** Removes a key entry, so the next [getOrCreate] makes a fresh one. */
     fun delete(alias: String) {
+        unlockedDeviceSupport.remove(alias)
         runCatching { KeyStore.getInstance(STORE).apply { load(null) }.deleteEntry(alias) }
     }
 

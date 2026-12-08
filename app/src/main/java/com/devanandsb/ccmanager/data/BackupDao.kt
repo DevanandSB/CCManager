@@ -10,6 +10,7 @@ import androidx.room.Query
 interface BackupDao {
     @Query("SELECT * FROM cards") suspend fun cards(): List<Card>
     @Query("SELECT * FROM card_secrets") suspend fun secrets(): List<CardSecret>
+    @Query("SELECT cardId FROM card_secrets WHERE numberEnc IS NOT NULL AND length(numberEnc) > 0") suspend fun cardIdsWithNumbers(): List<Long>
     @Query("SELECT * FROM payments") suspend fun payments(): List<Payment>
     @Query("SELECT * FROM statements") suspend fun statements(): List<Statement>
     @Query("SELECT * FROM transactions") suspend fun txns(): List<Txn>
