@@ -1,41 +1,138 @@
-# Gradle & Kotlin
+# ==============================================================================
+# 🔒 SECRETS, CREDENTIALS & SENSITIVE INFORMATION (NEVER COMMIT)
+# ==============================================================================
+# Environment files (contains passwords, API keys, statement probes)
+.env
+.env.*
+.env.local
+.env.development.local
+.env.test.local
+.env.production.local
+!.env.example
+!.env.template
+
+# Keystore & Android signing key files
+*.keystore
+*.jks
+*.p12
+*.pem
+*.key
+*.pkcs12
+*.crt
+*.cer
+*.der
+*.pfx
+*.asc
+release.keystore
+debug.keystore
+
+# Local properties & secret config files
+local.properties
+/local.properties
+keystore.properties
+secrets.properties
+secure.properties
+*.properties.local
+
+# Cloud / Service Account Credentials & API Keys
+*service-account*.json
+*service_account*.json
+*credentials*.json
+*client_secret*.json
+google-services.json
+
+# Local Databases, Private PDFs & Statement Dumps
+*.db
+*.sqlite
+*.sqlite3
+sample_pdfs/
+sample_dumps/
+
+# MITC pipeline raw data & logs
+scripts/mitc_pipeline/raw_pdfs/
+scripts/mitc_pipeline/extracted_text/
+scripts/mitc_pipeline/logs/
+
+# ==============================================================================
+# 📦 GRADLE, BUILD OUTPUTS & BINARIES
+# ==============================================================================
 .gradle/
-.kotlin/
 build/
-app/build/
+**/build/
 /build
 /captures
 .externalNativeBuild
 .cxx
 
-# IDE & OS
+# Compiled Android & Java binaries
+*.apk
+*.aab
+*.aar
+*.dex
+*.class
+*.klib
+
+# Release APK/AAB build outputs
+app/release/
+**/release/
+
+# ==============================================================================
+# ⚡ KOTLIN & COMPILER CACHES
+# ==============================================================================
+.kotlin/
+.kotlin-daemon/
+*.kotlin_module
+*.kotlin_metadata
+
+# ==============================================================================
+# 💻 IDE, ASSISTANT & LOCAL TOOLING
+# ==============================================================================
+# Android Studio / IntelliJ IDEA
 .idea/
 *.iml
+*.iws
+*.ipr
+out/
+.shelf/
+
+# AI Tooling & Local Assistant Cache
 .claude/
+
+# VS Code
+.vscode/
+
+# ==============================================================================
+# 🖥️ OPERATING SYSTEM & SYSTEM FILES
+# ==============================================================================
+# macOS
 .DS_Store
 **/.DS_Store
+.AppleDouble
+.LSOverride
+._*
+.Spotlight-V100
+.Trashes
 
-# Environment & Secrets (keep .env.example committed)
-.env
-.env.*
-!.env.example
-local.properties
-/local.properties
-keystore.properties
-*.keystore
-release.keystore
-*.jks
-*.p12
-*.pem
-*.key
+# Windows
+Thumbs.db
+Thumbs.db:encryptable
+ehthumbs.db
+ehthumbs_vista.db
+Desktop.ini
+$RECYCLE.BIN/
 
-# Local developer helper scripts & private test PDFs/dumps
+# Linux & Editor Temps
+*~
+*.swp
+*.swo
+*.tmp
+
+# ==============================================================================
+# 📊 PROFILING, HEAP DUMPS & LOGS
+# ==============================================================================
+*.log
+hprof/
+*.hprof
+fastlane/report.xml
+fastlane/Preview.html
 build.ps1
-sample_pdfs/
-sample_dumps/
-
-# MITC pipeline downloaded artifacts & logs (keep .py scripts and .json outputs tracked)
-scripts/mitc_pipeline/raw_pdfs/
-scripts/mitc_pipeline/extracted_text/
-scripts/mitc_pipeline/logs/
-
