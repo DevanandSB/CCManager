@@ -85,7 +85,7 @@ import kotlinx.coroutines.launch
 class MainActivity : FragmentActivity() {
     private var locked by mutableStateOf(true)
     private var deviceSecure by mutableStateOf(true)
-    private var completeDataLockdown by mutableStateOf(false)
+    private var completeDataLockdown by mutableStateOf(true)
     private var allowScreenshots by mutableStateOf(false)
     private var isInPhoneCall by mutableStateOf(false)
     private var callWarningAckedForCurrentCall by mutableStateOf(false)

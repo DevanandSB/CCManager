@@ -142,7 +142,6 @@ fun SettingsScreen(
     var allowScreenshots by remember { mutableStateOf(prefs.allowScreenshots) }
     var offlineOnly by remember { mutableStateOf(prefs.offlineOnlyMode) }
     var completeLockdown by remember { mutableStateOf(prefs.completeDataLockdown) }
-    var confirmLockdownOn by remember { mutableStateOf(false) }
     var leads by remember { mutableStateOf(prefs.defaultLeads) }
     var lastBackup by remember { mutableLongStateOf(prefs.lastBackupAt) }
     var confirmWipe by remember { mutableStateOf(false) }
@@ -244,26 +243,6 @@ fun SettingsScreen(
                     Toast.makeText(context, "All data deleted on this phone", Toast.LENGTH_LONG).show()
                     onDataWiped()
                 }
-            },
-        )
-    }
-
-    if (confirmLockdownOn) {
-        ConfirmDialog(
-            title = "Turn on Complete Data Lockdown?",
-            body = "No data will be allowed inside or outside CC Manager. Email sync, PDF & backup imports, OTA updates, backup exports, clipboard copy, camera/NFC scan, and notifications will all be blocked until you unlock and turn this off.",
-            confirmLabel = "Enable Lockdown",
-            destructive = true,
-            onDismiss = { confirmLockdownOn = false },
-            onConfirm = {
-                confirmLockdownOn = false
-                completeLockdown = true
-                prefs.completeDataLockdown = true
-                SyncWorker.disable(context)
-                CatalogSyncWorker.disable(context)
-                Notifications.cancelAll(context)
-                onLockdownChanged(true)
-                Toast.makeText(context, "Complete Data Lockdown enabled", Toast.LENGTH_SHORT).show()
             },
         )
     }
@@ -448,27 +427,14 @@ fun SettingsScreen(
 
                             RowDivider(inset = true)
                             val toggleCompleteLockdown: (Boolean) -> Unit = { enable ->
+                                completeLockdown = enable
+                                prefs.completeDataLockdown = enable
+                                onLockdownChanged(enable)
                                 if (enable) {
-                                    confirmLockdownOn = true
-                                } else if (deviceSecure && activity != null) {
-                                    scope.launch {
-                                        val ok = Auth.authenticate(
-                                            activity,
-                                            "Turn off Complete Data Lockdown",
-                                            "Confirm your screen lock to allow data transfers again",
-                                        )
-                                        if (ok) {
-                                            completeLockdown = false
-                                            prefs.completeDataLockdown = false
-                                            onLockdownChanged(false)
-                                            if (!offlineOnly && connectedAccounts.isNotEmpty()) SyncWorker.enable(context)
-                                            Toast.makeText(context, "Complete Data Lockdown turned off", Toast.LENGTH_SHORT).show()
-                                        }
-                                    }
+                                    SyncWorker.disable(context)
+                                    CatalogSyncWorker.disable(context)
+                                    Notifications.cancelAll(context)
                                 } else {
-                                    completeLockdown = false
-                                    prefs.completeDataLockdown = false
-                                    onLockdownChanged(false)
                                     if (!offlineOnly && connectedAccounts.isNotEmpty()) SyncWorker.enable(context)
                                 }
                             }
