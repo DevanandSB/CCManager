@@ -51,6 +51,11 @@ import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.SwapVert
 import androidx.compose.material.icons.outlined.Tag
+import androidx.compose.material.icons.outlined.Payments
+import androidx.compose.material.icons.outlined.LocalOffer
+import androidx.compose.material.icons.outlined.LooksOne
+import androidx.compose.material.icons.outlined.LooksTwo
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -373,8 +378,8 @@ fun HomeScreen(
                                     )
 
                                 Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    if (landing != null) LandingFlip(cw, landing, mod)
-                                    else CardFace(cw, ownShadow = true, modifier = mod)
+                                    if (landing != null) LandingFlip(cw, landing, mod, totalCardsCount = cards?.size ?: 2)
+                                    else CardFace(cw, ownShadow = true, modifier = mod, totalCardsCount = cards?.size ?: 2)
 
                                     val cardTags = remember(cw.card.tagIds, cw.card.tagId, availableTags) {
                                         cw.card.tagIdList.mapNotNull { tid -> tagById[tid] }
@@ -553,12 +558,45 @@ fun HomeScreen(
                 )
                 RowDivider()
                 ListRow(
-                    Icons.Outlined.Tag,
+                    Icons.Outlined.Payments,
+                    "Pay bill",
+                    onClick = { sheetFor = null; payingFor = cw },
+                )
+                RowDivider()
+                ListRow(
+                    Icons.Outlined.LocalOffer,
                     "Assign Card Tag",
-                    subtitle = "Organize this card",
                     onClick = { sheetFor = null; taggingCard = cw.card },
                 )
                 RowDivider()
+                if (cards != null && cards.size > 1) {
+                    val scope = rememberCoroutineScope()
+                    val context = LocalContext.current
+                    
+                    if (cw.card.priority != com.devanandsb.ccmanager.data.CardPriority.PRIMARY) {
+                        ListRow(
+                            Icons.Outlined.LooksOne,
+                            "Mark as Primary",
+                            onClick = {
+                                sheetFor = null
+                                scope.launch { com.devanandsb.ccmanager.CardsApp.from(context).repo.setPrimaryCard(cw.card.id) }
+                            },
+                        )
+                        RowDivider()
+                    }
+                    
+                    if (cw.card.priority != com.devanandsb.ccmanager.data.CardPriority.SECONDARY) {
+                        ListRow(
+                            Icons.Outlined.LooksTwo,
+                            "Mark as Secondary",
+                            onClick = {
+                                sheetFor = null
+                                scope.launch { com.devanandsb.ccmanager.CardsApp.from(context).repo.setSecondaryCard(cw.card.id) }
+                            },
+                        )
+                        RowDivider()
+                    }
+                }
                 ListRow(
                     Icons.Outlined.Edit,
                     "Edit details",

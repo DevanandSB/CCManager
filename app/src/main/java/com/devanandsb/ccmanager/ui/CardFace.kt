@@ -148,7 +148,7 @@ fun DueBadge(cw: CardWithDue, ink: Color = Color.White) {
 }
 
 @Composable
-fun CardFace(cw: CardWithDue, modifier: Modifier = Modifier, ownShadow: Boolean = true) {
+fun CardFace(cw: CardWithDue, modifier: Modifier = Modifier, ownShadow: Boolean = true, totalCardsCount: Int = 2) {
     val c = cw.card
     val onCard = remember(c.color, c.art, c.issuer, c.nickname) { cardInkFor(c) }
     val dim = onCard.copy(alpha = if (onCard == Color.White) 0.76f else 0.70f)
@@ -196,6 +196,19 @@ fun CardFace(cw: CardWithDue, modifier: Modifier = Modifier, ownShadow: Boolean 
                                 style = TextStyle(fontFamily = Mulish, fontSize = 15.5.sp, fontWeight = FontWeight.Bold),
                                 maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false),
                             )
+                            if (totalCardsCount > 1 && (c.priority == com.devanandsb.ccmanager.data.CardPriority.PRIMARY || c.priority == com.devanandsb.ccmanager.data.CardPriority.SECONDARY)) {
+                                Spacer(Modifier.width(6.dp))
+                                val label = if (c.priority == com.devanandsb.ccmanager.data.CardPriority.PRIMARY) "Primary" else "Secondary"
+                                Text(
+                                    label,
+                                    color = onCard,
+                                    style = TextStyle(fontFamily = InstrumentSans, fontSize = 9.sp, fontWeight = FontWeight.SemiBold),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(onCard.copy(alpha = 0.15f))
+                                        .padding(horizontal = 4.dp, vertical = 2.dp)
+                                )
+                            }
                         }
                         Text("${c.issuer} · •• ${c.last4}", color = dim, style = TextStyle(fontFamily = InstrumentSans, fontSize = 12.sp, fontWeight = FontWeight.Medium).tabular, maxLines = 1)
                     }

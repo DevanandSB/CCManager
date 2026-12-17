@@ -128,7 +128,23 @@ class Repo(private val dao: CardDao, private val ledgerDao: LedgerDao, private v
     /** Inserts or updates [card]; non-null fields of [secrets] replace the stored ones, or clears all if [clearSecrets] is true. */
     suspend fun save(card: Card, secrets: EncryptedDraft?, clearSecrets: Boolean = false): Long {
         // The edit form doesn't know about archiving; keep whatever state the stored row has.
-        val id = if (card.id == 0L) dao.insert(card) else card.id.also { dao.update(card.copy(archivedAt = dao.card(it)?.archivedAt)) }
+        val existingCards = dao.cards()
+        var finalCard = card
+        if (card.id == 0L) {
+            val nonArchived = existingCards.filter { it.archivedAt == null }
+            if (nonArchived.isEmpty()) {
+                finalCard = finalCard.copy(priority = CardPriority.PRIMARY)
+            } else if (nonArchived.size == 1) {
+                val first = nonArchived.first()
+                if (first.priority != CardPriority.PRIMARY) {
+                    dao.update(first.copy(priority = CardPriority.PRIMARY))
+                }
+                finalCard = finalCard.copy(priority = CardPriority.SECONDARY)
+            } else {
+                finalCard = finalCard.copy(priority = CardPriority.NONE)
+            }
+        }
+        val id = if (finalCard.id == 0L) dao.insert(finalCard) else finalCard.id.also { dao.update(finalCard.copy(archivedAt = dao.card(it)?.archivedAt)) }
         if (clearSecrets) {
             dao.deleteSecret(id)
         } else if (secrets != null) {
@@ -157,10 +173,26 @@ class Repo(private val dao: CardDao, private val ledgerDao: LedgerDao, private v
         encryptForCard: ((Long) -> EncryptedDraft?)? = null,
     ): Long {
         val id = CardsApp.from(context).db.withTransaction {
-            val resolvedId = if (card.id == 0L) {
-                dao.insert(card)
+            var finalCard = card
+            if (card.id == 0L) {
+                val nonArchived = dao.cards().filter { it.archivedAt == null }
+                if (nonArchived.isEmpty()) {
+                    finalCard = finalCard.copy(priority = CardPriority.PRIMARY)
+                } else if (nonArchived.size == 1) {
+                    val first = nonArchived.first()
+                    if (first.priority != CardPriority.PRIMARY) {
+                        dao.update(first.copy(priority = CardPriority.PRIMARY))
+                    }
+                    finalCard = finalCard.copy(priority = CardPriority.SECONDARY)
+                } else {
+                    finalCard = finalCard.copy(priority = CardPriority.NONE)
+                }
+            }
+            
+            val resolvedId = if (finalCard.id == 0L) {
+                dao.insert(finalCard)
             } else {
-                card.id.also { dao.update(card.copy(archivedAt = dao.card(it)?.archivedAt)) }
+                finalCard.id.also { dao.update(finalCard.copy(archivedAt = dao.card(it)?.archivedAt)) }
             }
             if (clearSecrets) {
                 dao.deleteSecret(resolvedId)
@@ -184,6 +216,47 @@ class Repo(private val dao: CardDao, private val ledgerDao: LedgerDao, private v
         autoTagRuPayCards()
         reschedule(id)
         return id
+    }
+
+    suspend fun setPrimaryCard(newPrimaryId: Long) {
+        CardsApp.from(context).db.withTransaction {
+            val cards = dao.cards().filter { it.archivedAt == null }
+            val currentPrimary = cards.firstOrNull { it.priority == CardPriority.PRIMARY }
+            
+            if (currentPrimary != null && currentPrimary.id != newPrimaryId) {
+                val currentSecondary = cards.firstOrNull { it.priority == CardPriority.SECONDARY }
+                if (currentSecondary != null && currentSecondary.id != newPrimaryId) {
+                    dao.update(currentSecondary.copy(priority = CardPriority.NONE))
+                }
+                dao.update(currentPrimary.copy(priority = CardPriority.SECONDARY))
+            }
+            
+            val newPrimary = dao.card(newPrimaryId)
+            if (newPrimary != null && newPrimary.priority != CardPriority.PRIMARY) {
+                dao.update(newPrimary.copy(priority = CardPriority.PRIMARY))
+            }
+        }
+    }
+
+    suspend fun setSecondaryCard(newSecondaryId: Long) {
+        CardsApp.from(context).db.withTransaction {
+            val cards = dao.cards().filter { it.archivedAt == null }
+            val currentSecondary = cards.firstOrNull { it.priority == CardPriority.SECONDARY }
+            val newSecondary = dao.card(newSecondaryId)
+            
+            if (newSecondary != null && newSecondary.priority != CardPriority.SECONDARY) {
+                if (newSecondary.priority == CardPriority.PRIMARY) {
+                    if (currentSecondary != null) {
+                        dao.update(currentSecondary.copy(priority = CardPriority.PRIMARY))
+                    }
+                } else {
+                    if (currentSecondary != null) {
+                        dao.update(currentSecondary.copy(priority = CardPriority.NONE))
+                    }
+                }
+                dao.update(newSecondary.copy(priority = CardPriority.SECONDARY))
+            }
+        }
     }
 
     suspend fun autoTagRuPayCards() {

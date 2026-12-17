@@ -56,6 +56,7 @@ fun FlipCard(
     progress: Float,
     onCopy: (label: String, value: String) -> Unit,
     modifier: Modifier = Modifier,
+    totalCardsCount: Int = 2,
 ) {
     var shown by remember { mutableStateOf<SecretDraft?>(null) }
     if (revealed != null) shown = revealed
@@ -68,7 +69,7 @@ fun FlipCard(
             cameraDistance = 16f * density
         },
     ) {
-        if (angle <= 90f) CardFace(cw)
+        if (angle <= 90f) CardFace(cw, totalCardsCount = totalCardsCount)
         else Box(Modifier.graphicsLayer { rotationY = 180f }) { CardBack(cw, shown, stored, progress, onCopy) }
     }
 }
@@ -88,7 +89,7 @@ object FlipBack {
 }
 
 @Composable
-fun LandingFlip(cw: CardWithDue, p: FlipBack.Pending, modifier: Modifier = Modifier) {
+fun LandingFlip(cw: CardWithDue, p: FlipBack.Pending, modifier: Modifier = Modifier, totalCardsCount: Int = 2) {
     val angle = remember(p) { Animatable(180f) }
     LaunchedEffect(p) {
         angle.animateTo(0f, tween(FLIP_MS, easing = FastOutSlowInEasing))
@@ -100,7 +101,7 @@ fun LandingFlip(cw: CardWithDue, p: FlipBack.Pending, modifier: Modifier = Modif
             cameraDistance = 16f * density
         },
     ) {
-        if (angle.value <= 90f) CardFace(cw, ownShadow = false)
+        if (angle.value <= 90f) CardFace(cw, ownShadow = false, totalCardsCount = totalCardsCount)
         else Box(Modifier.graphicsLayer { rotationY = 180f }) { CardBack(cw, p.shown, p.stored, 0f) { _, _ -> } }
     }
 }
