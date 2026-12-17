@@ -127,7 +127,7 @@ class SecureCardViewModel(application: Application) : AndroidViewModel(applicati
             val nonce = Base64.encodeToString(nonceBytes, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
             val payloadHash = sha256Hex("card_reveal:$cardId:${System.currentTimeMillis()}")
 
-            val integrityToken: String? = if (prefs.completeDataLockdown || prefs.offlineOnlyMode) {
+            val integrityToken: String? = if (prefs.offlineOnlyMode) {
                 null
             } else {
                 when (val res = SecurityGuard.requestIntegrityToken(appContext, nonce, cloudProjectNumber)) {

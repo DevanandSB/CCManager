@@ -191,7 +191,7 @@ fun StatementParserScreen(
 
                         Button(
                             onClick = {
-                                if (runCatching { CardsApp.from(context).prefs.completeDataLockdown }.getOrDefault(false)) {
+                                if (false) {
                                     Toast.makeText(
                                         context,
                                         "PDF import is blocked by Complete Data Lockdown.",

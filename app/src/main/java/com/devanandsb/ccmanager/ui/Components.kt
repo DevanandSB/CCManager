@@ -3,6 +3,7 @@ package com.devanandsb.ccmanager.ui
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -12,6 +13,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
@@ -23,6 +25,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -267,56 +270,84 @@ fun <T> SegmentedPillBar(
     label: (T) -> String,
     onSelect: (T) -> Unit,
     modifier: Modifier = Modifier,
+    icon: ((T) -> ImageVector?)? = null,
 ) {
     val isDark = LocalIsDark.current
-    val trackShape = RoundedCornerShape(14.dp)
-    val thumbShape = RoundedCornerShape(11.dp)
+    val trackShape = RoundedCornerShape(16.dp)
+    val thumbShape = RoundedCornerShape(12.dp)
     val trackColor = if (isDark) MaterialTheme.colorScheme.surfaceContainerLow else MaterialTheme.colorScheme.surfaceContainer
     val thumbSelected = if (isDark) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.surfaceContainerLowest
-    Row(
+    val selectedIndex = items.indexOf(selected).coerceAtLeast(0)
+
+    BoxWithConstraints(
         modifier
             .clip(trackShape)
             .background(trackColor)
             .border(0.7.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f), trackShape)
-            .padding(3.dp),
-        horizontalArrangement = Arrangement.spacedBy(3.dp),
+            .padding(4.dp)
     ) {
-        items.forEach { item ->
-            val sel = item == selected
-            val bg by animateColorAsState(
-                if (sel) thumbSelected else Color.Transparent,
-                animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                label = "segBg",
-            )
-            val fg by animateColorAsState(
-                if (sel) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-                animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                label = "segFg",
-            )
-            Box(
-                Modifier
-                    .weight(1f)
-                    .then(
-                        if (sel && !isDark) Modifier.shadow(2.dp, thumbShape, ambientColor = Color.Black.copy(alpha = 0.08f))
-                        else Modifier,
-                    )
-                    .clip(thumbShape)
-                    .background(bg)
-                    .then(
-                        if (sel && isDark) Modifier.border(0.6.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f), thumbShape)
-                        else Modifier,
-                    )
-                    .selectable(selected = sel, role = Role.Tab) { onSelect(item) }
-                    .padding(horizontal = 8.dp, vertical = 8.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    label(item),
-                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Medium),
-                    color = fg,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+        val count = items.size.coerceAtLeast(1)
+        val segmentWidth = maxWidth / count
+        val animatedOffset by animateDpAsState(
+            targetValue = segmentWidth * selectedIndex,
+            animationSpec = spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = Spring.DampingRatioLowBouncy),
+            label = "pillSlide",
+        )
+
+        // Smooth sliding background pill
+        Box(
+            Modifier
+                .offset(x = animatedOffset)
+                .width(segmentWidth)
+                .height(44.dp)
+                .then(
+                    if (!isDark) Modifier.shadow(3.dp, thumbShape, ambientColor = Color.Black.copy(alpha = 0.12f))
+                    else Modifier,
                 )
+                .clip(thumbShape)
+                .background(thumbSelected)
+                .then(
+                    if (isDark) Modifier.border(0.6.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f), thumbShape)
+                    else Modifier,
+                )
+        )
+
+        // Interactive labels over the track
+        Row(Modifier.fillMaxWidth().height(44.dp)) {
+            items.forEach { item ->
+                val sel = item == selected
+                val fg by animateColorAsState(
+                    if (sel) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                    animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                    label = "segFg",
+                )
+                val itemIcon = icon?.invoke(item)
+                Row(
+                    Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .clip(thumbShape)
+                        .selectable(selected = sel, role = Role.Tab) { onSelect(item) }
+                        .padding(horizontal = 4.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (itemIcon != null) {
+                        Icon(
+                            itemIcon,
+                            contentDescription = label(item),
+                            tint = fg,
+                            modifier = Modifier.size(18.dp).padding(end = 6.dp)
+                        )
+                    }
+                    Text(
+                        label(item),
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium),
+                        color = fg,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
     }

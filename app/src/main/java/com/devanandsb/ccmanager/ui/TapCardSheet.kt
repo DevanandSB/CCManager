@@ -88,7 +88,10 @@ fun TapCardSheet(onRead: (ChipCard) -> Unit, onDismiss: () -> Unit) {
                 val card = runCatching { EmvReader.read(iso) }.getOrNull()
                 activity.runOnUiThread {
                     reading = false
-                    if (card != null) onRead(card)
+                    if (card != null) {
+                        playScanSuccessFeedback(context)
+                        onRead(card)
+                    }
                     else status = "Couldn't read the card. Keep it still against the phone and try again."
                 }
             }, flags, null)

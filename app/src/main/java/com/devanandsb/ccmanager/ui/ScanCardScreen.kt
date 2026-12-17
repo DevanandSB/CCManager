@@ -122,6 +122,7 @@ fun ScanCardScreen(onResult: (ScannedCard) -> Unit, onDismiss: () -> Unit) {
     // Show the luxury tick emblem inside the reticle, resolve BIN issuer, then redirect to Add Card
     LaunchedEffect(captured) {
         val s = captured ?: return@LaunchedEffect
+        playScanSuccessFeedback(context)
         val digits = s.number.orEmpty().filter(Char::isDigit)
         val binIssuer = if (digits.length >= 6) {
             withContext(Dispatchers.IO) { BinLookup.find(context, digits) }?.issuer

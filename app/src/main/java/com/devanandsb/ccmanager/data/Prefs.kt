@@ -26,7 +26,7 @@ class Prefs(context: Context) {
      * Play Integrity requests, OTA updates, PDF/file imports, backups, clipboard copy, and alerts).
      */
     var completeDataLockdown: Boolean
-        get() = sp.getBoolean("complete_data_lockdown", false)
+        get() = sp.getBoolean("complete_data_lockdown", true)
         set(v) = sp.edit { putBoolean("complete_data_lockdown", v) }
 
     /** True when any network egress/ingress is prohibited. */

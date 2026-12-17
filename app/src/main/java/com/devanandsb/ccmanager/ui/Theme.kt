@@ -367,57 +367,24 @@ private val PrivateVaultLight = Tones(
     bad = 0xFFBA1A1A,
 )
 
-private fun obsidianDarkAccent(
-    primary: Long,
-    onPrimary: Long,
-    container: Long,
-    onContainer: Long,
-) = PrivateVaultDark.copy(
-    primary = primary,
-    onPrimary = onPrimary,
-    primaryContainer = container,
-    onPrimaryContainer = onContainer,
+private val BrushedPlatinumDark = PrivateVaultDark.copy(
+    primary = 0xFFF3F4F6,
+    onPrimary = 0xFF0A0B0E,
+    primaryContainer = 0xFF252832,
+    onPrimaryContainer = 0xFFF3F4F6,
 )
 
-private fun porcelainLightAccent(
-    primary: Long,
-    container: Long,
-    onContainer: Long,
-) = PrivateVaultLight.copy(
-    primary = primary,
-    primaryContainer = container,
-    onPrimaryContainer = onContainer,
+private val BrushedPlatinumLight = PrivateVaultLight.copy(
+    primary = 0xFF171B27,
+    primaryContainer = 0xFFE4E4E8,
+    onPrimaryContainer = 0xFF18191D,
 )
 
 object Palettes {
-    val all: List<Palette> = buildList {
-        // Default ("indigo" in Prefs): Signature Private Vault Obsidian & Champagne Gold
-        add(Palette("indigo", "Private Vault", Color(0xFFEAC083), PrivateVaultDark, PrivateVaultLight))
-        add(Palette("imperial", "Imperial", Color(0xFF7B89FF),
-            obsidianDarkAccent(0xFF7B89FF, 0xFFFFFFFF, 0xFF212859, 0xFFE6EAFF),
-            porcelainLightAccent(0xFF4338CA, 0xFFE5E8FF, 0xFF131963)))
-        add(Palette("sapphire", "Royal Sapphire", Color(0xFF4C8DFF),
-            obsidianDarkAccent(0xFF5A98FF, 0xFFFFFFFF, 0xFF162542, 0xFFD8E6FF),
-            porcelainLightAccent(0xFF0A66FF, 0xFFE5EEFF, 0xFF002D7A)))
-        add(Palette("emerald", "Racing Emerald", Color(0xFF34D399),
-            obsidianDarkAccent(0xFF34D399, 0xFF032316, 0xFF113224, 0xFFD1FAE5),
-            porcelainLightAccent(0xFF0E7C47, 0xFFD1F7E3, 0xFF064E2B)))
-        add(Palette("ocean", "Azure Crystal", Color(0xFF38BDF8),
-            obsidianDarkAccent(0xFF38BDF8, 0xFF041E2E, 0xFF123244, 0xFFD6F0FC),
-            porcelainLightAccent(0xFF0284C7, 0xFFDDF3FE, 0xFF033754)))
-        add(Palette("coral", "Rose Copper", Color(0xFFF08A5D),
-            obsidianDarkAccent(0xFFF08A5D, 0xFF290E03, 0xFF3A2016, 0xFFFFE0D6),
-            porcelainLightAccent(0xFFC95124, 0xFFFFE4DB, 0xFF4F1504)))
-        add(Palette("rose", "Rose Diamond", Color(0xFFF48FB1),
-            obsidianDarkAccent(0xFFF48FB1, 0xFF330616, 0xFF3D1927, 0xFFFFDCE8),
-            porcelainLightAccent(0xFFB83B68, 0xFFFFE2EC, 0xFF520B24)))
-        add(Palette("mono", "Brushed Platinum", Color(0xFFE5E7EB),
-            obsidianDarkAccent(0xFFF3F4F6, 0xFF0A0B0E, 0xFF252832, 0xFFF3F4F6),
-            porcelainLightAccent(0xFF171B27, 0xFFE4E4E8, 0xFF18191D)))
-        if (Build.VERSION.SDK_INT >= 31) add(Palette("dynamic", "Wallpaper", Color(0xFF9AA5B1), null, null))
-    }
+    val default = Palette("mono", "Brushed Platinum", Color(0xFFE5E7EB), BrushedPlatinumDark, BrushedPlatinumLight)
+    val all: List<Palette> = listOf(default)
 
-    fun byId(id: String) = all.firstOrNull { it.id == id } ?: all.first()
+    fun byId(id: String) = default
 }
 
 object Appearance {
@@ -428,11 +395,8 @@ object Appearance {
 @Composable
 fun CardsTheme(content: @Composable () -> Unit) {
     val dark = when (Appearance.mode) { "light" -> false; "dark" -> true; else -> isSystemInDarkTheme() }
-    val palette = Palettes.byId(Appearance.paletteId)
-    val ctx = LocalContext.current
-    val scheme = palette.scheme(dark) ?: if (Build.VERSION.SDK_INT >= 31) {
-        if (dark) dynamicDarkColorScheme(ctx) else dynamicLightColorScheme(ctx)
-    } else Palettes.all.first().scheme(dark)!!
+    val palette = Palettes.default
+    val scheme = palette.scheme(dark)!!
     val view = LocalView.current
     if (!view.isInEditMode) {
         SideEffect {

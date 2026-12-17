@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.aspectRatio
@@ -38,6 +39,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.DragHandle
@@ -223,13 +225,13 @@ fun HomeScreen(
                     )
                 },
                 actions = {
-                    if (activeInfoItems.isNotEmpty()) {
-                        Box {
-                            VaultIconButton(
-                                icon = Icons.Outlined.Notifications,
-                                contentDescription = "Info alerts (${activeInfoItems.size})",
-                                onClick = { showInfoSheet = true },
-                            )
+                    Box {
+                        VaultIconButton(
+                            icon = Icons.Outlined.Notifications,
+                            contentDescription = "Info alerts (${activeInfoItems.size})",
+                            onClick = { showInfoSheet = true },
+                        )
+                        if (activeInfoItems.isNotEmpty()) {
                             Box(
                                 modifier = Modifier
                                     .align(Alignment.TopEnd)
@@ -327,37 +329,55 @@ fun HomeScreen(
                             }
 
                             item("tag_filters") {
-                                Row(
-                                    Modifier
-                                        .fillMaxWidth()
-                                        .horizontalScroll(rememberScrollState())
-                                        .padding(horizontal = Gutter),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    VaultFilterChip(
-                                        label = "All (${cards.size})",
-                                        selected = selectedTagId == null,
-                                        onClick = { selectedTagId = null },
-                                    )
-                                    availableTags.forEach { tag ->
-                                        val count = cards.count { it.card.hasTag(tag.id) }
-                                        val iconVector = TagIcons.iconFor(tag.icon)
-                                        VaultFilterChip(
-                                            label = "${tag.name} ($count)",
-                                            selected = selectedTagId == tag.id,
-                                            leadingIcon = iconVector,
-                                            onClick = {
-                                                selectedTagId = if (selectedTagId == tag.id) null else tag.id
-                                            },
+                                Column(Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(horizontal = Gutter).padding(bottom = 8.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            "YOUR ${cards.size} CARDS",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Text(
+                                            "FILTER BY TAG",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary
                                         )
                                     }
-                                    VaultFilterChip(
-                                        label = "Create Custom Tag",
-                                        selected = false,
-                                        leadingIcon = Icons.Filled.Add,
-                                        onClick = { showCreateTagSheet = true },
-                                    )
+                                    Row(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .horizontalScroll(rememberScrollState())
+                                            .padding(horizontal = Gutter),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        VaultFilterChip(
+                                            label = "All (${cards.size})",
+                                            selected = selectedTagId == null,
+                                            onClick = { selectedTagId = null },
+                                        )
+                                        availableTags.forEach { tag ->
+                                            val count = cards.count { it.card.hasTag(tag.id) }
+                                            val iconVector = TagIcons.iconFor(tag.icon)
+                                            VaultFilterChip(
+                                                label = "${tag.name} ($count)",
+                                                selected = selectedTagId == tag.id,
+                                                leadingIcon = iconVector,
+                                                onClick = {
+                                                    selectedTagId = if (selectedTagId == tag.id) null else tag.id
+                                                },
+                                            )
+                                        }
+                                        VaultFilterChip(
+                                            label = "Create Custom Tag",
+                                            selected = false,
+                                            leadingIcon = Icons.Filled.Add,
+                                            onClick = { showCreateTagSheet = true },
+                                        )
+                                    }
                                 }
                             }
 
@@ -365,7 +385,6 @@ fun HomeScreen(
                                 val landing = FlipBack.pending?.takeIf { it.cardId == cw.card.id }
                                 val mod = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = Gutter)
                                     .sharedCard(cw.card.id)
                                     .combinedClickable(
                                         onClickLabel = "Open card",
@@ -377,46 +396,60 @@ fun HomeScreen(
                                         },
                                     )
 
-                                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = Gutter)
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
+                                        .padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
                                     if (landing != null) LandingFlip(cw, landing, mod, totalCardsCount = cards?.size ?: 2)
-                                    else CardFace(cw, ownShadow = true, modifier = mod, totalCardsCount = cards?.size ?: 2)
+                                    else CardFace(cw, ownShadow = false, modifier = mod, totalCardsCount = cards?.size ?: 2)
 
                                     val cardTags = remember(cw.card.tagIds, cw.card.tagId, availableTags) {
                                         cw.card.tagIdList.mapNotNull { tid -> tagById[tid] }
                                     }
-                                    if (cardTags.isNotEmpty()) {
-                                        Row(
-                                            modifier = Modifier
-                                                .padding(start = Gutter + 2.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        ) {
-                                            cardTags.forEach { assignedTag ->
-                                                val iconVector = TagIcons.iconFor(assignedTag.icon)
-                                                Row(
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                                ) {
-                                                    Box(
-                                                        modifier = Modifier
-                                                            .size(22.dp)
-                                                            .clip(CircleShape)
-                                                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
-                                                        contentAlignment = Alignment.Center,
-                                                    ) {
-                                                        Icon(
-                                                            imageVector = iconVector,
-                                                            contentDescription = null,
-                                                            tint = MaterialTheme.colorScheme.primary,
-                                                            modifier = Modifier.size(12.dp),
-                                                        )
-                                                    }
-                                                    Text(
-                                                        text = assignedTag.name,
-                                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    )
+                                    
+                                    FlowRow(
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        cardTags.forEach { assignedTag ->
+                                            Surface(
+                                                shape = CircleShape,
+                                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+                                                onClick = {
+                                                    selectedTagId = if (selectedTagId == assignedTag.id) null else assignedTag.id
                                                 }
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                                ) {
+                                                    Text("#", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelMedium)
+                                                    Text(assignedTag.name, color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.labelMedium)
+                                                }
+                                            }
+                                        }
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = Color.Transparent,
+                                            border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                            onClick = { taggingCard = cw.card }
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                Icon(Icons.Filled.Add, contentDescription = "Add tag", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(14.dp))
+                                                Text("Tag", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
                                             }
                                         }
                                     }
@@ -621,46 +654,93 @@ private fun WealthEditorialHeader(credit: List<CardWithDue>, onOpen: (Long) -> U
     val frac = if (limit > 0L) (usedOnLimited.toDouble() / limit.toDouble()).toFloat().coerceIn(0f, 1f) else 0f
     val utilPct = if (limit > 0L) ((usedOnLimited * 100L) / limit).toInt() else 0
 
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .padding(horizontal = Gutter, vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(
-                "TOTAL OUTSTANDING",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Text(
-                Money.inr(used),
-                style = MaterialTheme.typography.displayMedium.tabular,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-            )
-            if (next != null) {
-                val level = when {
-                    next.due.overdue || next.due.daysLeft <= 2 -> UrgencyLevel.Urgent
-                    next.due.daysLeft <= 5 -> UrgencyLevel.Warning
-                    else -> UrgencyLevel.Neutral
-                }
-                Box(Modifier.padding(top = 4.dp).clip(CircleShape).clickable { onOpen(next.card.id) }) {
-                    UrgencyBadge(
-                        text = "Next: ${next.card.nickname} · Due ${Dates.short(next.due.dueDate)}",
-                        level = level,
-                        showDot = true,
-                    )
-                }
+    if (used <= 0L) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = Gutter)
+                .clip(RoundedCornerShape(16.dp))
+                .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f), RoundedCornerShape(16.dp))
+                .padding(20.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.15f))
+                    .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f), CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    Icons.Filled.CheckCircle,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(24.dp)
+                )
+            }
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    "ALL CLEAR",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                Text(
+                    "All payments completed",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    "All cards settled for this cycle.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
-        if (limit > 0) {
-            Spacer(Modifier.width(12.dp))
-            CircularUtilizationGauge(
-                fraction = frac,
-                label = "$utilPct%",
-                size = 64.dp,
-            )
+    } else {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = Gutter, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    "TOTAL OUTSTANDING",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    Money.inr(used),
+                    style = MaterialTheme.typography.displayMedium.tabular,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                )
+                if (next != null) {
+                    val level = when {
+                        next.due.overdue || next.due.daysLeft <= 2 -> UrgencyLevel.Urgent
+                        next.due.daysLeft <= 5 -> UrgencyLevel.Warning
+                        else -> UrgencyLevel.Neutral
+                    }
+                    Box(Modifier.padding(top = 4.dp).clip(CircleShape).clickable { onOpen(next.card.id) }) {
+                        UrgencyBadge(
+                            text = "Next: ${next.card.nickname} · Due ${Dates.short(next.due.dueDate)}",
+                            level = level,
+                            showDot = true,
+                        )
+                    }
+                }
+            }
+            if (limit > 0) {
+                Spacer(Modifier.width(12.dp))
+                CircularUtilizationGauge(
+                    fraction = frac,
+                    label = "$utilPct%",
+                    size = 64.dp,
+                )
+            }
         }
     }
 }

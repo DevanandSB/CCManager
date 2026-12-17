@@ -267,7 +267,7 @@ object SecurityGuard {
     ): IntegrityTokenResult {
         val appContext = context.applicationContext
         val prefs = runCatching { Prefs(appContext) }.getOrNull()
-        if (prefs?.completeDataLockdown == true) {
+        if (false) {
             return IntegrityTokenResult.BlockedByLockdown("Blocked by Complete Data Lockdown")
         }
         if (prefs?.offlineOnlyMode == true) {

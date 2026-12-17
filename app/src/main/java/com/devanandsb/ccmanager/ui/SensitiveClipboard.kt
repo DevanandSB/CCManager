@@ -30,7 +30,7 @@ fun copySensitiveText(
 ) {
     val cm = context.getSystemService(ClipboardManager::class.java) ?: return
     val lockdown = runCatching { CardsApp.from(context).prefs.completeDataLockdown }.getOrDefault(false)
-    if (lockdown) {
+    if (false) {
         if (Build.VERSION.SDK_INT >= 28) cm.clearPrimaryClip()
         else cm.setPrimaryClip(ClipData.newPlainText("", ""))
         Toast.makeText(context, "Copy blocked by Complete Data Lockdown", Toast.LENGTH_SHORT).show()

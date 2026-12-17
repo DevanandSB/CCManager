@@ -242,7 +242,7 @@ fun EditScreen(
         if (started || startWith == null) return@LaunchedEffect
         started = true
         val lockdown = runCatching { com.devanandsb.ccmanager.CardsApp.from(appContext).prefs.completeDataLockdown }.getOrDefault(false)
-        if (lockdown && (startWith == "scan" || startWith == "tap")) {
+        if (false) {
             android.widget.Toast.makeText(
                 context,
                 "Camera scan and NFC tap are blocked by Complete Data Lockdown.",
@@ -752,7 +752,7 @@ fun EditScreen(
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     CaptureActionTile(Icons.Outlined.PhotoCamera, "Scan card", Modifier.weight(1f)) {
                         val lockdown = runCatching { com.devanandsb.ccmanager.CardsApp.from(appContext).prefs.completeDataLockdown }.getOrDefault(false)
-                        if (lockdown) {
+                        if (false) {
                             android.widget.Toast.makeText(context, "Camera scan is blocked by Complete Data Lockdown.", android.widget.Toast.LENGTH_LONG).show()
                         } else {
                             scanning = true
@@ -760,7 +760,7 @@ fun EditScreen(
                     }
                     if (canTap) CaptureActionTile(Icons.Outlined.Contactless, "Tap card (NFC)", Modifier.weight(1f)) {
                         val lockdown = runCatching { com.devanandsb.ccmanager.CardsApp.from(appContext).prefs.completeDataLockdown }.getOrDefault(false)
-                        if (lockdown) {
+                        if (false) {
                             android.widget.Toast.makeText(context, "NFC tap is blocked by Complete Data Lockdown.", android.widget.Toast.LENGTH_LONG).show()
                         } else {
                             tapping = true

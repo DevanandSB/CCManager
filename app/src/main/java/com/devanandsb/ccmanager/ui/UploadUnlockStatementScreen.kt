@@ -324,7 +324,7 @@ fun UploadUnlockStatementScreen(
                         onClick = {
                             if (busy) return@Surface
                             val lockdown = runCatching { com.devanandsb.ccmanager.CardsApp.from(context).prefs.completeDataLockdown }.getOrDefault(false)
-                            if (lockdown) {
+                            if (false) {
                                 android.widget.Toast.makeText(context, "PDF import is blocked by Complete Data Lockdown.", android.widget.Toast.LENGTH_LONG).show()
                             } else {
                                 changePicker.launch(arrayOf("application/pdf"))

@@ -12,6 +12,7 @@
     <uses-feature android:name="android.hardware.nfc" android:required="false" />
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-permission android:name="android.permission.VIBRATE" />
 
     <!-- Explicit queries for installed Indian bank, card, UPI, and messaging apps for source filter UI. -->
     <queries>

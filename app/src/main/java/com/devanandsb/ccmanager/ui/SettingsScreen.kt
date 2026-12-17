@@ -109,10 +109,9 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.util.concurrent.TimeUnit
 enum class SettingsTab(val icon: ImageVector, val label: String) {
-    Appearance(Icons.Outlined.Palette, "Look"),
     Security(Icons.Outlined.Shield, "Security"),
     Sync(Icons.Outlined.Notifications, "Sync"),
-    Backup(Icons.Outlined.CloudUpload, "Backup")
+    Backup(Icons.Outlined.CloudUpload, "Backup"),
 }
 
 @Composable
@@ -137,7 +136,7 @@ fun SettingsScreen(
     val activity = context as? FragmentActivity
     val scope = rememberCoroutineScope()
 
-    var activeTab by remember { mutableStateOf(SettingsTab.Appearance) }
+    var activeTab by remember { mutableStateOf(SettingsTab.Security) }
     var fingerprintLock by remember { mutableStateOf(prefs.appLockEnabled) }
     var timeout by remember { mutableIntStateOf(prefs.lockTimeoutSec) }
     var allowScreenshots by remember { mutableStateOf(prefs.allowScreenshots) }
@@ -335,47 +334,20 @@ fun SettingsScreen(
                 }
             }
 
-            // 2. 1-Tap Subcategory Navigation Bar
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f), RoundedCornerShape(12.dp))
-                    .padding(4.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                SettingsTab.entries.forEach { tab ->
-                    val selected = activeTab == tab
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable { activeTab = tab }
-                            .background(if (selected) MaterialTheme.colorScheme.primary else Color.Transparent)
-                            .padding(vertical = 8.dp, horizontal = 4.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        Icon(
-                            tab.icon,
-                            contentDescription = tab.label,
-                            tint = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(24.dp)
-                        )
-                        Text(
-                            tab.label,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            }
+            // 2. Common App Theme Slider
+            Panel { AppearanceSection(prefs) }
+
+            // 3. Smooth Sliding Subcategory Navigation Slider (Security, Sync, Backup)
+            SegmentedPillBar(
+                items = SettingsTab.entries,
+                selected = activeTab,
+                label = { it.label },
+                icon = { it.icon },
+                onSelect = { activeTab = it },
+                modifier = Modifier.fillMaxWidth(),
+            )
 
             when (activeTab) {
-                SettingsTab.Appearance -> {
-                    Panel { AppearanceSection(prefs) }
-                }
                 SettingsTab.Security -> {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Row(

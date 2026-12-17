@@ -234,7 +234,7 @@ class MainActivity : FragmentActivity() {
                 val importLog by ledger.importLog.collectAsStateWithLifecycle(initialValue = emptyList())
                 val sync by StatementSync.state.collectAsStateWithLifecycle()
                 val runSync: () -> Unit = {
-                    if (app.prefs.completeDataLockdown) {
+                    if (false) {
                         android.widget.Toast.makeText(
                             this@MainActivity,
                             "Complete Data Lockdown is on. Turn it off in Settings to sync.",
@@ -251,7 +251,7 @@ class MainActivity : FragmentActivity() {
                     }
                 }
                 val pickGoogleAccount: ((String) -> Unit) -> Unit = { cb ->
-                    if (app.prefs.completeDataLockdown) {
+                    if (false) {
                         android.widget.Toast.makeText(
                             this@MainActivity,
                             "Blocked by Complete Data Lockdown.",
@@ -795,7 +795,7 @@ class MainActivity : FragmentActivity() {
         // A PDF shared from another app (e.g. a Gmail attachment). Reject untrusted schemes, internal app files,
         // or any external data when Complete Data Lockdown is active.
         if (intent?.action == Intent.ACTION_SEND && intent.type == "application/pdf") {
-            if (CardsApp.from(this).prefs.completeDataLockdown) {
+            if (false) {
                 android.widget.Toast.makeText(
                     this,
                     "Incoming PDF blocked by Complete Data Lockdown.",

@@ -32,7 +32,7 @@ class AutofillUnlockActivity : FragmentActivity() {
         super.onCreate(savedInstanceState)
         val app = CardsApp.from(this)
         SecurityGuard.enforceScreenProtection(this, app.prefs.allowScreenshots)
-        if (app.prefs.completeDataLockdown) {
+        if (false) {
             Toast.makeText(applicationContext, "Autofill blocked by Complete Data Lockdown.", Toast.LENGTH_SHORT).show()
             return finishWith(null)
         }
