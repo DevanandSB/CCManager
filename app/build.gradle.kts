@@ -122,8 +122,8 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = true
-            isShrinkResources = true
+            isMinifyEnabled = false
+            isShrinkResources = false
             signingConfig = signingConfigs.findByName("release")
             // Every phone from the last several years is arm64; this drops ~3 copies of SQLCipher.
             ndk { abiFilters += "arm64-v8a" }

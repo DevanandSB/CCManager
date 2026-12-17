@@ -52,11 +52,11 @@ data class DeviceSecurityProfile(
     companion object {
         fun previewDefault(): DeviceSecurityProfile = DeviceSecurityProfile(
             level = ProtectionLevel.HARDWARE_CHIP,
-            vendor = SecurityVendor.SAMSUNG_KNOX,
-            providerName = "Samsung Knox",
-            badgeLabel = "Secured by Knox",
+            vendor = SecurityVendor.STRONGBOX_HSM,
+            providerName = "StrongBox Chip",
+            badgeLabel = "Secured by StrongBox",
             levelTag = "Hardware Chip",
-            chipDetail = "Samsung Knox Vault (StrongBox HSM)",
+            chipDetail = "StrongBox Security Chip",
             encryptionSpec = "AES-256-GCM + AAD · SQLCipher 256-bit",
             fileBasedEncryption = true,
             verifiedBootState = "green",
@@ -239,6 +239,10 @@ object DeviceSecurity {
             manufacturer.equals("motorola", ignoreCase = true) ||
             brand.equals("motorola", ignoreCase = true)
 
+        val socStr = (socManufacturer + " " + socModel + " " + hardware + " " + systemProperty("ro.board.platform") + " " + systemProperty("ro.hardware")).lowercase()
+        val isQualcomm = socStr.contains("qualcomm") || socStr.contains("qti") || socStr.contains("qcom") || socStr.contains("msm") || socStr.contains("snapdragon") || socStr.contains("sdm") || socStr.contains("sm8")
+        val isMediaTek = socStr.contains("mediatek") || socStr.contains("mtk") || socStr.contains("mt6") || socStr.contains("mt8")
+
         val levelTag = when (effectiveLevel) {
             ProtectionLevel.HARDWARE_CHIP -> "Hardware Chip"
             ProtectionLevel.HARDWARE_TEE -> "Hardware TEE"
@@ -253,6 +257,7 @@ object DeviceSecurity {
 
         return when {
             isSamsung && hasKnoxSignals -> {
+                val badge = if (effectiveLevel == ProtectionLevel.HARDWARE_CHIP) "Secured by Knox Vault" else "Secured by Knox"
                 val detail = when (effectiveLevel) {
                     ProtectionLevel.HARDWARE_CHIP -> "Samsung Knox Vault (StrongBox HSM)"
                     ProtectionLevel.HARDWARE_TEE -> "Samsung Knox (Hardware TEE · TIMA)"
@@ -262,7 +267,7 @@ object DeviceSecurity {
                     level = effectiveLevel,
                     vendor = SecurityVendor.SAMSUNG_KNOX,
                     providerName = "Samsung Knox",
-                    badgeLabel = "Secured by Knox",
+                    badgeLabel = badge,
                     levelTag = levelTag,
                     chipDetail = detail,
                     encryptionSpec = encSpec,
@@ -290,18 +295,17 @@ object DeviceSecurity {
             }
 
             isMotorola -> {
-                val detail = when (effectiveLevel) {
-                    ProtectionLevel.HARDWARE_CHIP -> "Motorola ThinkShield + StrongBox Chip"
-                    ProtectionLevel.HARDWARE_TEE -> "Motorola ThinkShield + Hardware TEE"
-                    ProtectionLevel.SOFTWARE -> "Motorola ThinkShield (Software + HKDF)"
-                }
                 StaticHardwareInfo(
                     level = effectiveLevel,
                     vendor = SecurityVendor.MOTOROLA_THINKSHIELD,
                     providerName = "Motorola ThinkShield",
                     badgeLabel = "Secured by ThinkShield",
                     levelTag = levelTag,
-                    chipDetail = detail,
+                    chipDetail = when (effectiveLevel) {
+                        ProtectionLevel.HARDWARE_CHIP -> "Motorola ThinkShield (StrongBox HSM)"
+                        ProtectionLevel.HARDWARE_TEE -> "Motorola ThinkShield (Hardware TEE)"
+                        ProtectionLevel.SOFTWARE -> "Motorola ThinkShield (Software Vault)"
+                    },
                     encryptionSpec = encSpec,
                     verifiedBootState = verifiedBootState,
                     unlockedDeviceRequiredSupported = unlockedDeviceRequiredSupported,
@@ -309,17 +313,16 @@ object DeviceSecurity {
             }
 
             effectiveLevel == ProtectionLevel.HARDWARE_CHIP -> {
-                val socLabel = when {
-                    socManufacturer.contains("qualcomm", ignoreCase = true) ||
-                        socManufacturer.contains("qti", ignoreCase = true) -> "Qualcomm SPU · StrongBox"
-                    socManufacturer.contains("mediatek", ignoreCase = true) -> "MediaTek StrongBox HSM"
-                    else -> "StrongBox Security Chip"
+                val (socLabel, badge) = when {
+                    isQualcomm -> "Qualcomm SPU · StrongBox" to "Secured by Qualcomm Security Chip"
+                    isMediaTek -> "MediaTek StrongBox HSM" to "Secured by MediaTek Security Chip"
+                    else -> "StrongBox Security Chip" to "Secured by StrongBox"
                 }
                 StaticHardwareInfo(
                     level = effectiveLevel,
                     vendor = SecurityVendor.STRONGBOX_HSM,
                     providerName = "StrongBox Chip",
-                    badgeLabel = "Secured by StrongBox",
+                    badgeLabel = badge,
                     levelTag = levelTag,
                     chipDetail = "$socLabel (Discrete Hardware Chip)",
                     encryptionSpec = encSpec,
@@ -329,13 +332,18 @@ object DeviceSecurity {
             }
 
             effectiveLevel == ProtectionLevel.HARDWARE_TEE -> {
+                val (socLabel, badge) = when {
+                    isQualcomm -> "Qualcomm Snapdragon TrustZone TEE" to "Secured by Qualcomm Security Chip"
+                    isMediaTek -> "MediaTek TrustZone TEE" to "Secured by MediaTek Security Chip"
+                    else -> "ARM TrustZone / Keymaster Hardware TEE" to "Secured by Hardware TEE"
+                }
                 StaticHardwareInfo(
                     level = effectiveLevel,
                     vendor = SecurityVendor.HARDWARE_TEE,
                     providerName = "Hardware TEE",
-                    badgeLabel = "Secured by Hardware TEE",
+                    badgeLabel = badge,
                     levelTag = levelTag,
-                    chipDetail = "ARM TrustZone / Keymaster Hardware TEE",
+                    chipDetail = socLabel,
                     encryptionSpec = encSpec,
                     verifiedBootState = verifiedBootState,
                     unlockedDeviceRequiredSupported = unlockedDeviceRequiredSupported,
@@ -343,11 +351,16 @@ object DeviceSecurity {
             }
 
             else -> {
+                val badge = when {
+                    isQualcomm -> "Secured by Qualcomm Security Chip"
+                    isMediaTek -> "Secured by MediaTek Security Chip"
+                    else -> "Secured by Software Vault"
+                }
                 StaticHardwareInfo(
                     level = ProtectionLevel.SOFTWARE,
                     vendor = SecurityVendor.SOFTWARE_VAULT,
                     providerName = "Software Vault",
-                    badgeLabel = "Secured by Software Vault",
+                    badgeLabel = badge,
                     levelTag = levelTag,
                     chipDetail = "Best-Case Software Enclave (AES-256-GCM + HKDF-SHA256)",
                     encryptionSpec = encSpec,

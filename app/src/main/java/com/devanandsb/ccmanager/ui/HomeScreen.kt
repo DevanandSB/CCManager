@@ -1,5 +1,7 @@
 package com.devanandsb.ccmanager.ui
 
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -166,42 +168,65 @@ fun HomeScreen(
     val developerOptionsEnabled = remember {
         android.provider.Settings.Global.getInt(context.contentResolver, android.provider.Settings.Global.DEVELOPMENT_SETTINGS_ENABLED, 0) != 0
     }
+    var permanentlyDisabledIds by remember { mutableStateOf(app.prefs.permanentlyDisabledInfoIds) }
     var dismissedInfoIds by rememberSaveable { mutableStateOf(setOf<String>()) }
     var showInfoSheet by rememberSaveable { mutableStateOf(false) }
 
+    LaunchedEffect(completeDataLockdown) {
+        if (completeDataLockdown) {
+            val current = app.prefs.permanentlyDisabledInfoIds
+            if ("lockdown" in current) {
+                val updated = current - "lockdown"
+                app.prefs.permanentlyDisabledInfoIds = updated
+                permanentlyDisabledIds = updated
+            }
+        }
+    }
+
+    LaunchedEffect(developerOptionsEnabled) {
+        if (developerOptionsEnabled) {
+            val current = app.prefs.permanentlyDisabledInfoIds
+            if ("dev_options" in current) {
+                val updated = current - "dev_options"
+                app.prefs.permanentlyDisabledInfoIds = updated
+                permanentlyDisabledIds = updated
+            }
+        }
+    }
+
     val primaryColor = MaterialTheme.colorScheme.primary
-    val allInfoItems = remember(completeDataLockdown, deviceSecure, developerOptionsEnabled, primaryColor) {
+    val allInfoItems = remember(completeDataLockdown, deviceSecure, developerOptionsEnabled, primaryColor, permanentlyDisabledIds) {
         buildList {
-            if (completeDataLockdown) {
+            if (completeDataLockdown && "lockdown" !in permanentlyDisabledIds) {
                 add(
                     InfoItem(
                         id = "lockdown",
                         icon = Icons.Outlined.Shield,
-                        title = "Complete Data Lockdown active",
-                        subtitle = "Outbound network sync is blocked. Tap to manage in Settings.",
+                        title = "Complete Data Lockdown Active",
+                        subtitle = "Both Outbound and Inbound data is completely blocked. Your card is supersafe.",
                         iconTint = primaryColor,
                         onClick = onSettings,
                     ),
                 )
             }
-            if (developerOptionsEnabled) {
+            if (developerOptionsEnabled && "dev_options" !in permanentlyDisabledIds) {
                 add(
                     InfoItem(
                         id = "dev_options",
                         icon = Icons.Outlined.Build,
-                        title = "Developer options enabled",
-                        subtitle = "Turn off developer options in phone settings for optimal security.",
+                        title = "Developer Options Enabled",
+                        subtitle = "Exposes app memory and debug interfaces to unauthorized apps; please turn off for better protection.",
                         iconTint = primaryColor,
                     ),
                 )
             }
-            if (!deviceSecure) {
+            if (!deviceSecure && "no_lock" !in permanentlyDisabledIds) {
                 add(
                     InfoItem(
                         id = "no_lock",
                         icon = Icons.Outlined.Lock,
-                        title = "Phone screen lock is off",
-                        subtitle = "Set a PIN, pattern, or biometric lock in phone settings.",
+                        title = "Phone Screen Lock is Off",
+                        subtitle = "Set a PIN, pattern, or biometric lock in phone settings for security.",
                         iconTint = primaryColor,
                     ),
                 )
@@ -221,7 +246,6 @@ fun HomeScreen(
                 navigationContent = {
                     AppLogoBadge(
                         size = 40.dp,
-                        onClick = replaySplash,
                     )
                 },
                 actions = {
@@ -306,12 +330,14 @@ fun HomeScreen(
                             pendingBills = pendingBills,
                             availableTags = availableTags,
                             selectedTagId = selectedTagId,
+                            securityProfile = securityProfile,
                             onSelectTag = { selectedTagId = it },
                             onCreateTag = { showCreateTagSheet = true },
                             onOpen = onOpen,
                             onCardLongClick = { cw -> sheetFor = cw },
                             onAssignTag = { taggingCard = it.card },
-                            onMarkPaid = { cw -> payingFor = cw }
+                            onMarkPaid = { cw -> payingFor = cw },
+                            onInspectSecurity = { showInfoSheet = true },
                         )
                     } else {
                         LazyColumn(
@@ -419,21 +445,31 @@ fun HomeScreen(
                                         verticalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
                                         cardTags.forEach { assignedTag ->
+                                            val iconVector = TagIcons.iconFor(assignedTag.icon)
                                             Surface(
                                                 shape = CircleShape,
-                                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+                                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                                                border = androidx.compose.foundation.BorderStroke(0.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
                                                 onClick = {
                                                     selectedTagId = if (selectedTagId == assignedTag.id) null else assignedTag.id
                                                 }
                                             ) {
                                                 Row(
-                                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                                                     verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                                                 ) {
-                                                    Text("#", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelMedium)
-                                                    Text(assignedTag.name, color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.labelMedium)
+                                                    Icon(
+                                                        imageVector = iconVector,
+                                                        contentDescription = null,
+                                                        tint = MaterialTheme.colorScheme.primary,
+                                                        modifier = Modifier.size(13.dp)
+                                                    )
+                                                    Text(
+                                                        assignedTag.name,
+                                                        color = MaterialTheme.colorScheme.primary,
+                                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold)
+                                                    )
                                                 }
                                             }
                                         }
@@ -486,13 +522,21 @@ fun HomeScreen(
             items = allInfoItems,
             dismissedIds = dismissedInfoIds,
             onDismissItem = { id -> dismissedInfoIds = dismissedInfoIds + id },
+            onPermanentlyDisableItem = { id ->
+                val updated = app.prefs.permanentlyDisabledInfoIds + id
+                app.prefs.permanentlyDisabledInfoIds = updated
+                permanentlyDisabledIds = updated
+            },
             onDismiss = { showInfoSheet = false },
         )
     }
 
     taggingCard?.let { card ->
+        val liveCard = remember(cards, card.id) {
+            cards?.firstOrNull { it.card.id == card.id }?.card ?: card
+        }
         TagCardSheet(
-            card = card,
+            card = liveCard,
             tags = availableTags,
             onAssignTag = { tagId ->
                 scope.launch {
@@ -804,7 +848,7 @@ private fun EmptyVaultStage(
 }
 
 @Composable
-private fun SecurityProtectionFooter(
+internal fun SecurityProtectionFooter(
     profile: DeviceSecurityProfile,
     onClick: (() -> Unit)?,
 ) {
@@ -829,12 +873,12 @@ private fun SecurityProtectionFooter(
         ) {
             Icon(
                 imageVector = icon,
-                contentDescription = profile.badgeLabel,
+                contentDescription = "Secured",
                 tint = accent,
                 modifier = Modifier.size(14.dp),
             )
             Text(
-                text = profile.badgeLabel,
+                text = "Secured by Knox, ThinkShield, Titan",
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
@@ -850,6 +894,7 @@ fun InfoBoxSheet(
     items: List<InfoItem>,
     dismissedIds: Set<String>,
     onDismissItem: (String) -> Unit,
+    onPermanentlyDisableItem: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val active = items.filter { it.id !in dismissedIds }
@@ -881,21 +926,60 @@ fun InfoBoxSheet(
             }
 
             if (active.isNotEmpty()) {
-                Panel(padded = false) {
-                    active.forEachIndexed { idx, item ->
-                        if (idx > 0) RowDivider(inset = true)
-                        ListRow(
-                            icon = item.icon,
-                            title = item.title,
-                            subtitle = item.subtitle,
-                            iconTint = item.iconTint,
-                            action = @Composable {
-                                IconButton(onClick = { onDismissItem(item.id) }) {
-                                    Icon(Icons.Filled.Close, contentDescription = "Dismiss", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    active.forEach { item ->
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainer,
+                            border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.Top,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = item.icon,
+                                        contentDescription = null,
+                                        tint = item.iconTint,
+                                        modifier = Modifier.size(24.dp).padding(top = 2.dp)
+                                    )
+                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(
+                                            item.title,
+                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Text(
+                                            item.subtitle,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
                                 }
-                            },
-                            onClick = item.onClick ?: {},
-                        )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.End,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    TextButton(onClick = { onDismissItem(item.id) }) {
+                                        Text("Dismiss", style = MaterialTheme.typography.labelMedium)
+                                    }
+                                    Spacer(Modifier.width(4.dp))
+                                    TextButton(onClick = { onPermanentlyDisableItem(item.id) }) {
+                                        Text(
+                                            "Permanently disable",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.error
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             } else {
@@ -940,7 +1024,7 @@ fun TagCardSheet(
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        "Assign Card Tag",
+                        "Assign Card Tags",
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                         color = MaterialTheme.colorScheme.onSurface,
                     )
@@ -955,13 +1039,58 @@ fun TagCardSheet(
                 }
             }
 
+            val assignedTags = remember(card.tagIds, card.tagId, tags) {
+                card.tagIdList.mapNotNull { tid -> tags.firstOrNull { it.id == tid } }
+            }
+
+            if (assignedTags.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        "CURRENTLY ASSIGNED (${assignedTags.size})",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        assignedTags.forEach { tag ->
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
+                                onClick = { onAssignTag(tag.id) },
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Check,
+                                        contentDescription = "Assigned",
+                                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        modifier = Modifier.size(12.dp),
+                                    )
+                                    Text(
+                                        tag.name,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             Panel(padded = false) {
                 ListRow(
                     icon = Icons.Outlined.RemoveCircleOutline,
-                    title = "No Tag",
-                    subtitle = "Remove tag from this card",
+                    title = "Clear All Tags",
+                    subtitle = if (assignedTags.isNotEmpty()) "Remove all assigned tags" else "No tags assigned",
                     iconTint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    onClick = { onAssignTag(null); onDismiss() },
+                    onClick = { onAssignTag(null) },
                 )
                 tags.forEach { tag ->
                     RowDivider(inset = true)
@@ -970,9 +1099,26 @@ fun TagCardSheet(
                     ListRow(
                         icon = iconVector,
                         title = tag.name,
-                        iconTint = MaterialTheme.colorScheme.primary,
+                        subtitle = if (isAssigned) "Assigned" else "Tap to assign",
+                        iconTint = if (isAssigned) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                         action = @Composable {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                if (isAssigned) {
+                                    Icon(
+                                        imageVector = Icons.Filled.CheckCircle,
+                                        contentDescription = "Assigned",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(22.dp),
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Filled.Add,
+                                        contentDescription = "Not assigned",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
+                                Spacer(Modifier.width(2.dp))
                                 IconButton(
                                     onClick = { onDismiss(); onEditTag(tag) },
                                     modifier = Modifier.size(28.dp),
@@ -1239,7 +1385,12 @@ fun RearrangeCardsSheet(
                         color = if (isDragging) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.surfaceContainer,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .animateItem()
+                            .animateItem(
+                                placementSpec = spring(
+                                    stiffness = Spring.StiffnessMediumLow,
+                                    dampingRatio = Spring.DampingRatioLowBouncy
+                                )
+                            )
                             .border(
                                 0.75.dp,
                                 if (isDragging) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
@@ -1248,10 +1399,10 @@ fun RearrangeCardsSheet(
                             .graphicsLayer {
                                 if (isDragging) {
                                     translationY = dragDropState.draggingItemOffset.value
-                                    scaleX = 1.02f
-                                    scaleY = 1.02f
-                                    alpha = 0.92f
-                                    shadowElevation = 12.dp.toPx()
+                                    scaleX = 1.03f
+                                    scaleY = 1.03f
+                                    alpha = 0.95f
+                                    shadowElevation = 16.dp.toPx()
                                 }
                             },
                     ) {

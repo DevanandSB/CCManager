@@ -58,10 +58,12 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -135,232 +137,19 @@ fun AppLogoBadge(
 }
 
 /**
- * Animated Luxury Privacy & Hardware-Encryption Showcase shown when tapping the App Logo Emblem
- * or the homepage security protection footer.
- */
-@Composable
-fun VaultSecurityModal(
-    securityProfile: DeviceSecurityProfile = DeviceSecurityProfile.previewDefault(),
-    onDismiss: () -> Unit,
-) {
-    val c = splashColors()
-    val enter = remember { Animatable(0f) }
-    LaunchedEffect(Unit) {
-        enter.animateTo(1f, tween(520, easing = FastOutSlowInEasing))
-    }
-    val pulse = rememberInfiniteTransition(label = "vaultPulse")
-    val ringExpand by pulse.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(2400, easing = FastOutSlowInEasing), RepeatMode.Restart),
-        label = "ring",
-    )
-    val glowPulse by pulse.animateFloat(
-        initialValue = 0.88f,
-        targetValue = 1.05f,
-        animationSpec = infiniteRepeatable(tween(1800, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-        label = "glow",
-    )
-
-    val levelBadge = "${securityProfile.badgeLabel.uppercase()} · ${securityProfile.levelTag.uppercase()}"
-    val chipIcon = when (securityProfile.level) {
-        ProtectionLevel.HARDWARE_CHIP -> Icons.Outlined.Memory
-        ProtectionLevel.HARDWARE_TEE -> Icons.Outlined.VerifiedUser
-        ProtectionLevel.SOFTWARE -> Icons.Outlined.Lock
-    }
-    val chipBody = buildString {
-        append(securityProfile.chipDetail)
-        append(". ")
-        append(securityProfile.encryptionSpec)
-        if (securityProfile.fileBasedEncryption) append(" · FBE active")
-        securityProfile.verifiedBootState?.let {
-            if (it.equals("green", ignoreCase = true)) append(" · Verified boot")
-        }
-    }
-
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
-    ) {
-        SecureDialogWindow()
-        Box(
-            Modifier
-                .fillMaxSize()
-                .background(Color(0xEB08090D))
-                .clickable(onClick = onDismiss),
-            contentAlignment = Alignment.Center,
-        ) {
-            Surface(
-                shape = RoundedCornerShape(28.dp),
-                color = c.surface,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp)
-                    .graphicsLayer {
-                        val s = lerp(0.88f, 1f, enter.value)
-                        scaleX = s
-                        scaleY = s
-                        alpha = enter.value
-                    }
-                    .border(
-                        1.dp,
-                        Brush.linearGradient(
-                            listOf(
-                                c.gold.copy(alpha = 0.55f),
-                                Color.White.copy(alpha = 0.08f),
-                                c.goldMuted.copy(alpha = 0.30f),
-                            ),
-                        ),
-                        RoundedCornerShape(28.dp),
-                    )
-                    .clickable(enabled = false) {},
-            ) {
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .background(
-                            Brush.verticalGradient(
-                                0f to c.elevated.copy(alpha = 0.45f),
-                                0.45f to Color.Transparent,
-                            ),
-                        )
-                        .padding(horizontal = 22.dp, vertical = 26.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    // Animated Air-Gapped Silicon Fortress Emblem + Fingerprint Core
-                    Box(Modifier.size(136.dp), contentAlignment = Alignment.Center) {
-                        Canvas(Modifier.fillMaxSize()) {
-                            val center = Offset(size.width / 2, size.height / 2)
-                            val maxR = size.minDimension * 0.48f
-                            drawCircle(
-                                color = c.gold.copy(alpha = (1f - ringExpand) * 0.42f),
-                                radius = lerp(maxR * 0.48f, maxR, ringExpand),
-                                center = center,
-                                style = Stroke(width = 2.dp.toPx()),
-                            )
-                            val ring2 = ((ringExpand + 0.5f) % 1f)
-                            drawCircle(
-                                color = c.goldSoft.copy(alpha = (1f - ring2) * 0.28f),
-                                radius = lerp(maxR * 0.48f, maxR, ring2),
-                                center = center,
-                                style = Stroke(width = 1.5.dp.toPx()),
-                            )
-                        }
-                        AppLogoBadge(
-                            size = 84.dp,
-                            modifier = Modifier.graphicsLayer { scaleX = glowPulse; scaleY = glowPulse },
-                        )
-                    }
-
-                    Spacer(Modifier.height(14.dp))
-
-                    Surface(
-                        shape = CircleShape,
-                        color = c.gold.copy(alpha = 0.14f),
-                        modifier = Modifier.border(0.6.dp, c.gold.copy(alpha = 0.40f), CircleShape),
-                    ) {
-                        Text(
-                            levelBadge,
-                            color = c.gold,
-                            fontFamily = InstrumentSans,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = 1.1.sp,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
-                        )
-                    }
-
-                    Spacer(Modifier.height(14.dp))
-
-                    Text(
-                        "Zero-Compromise Vault",
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = c.porcelain,
-                        textAlign = TextAlign.Center,
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        "Every card, statement, setting, and UI state is encrypted on this device with zero cloud storage.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = c.subText,
-                        textAlign = TextAlign.Center,
-                    )
-
-                    Spacer(Modifier.height(18.dp))
-
-                    VaultPillarRow(
-                        icon = chipIcon,
-                        title = "${securityProfile.providerName} · ${securityProfile.levelTag}",
-                        body = chipBody,
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    VaultPillarRow(
-                        icon = Icons.Outlined.PhonelinkLock,
-                        title = "All App States Encrypted",
-                        body = "SQLCipher 256-bit DB, AES-256-GCM AAD state store, and memory-wiped OCR temp handling.",
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    VaultPillarRow(
-                        icon = Icons.Outlined.Fingerprint,
-                        title = "Biometric & Lock-Bound Secrets",
-                        body = "Card numbers, CVVs, and PDF profiles require your fingerprint or PIN to unlock.",
-                    )
-
-                    Spacer(Modifier.height(22.dp))
-                    VaultPrimaryButton(
-                        text = "Got it",
-                        icon = Icons.Outlined.Shield,
-                        onClick = onDismiss,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun VaultPillarRow(icon: ImageVector, title: String, body: String) {
-    val c = splashColors()
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
-            .background(c.tile)
-            .border(0.75.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(18.dp))
-            .padding(14.dp),
-        verticalAlignment = Alignment.Top,
-    ) {
-        Box(
-            Modifier
-                .size(36.dp)
-                .clip(RoundedCornerShape(11.dp))
-                .background(c.gold.copy(alpha = 0.16f)),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(icon, null, tint = c.gold, modifier = Modifier.size(19.dp))
-        }
-        Column(Modifier.padding(start = 12.dp)) {
-            Text(title, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold), color = c.porcelain)
-            Spacer(Modifier.height(2.dp))
-            Text(body, style = MaterialTheme.typography.bodySmall, color = c.subText)
-        }
-    }
-}
-
-/**
  * 1-second luxury 3D Obsidian & Champagne Gold credit card splash animation shown cleanly on launch.
  */
 @Composable
 fun SplashOverlay(onFinished: () -> Unit) {
     BackHandler(enabled = true) { }
+    val isInspection = LocalInspectionMode.current
     val c = splashColors()
-    val anim = remember { Animatable(0f) }
+    val anim = remember { Animatable(if (isInspection) 0.5f else 0f) }
     val ownerName = LocalOwnerName.current
     val hasCustomName = isCustomOwnerName(ownerName)
     val greeting = remember { timeOfDayGreeting() }
     LaunchedEffect(Unit) {
+        if (isInspection) return@LaunchedEffect
         anim.animateTo(1f, tween(durationMillis = 1000, easing = LinearEasing))
         onFinished()
     }
@@ -585,5 +374,13 @@ fun SplashOverlay(onFinished: () -> Unit) {
                 )
             }
         }
+    }
+}
+
+@Preview(showBackground = true)
+@Composable
+fun SplashOverlayPreview() {
+    CardsTheme {
+        SplashOverlay(onFinished = {})
     }
 }

@@ -43,6 +43,7 @@ import androidx.compose.material.icons.filled.FlashOff
 import androidx.compose.material.icons.filled.FlashOn
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import com.devanandsb.ccmanager.data.CardKind
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -124,10 +125,11 @@ fun ScanCardScreen(onResult: (ScannedCard) -> Unit, onDismiss: () -> Unit) {
         val s = captured ?: return@LaunchedEffect
         playScanSuccessFeedback(context)
         val digits = s.number.orEmpty().filter(Char::isDigit)
-        val binIssuer = if (digits.length >= 6) {
-            withContext(Dispatchers.IO) { BinLookup.find(context, digits) }?.issuer
-                ?.takeIf { name -> Issuers.all.any { it.name == name } }
+        val binInfo = if (digits.length >= 6) {
+            withContext(Dispatchers.IO) { BinLookup.find(context, digits) }
         } else null
+
+        val binIssuer = binInfo?.issuer?.takeIf { name -> Issuers.all.any { it.name == name } }
         resolvedIssuer = s.issuer ?: binIssuer
         delay(1800.milliseconds)
         onResult(

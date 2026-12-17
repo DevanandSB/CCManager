@@ -349,7 +349,7 @@ private fun VaultDeckShowcase() {
     )
     val isDark = LocalIsDark.current
     val shape = MaterialTheme.shapes.extraLarge
-    val gold = Color(0xFFEAC083)
+    val accent = MaterialTheme.colorScheme.primary
 
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         // Left rear brushed titanium card
@@ -366,7 +366,7 @@ private fun VaultDeckShowcase() {
                 .background(Brush.linearGradient(listOf(Color(0xFFD2D5DF), Color(0xFF7B8091))))
                 .border(0.7.dp, Color.White.copy(alpha = 0.45f), shape),
         )
-        // Right rear warm bronze-obsidian card
+        // Right rear warm platinum-obsidian card
         Box(
             Modifier
                 .width(196.dp)
@@ -377,21 +377,21 @@ private fun VaultDeckShowcase() {
                     alpha = 0.92f
                 }
                 .clip(shape)
-                .background(Brush.linearGradient(listOf(Color(0xFF4A3519), Color(0xFF281D0D), Color(0xFF171209))))
-                .border(0.7.dp, gold.copy(alpha = 0.25f), shape),
+                .background(Brush.linearGradient(listOf(Color(0xFF2C303D), Color(0xFF1E2027), Color(0xFF111216))))
+                .border(0.7.dp, accent.copy(alpha = 0.25f), shape),
         )
-        // Front flagship Private Vault Obsidian & Champagne Gold card
+        // Front flagship Private Vault Brushed Platinum card
         Box(
             Modifier
                 .width(236.dp)
                 .aspectRatio(CARD_RATIO)
                 .offset(y = (-drift).dp)
-                .shadow(24.dp, shape, ambientColor = gold.copy(alpha = if (isDark) 0.35f else 0.20f))
+                .shadow(24.dp, shape, ambientColor = accent.copy(alpha = if (isDark) 0.35f else 0.20f))
                 .clip(shape)
                 .background(Brush.linearGradient(listOf(Color(0xFF262933), Color(0xFF15171D), Color(0xFF0C0D11))))
                 .border(
                     1.dp,
-                    Brush.linearGradient(listOf(gold.copy(alpha = 0.55f), Color.White.copy(alpha = 0.16f))),
+                    Brush.linearGradient(listOf(accent.copy(alpha = 0.55f), Color.White.copy(alpha = 0.16f))),
                     shape,
                 ),
         ) {
@@ -407,7 +407,7 @@ private fun VaultDeckShowcase() {
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
-                            Icon(Icons.Outlined.PhonelinkLock, null, tint = gold, modifier = Modifier.size(12.dp))
+                            Icon(Icons.Outlined.PhonelinkLock, null, tint = accent, modifier = Modifier.size(12.dp))
                             Text(
                                 "ON YOUR PHONE",
                                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
@@ -423,7 +423,7 @@ private fun VaultDeckShowcase() {
                         Modifier
                             .size(width = 30.dp, height = 22.dp)
                             .clip(RoundedCornerShape(5.dp))
-                            .background(Brush.linearGradient(listOf(Color(0xFFF6E7B4), Color(0xFFCBA656)))),
+                            .background(Brush.linearGradient(listOf(Color(0xFFE5E7EB), Color(0xFF9CA3AF)))),
                     ) {
                         drawRoundRect(
                             Color(0x440D1028),
@@ -443,10 +443,10 @@ private fun VaultDeckShowcase() {
                     Text(
                         "PRIVATE VAULT",
                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
-                        color = gold,
+                        color = accent,
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy((-7).dp)) {
-                        Box(Modifier.size(18.dp).clip(CircleShape).background(gold))
+                        Box(Modifier.size(18.dp).clip(CircleShape).background(accent))
                         Box(Modifier.size(18.dp).clip(CircleShape).background(Color(0xE6F4F6FF)))
                     }
                 }
@@ -652,7 +652,6 @@ internal fun BlueprintCardStage(
         label = "sweep",
     )
     val primary = MaterialTheme.colorScheme.primary
-    val gold = Color(0xFFEAC083)
     val shape = MaterialTheme.shapes.extraLarge
 
     Box(modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -671,7 +670,7 @@ internal fun BlueprintCardStage(
             Modifier
                 .width(256.dp)
                 .aspectRatio(CARD_RATIO)
-                .shadow(22.dp, shape, ambientColor = gold.copy(alpha = 0.28f))
+                .shadow(22.dp, shape, ambientColor = primary.copy(alpha = 0.28f))
                 .clip(shape)
                 .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
                 .background(Brush.linearGradient(listOf(Color(0xFF252832), Color(0xFF15171D), Color(0xFF0C0D11))))
@@ -688,7 +687,7 @@ internal fun BlueprintCardStage(
                     val b = 14.dp.toPx()
                     val pad = 12.dp.toPx()
                     val st = 1.5.dp.toPx()
-                    val c = gold.copy(alpha = 0.78f)
+                    val c = primary.copy(alpha = 0.78f)
                     drawLine(c, Offset(pad, pad), Offset(pad + b, pad), st, StrokeCap.Round)
                     drawLine(c, Offset(pad, pad), Offset(pad, pad + b), st, StrokeCap.Round)
                     drawLine(c, Offset(size.width - pad, pad), Offset(size.width - pad - b, pad), st, StrokeCap.Round)
@@ -698,7 +697,7 @@ internal fun BlueprintCardStage(
                     drawLine(c, Offset(size.width - pad, size.height - pad), Offset(size.width - pad - b, size.height - pad), st, StrokeCap.Round)
                     drawLine(c, Offset(size.width - pad, size.height - pad), Offset(size.width - pad, size.height - pad - b), st, StrokeCap.Round)
                 }
-                .border(1.dp, Brush.linearGradient(listOf(gold.copy(alpha = 0.42f), Color.White.copy(alpha = 0.14f))), shape),
+                .border(1.dp, Brush.linearGradient(listOf(primary.copy(alpha = 0.42f), Color.White.copy(alpha = 0.14f))), shape),
             contentAlignment = Alignment.Center,
         ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -706,8 +705,8 @@ internal fun BlueprintCardStage(
                     Modifier
                         .size(46.dp)
                         .clip(CircleShape)
-                        .background(gold.copy(alpha = 0.18f))
-                        .border(0.8.dp, gold.copy(alpha = 0.55f), CircleShape),
+                        .background(primary.copy(alpha = 0.18f))
+                        .border(0.8.dp, primary.copy(alpha = 0.55f), CircleShape),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(Icons.Outlined.Add, null, tint = Color.White, modifier = Modifier.size(24.dp))
@@ -715,7 +714,7 @@ internal fun BlueprintCardStage(
                 Text(
                     badgeText,
                     style = MaterialTheme.typography.labelSmall,
-                    color = gold,
+                    color = primary,
                 )
             }
         }

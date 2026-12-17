@@ -431,6 +431,7 @@ fun SettingsScreen(
                                 prefs.completeDataLockdown = enable
                                 onLockdownChanged(enable)
                                 if (enable) {
+                                    prefs.permanentlyDisabledInfoIds = prefs.permanentlyDisabledInfoIds - "lockdown"
                                     SyncWorker.disable(context)
                                     CatalogSyncWorker.disable(context)
                                     Notifications.cancelAll(context)

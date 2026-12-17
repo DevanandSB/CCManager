@@ -79,7 +79,6 @@ import com.devanandsb.ccmanager.ui.SplashOverlay
 import com.devanandsb.ccmanager.ui.StatementLoadingController
 import com.devanandsb.ccmanager.ui.StatementParsingOverlay
 import com.devanandsb.ccmanager.ui.UploadUnlockStatementScreen
-import com.devanandsb.ccmanager.ui.VaultSecurityModal
 import kotlinx.coroutines.launch
 
 class MainActivity : FragmentActivity() {
@@ -324,9 +323,8 @@ class MainActivity : FragmentActivity() {
                         else -> handleImportOutcome(o, null, false)
                     }
                 }
-                var showVaultModal by androidx.compose.runtime.remember { mutableStateOf(false) }
-                androidx.compose.runtime.CompositionLocalProvider(
-                    LocalReplaySplash provides { showVaultModal = true },
+                    androidx.compose.runtime.CompositionLocalProvider(
+                    LocalReplaySplash provides { },
                     LocalOwnerName provides ownerState.name,
                     LocalPersonalizeOwner provides { personalizeOwnerSheet = true },
                     LocalStatementLoading provides statementLoading,
@@ -642,9 +640,6 @@ class MainActivity : FragmentActivity() {
                     }
                     if (showSplash) {
                         SplashOverlay { showSplash = false }
-                    }
-                    if (showVaultModal && !locked && !showSplash) {
-                        VaultSecurityModal(securityProfile = securityProfile) { showVaultModal = false }
                     }
                     if (personalizeOwnerSheet && !locked && !showSplash) {
                         PersonalizeOwnerSheet(

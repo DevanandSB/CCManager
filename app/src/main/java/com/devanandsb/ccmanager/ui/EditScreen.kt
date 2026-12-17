@@ -109,6 +109,7 @@ import com.devanandsb.ccmanager.data.Card
 import com.devanandsb.ccmanager.data.CardKind
 import com.devanandsb.ccmanager.data.CardSecret
 import com.devanandsb.ccmanager.data.Repo
+import com.devanandsb.ccmanager.data.isCredit
 import com.devanandsb.ccmanager.domain.Billing
 import com.devanandsb.ccmanager.domain.BinLookup
 import com.devanandsb.ccmanager.domain.CardNumbers
@@ -232,6 +233,7 @@ fun EditScreen(
     val locked = LocalLocked.current
 
     var started by rememberSaveable { mutableStateOf(false) }
+    var invalidCardError by rememberSaveable { mutableStateOf<String?>(null) }
     LaunchedEffect(locked) {
         if (locked) {
             number = ""
@@ -292,6 +294,10 @@ fun EditScreen(
         if (loaded) return@LaunchedEffect
         val cw = repo.cardWithDue(cardId) ?: return@LaunchedEffect onDone()
         val c = cw.card
+        if (!c.isCredit) {
+            invalidCardError = "This is a ${CardKind.label(c.kind)} card. Only Credit Cards are allowed in CC Manager."
+            return@LaunchedEffect
+        }
         nickname = c.nickname; issuer = c.issuer; network = c.network; last4 = c.last4
         limit = Money.toInput(c.limitPaise)
         hasPending = c.outstandingPaise > 0L
@@ -371,6 +377,11 @@ fun EditScreen(
     LaunchedEffect(digits.take(6)) {
         if (digits.length < 6) return@LaunchedEffect
         val info = withContext(Dispatchers.IO) { BinLookup.find(appContext, digits) } ?: return@LaunchedEffect
+        if (info.kind != null && info.kind != CardKind.CREDIT) {
+            val label = CardKind.label(info.kind)
+            invalidCardError = "This is a $label card. Only Credit Cards are allowed in CC Manager."
+            return@LaunchedEffect
+        }
         val resolved = info.issuer?.let { raw ->
             val canon = Issuers.canonical(raw)
             Issuers.all.firstOrNull { it.name.equals(canon, ignoreCase = true) }
@@ -555,6 +566,34 @@ fun EditScreen(
             confirmLabel = "Discard",
             onDismiss = { confirmDiscard = false },
             onConfirm = { confirmDiscard = false; onDone() },
+        )
+    }
+
+    invalidCardError?.takeIf { !locked }?.let { errorMessage ->
+        AlertDialog(
+            onDismissRequest = {
+                invalidCardError = null
+                onDone()
+            },
+            shape = RoundedCornerShape(28.dp),
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            title = {
+                SecureDialogWindow()
+                Text("Card Not Supported", style = MaterialTheme.typography.titleLarge)
+            },
+            text = {
+                Text(errorMessage, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        invalidCardError = null
+                        onDone()
+                    },
+                ) {
+                    Text("OK", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
+                }
+            },
         )
     }
 

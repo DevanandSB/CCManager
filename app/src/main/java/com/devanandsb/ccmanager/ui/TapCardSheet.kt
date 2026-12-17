@@ -91,8 +91,7 @@ fun TapCardSheet(onRead: (ChipCard) -> Unit, onDismiss: () -> Unit) {
                     if (card != null) {
                         playScanSuccessFeedback(context)
                         onRead(card)
-                    }
-                    else status = "Couldn't read the card. Keep it still against the phone and try again."
+                    } else status = "Couldn't read the card. Keep it still against the phone and try again."
                 }
             }, flags, null)
         } catch (_: Throwable) {

@@ -76,4 +76,9 @@ class Prefs(context: Context) {
     var lastBackupAt: Long
         get() = sp.getLong("last_backup_at", 0L)
         set(v) = sp.edit { putLong("last_backup_at", v) }
+
+    /** Set of info item IDs permanently disabled by the user. */
+    var permanentlyDisabledInfoIds: Set<String>
+        get() = sp.getStringSet("disabled_info_ids", emptySet())
+        set(v) = sp.edit { putStringSet("disabled_info_ids", v) }
 }

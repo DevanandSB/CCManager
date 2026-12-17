@@ -8,8 +8,8 @@ import java.util.Locale
 import kotlin.math.abs
 
 object Money {
-    /** Indian digit grouping: 125000_00 paise -> "₹1,25,000". */
-    fun inr(paise: Long, withPaise: Boolean = false): String {
+    /** Indian digit grouping: 125000_50 paise -> "₹1,25,000.50". Always retains exact float/paise values. */
+    fun inr(paise: Long, withPaise: Boolean = true): String {
         val neg = paise < 0L
         val a = if (paise == Long.MIN_VALUE) Long.MAX_VALUE else abs(paise)
         val rupees = (a / 100).toString()
@@ -23,7 +23,7 @@ object Money {
             parts.joinToString(",") + "," + rupees.takeLast(3)
         }
         val frac = a % 100
-        val tail = if (withPaise && frac != 0L) "." + frac.toString().padStart(2, '0') else ""
+        val tail = if (withPaise) "." + frac.toString().padStart(2, '0') else ""
         val sign = if (neg && (rupees != "0" || tail.isNotEmpty())) "-" else ""
         return sign + "₹" + grouped + tail
     }
@@ -41,8 +41,8 @@ object Money {
     }
 
     fun toInput(paise: Long): String =
-        if (paise == 0L) "" else if (paise % 100 == 0L) (paise / 100).toString()
-        else BigDecimal(paise).movePointLeft(2).toPlainString()
+        if (paise == 0L) ""
+        else BigDecimal(paise).movePointLeft(2).setScale(2, RoundingMode.HALF_UP).toPlainString()
 }
 
 object Dates {

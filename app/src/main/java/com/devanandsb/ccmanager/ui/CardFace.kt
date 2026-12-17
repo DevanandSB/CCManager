@@ -123,7 +123,7 @@ fun dueBadge(cw: CardWithDue): BadgeStyle {
     val reallyPaid = d.lastCyclePaid && cw.card.outstandingPaise <= 0L
     return when {
         d.overdue -> BadgeStyle(if (d.daysLeft == -1L) "Overdue 1d" else "Overdue ${-d.daysLeft}d", CardRed, Color.White)
-        reallyPaid -> BadgeStyle("Paid", Color.White.copy(alpha = 0.22f), Color.White)
+        reallyPaid -> BadgeStyle("Bill paid", Color.White.copy(alpha = 0.22f), Color.White)
         d.daysLeft == 0L -> BadgeStyle("Due today", CardRed, Color.White)
         d.daysLeft <= 2 -> BadgeStyle("Due in ${d.daysLeft}d", CardRed, Color.White)
         d.daysLeft <= 5 -> BadgeStyle("Due in ${d.daysLeft}d", CardAmber, Color(0xFF231600))
@@ -231,15 +231,23 @@ fun CardFace(cw: CardWithDue, modifier: Modifier = Modifier, ownShadow: Boolean 
                             Text(CardKind.label(c.kind).uppercase(), color = dim, style = TextStyle(fontFamily = InstrumentSans, fontSize = 10.sp, letterSpacing = 1.8.sp, fontWeight = FontWeight.SemiBold))
                         }
                     } else if (c.isCredit) {
+                        val isPaid = cw.due.lastCyclePaid && cw.card.outstandingPaise <= 0L
                         if (cw.totalUsedPaise > 0L) {
                             Column {
                                 Text("OUTSTANDING", color = dim, style = TextStyle(fontFamily = InstrumentSans, fontSize = 9.5.sp, letterSpacing = 1.2.sp, fontWeight = FontWeight.SemiBold))
                                 Text(Money.inr(cw.totalUsedPaise), color = onCard, style = TextStyle(fontFamily = Mulish, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold).tabular, maxLines = 1)
                             }
                         }
-                        Column(horizontalAlignment = if (cw.totalUsedPaise > 0L) Alignment.End else Alignment.Start) {
-                            Text(if (cw.due.lastCyclePaid) "NEXT DUE" else "PAY BY", color = dim, style = TextStyle(fontFamily = InstrumentSans, fontSize = 9.5.sp, letterSpacing = 1.2.sp, fontWeight = FontWeight.SemiBold))
-                            Text(Dates.short(cw.due.dueDate), color = onCard, style = TextStyle(fontFamily = InstrumentSans, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold).tabular, maxLines = 1)
+                        if (!isPaid) {
+                            Column(horizontalAlignment = if (cw.totalUsedPaise > 0L) Alignment.End else Alignment.Start) {
+                                Text("PAY BY", color = dim, style = TextStyle(fontFamily = InstrumentSans, fontSize = 9.5.sp, letterSpacing = 1.2.sp, fontWeight = FontWeight.SemiBold))
+                                Text(Dates.short(cw.due.dueDate), color = onCard, style = TextStyle(fontFamily = InstrumentSans, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold).tabular, maxLines = 1)
+                            }
+                        } else if (cw.totalUsedPaise <= 0L) {
+                            Column {
+                                Text("STATUS", color = dim, style = TextStyle(fontFamily = InstrumentSans, fontSize = 9.5.sp, letterSpacing = 1.2.sp, fontWeight = FontWeight.SemiBold))
+                                Text("Bill paid", color = onCard, style = TextStyle(fontFamily = InstrumentSans, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold).tabular, maxLines = 1)
+                            }
                         }
                     } else {
                         Text(CardKind.label(c.kind).uppercase(), color = dim, style = TextStyle(fontFamily = InstrumentSans, fontSize = 10.5.sp, letterSpacing = 2.sp, fontWeight = FontWeight.SemiBold))
