@@ -12,11 +12,11 @@ import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
 @Database(
     entities = [
         Card::class, CardSecret::class, Payment::class,
-        Statement::class, Txn::class, Category::class, CategoryRule::class, MailSource::class, ImportLog::class, PendingPdf::class, SenderCard::class,
+        Statement::class, Txn::class, Category::class, CategoryRule::class, CardTag::class, MailSource::class, ImportLog::class, PendingPdf::class, SenderCard::class,
         HolderName::class,
         BinEntry::class,
     ],
-    version = 13,
+    version = 21,
     exportSchema = true,
     autoMigrations = [AutoMigration(from = 1, to = 2), AutoMigration(from = 2, to = 3), AutoMigration(from = 3, to = 4)],
 )
@@ -44,8 +44,68 @@ abstract class AppDatabase : RoomDatabase() {
                         runCatching { db.execSQL("PRAGMA temp_store = MEMORY") }
                     }
                 })
-                .addMigrations(Repair(4), Repair(5), V6to7, V7to8, V8to9, V9to10, V10to11, V11to12, V12to13)
+                .addMigrations(Repair(4), Repair(5), V6to7, V7to8, V8to9, V9to10, V10to11, V11to12, V12to13, V13to14, V14to15, V15to16, V16to17, V17to18, V18to19, V19to20, V20to21)
+                .fallbackToDestructiveMigration(dropAllTables = true)
+                .fallbackToDestructiveMigrationOnDowngrade(dropAllTables = true)
                 .build()
+        }
+    }
+
+    private object V20to21 : Migration(20, 21) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("CREATE TABLE IF NOT EXISTS `categories_clean` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `name` TEXT NOT NULL, `color` INTEGER NOT NULL)")
+            db.execSQL("INSERT INTO `categories_clean` (`id`, `name`, `color`) SELECT `id`, `name`, `color` FROM `categories`")
+            db.execSQL("DROP TABLE `categories`")
+            db.execSQL("ALTER TABLE `categories_clean` RENAME TO `categories`")
+        }
+    }
+
+    private object V19to20 : Migration(19, 20) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE `cards` ADD COLUMN `sortOrder` INTEGER NOT NULL DEFAULT 0")
+        }
+    }
+
+    private object V17to18 : Migration(17, 18) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("CREATE TABLE IF NOT EXISTS `card_tags` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `name` TEXT NOT NULL, `color` INTEGER NOT NULL, `icon` TEXT NOT NULL DEFAULT 'tag')")
+            db.execSQL("INSERT INTO `card_tags` (`id`, `name`, `color`, `icon`) SELECT 1, 'Only for Bank Offers', 4280640491, 'account_balance' WHERE NOT EXISTS (SELECT 1 FROM `card_tags` WHERE `id` = 1)")
+            db.execSQL("INSERT INTO `card_tags` (`id`, `name`, `color`, `icon`) SELECT 2, 'UPI Cards', 4279080072, 'qr_scanner' WHERE NOT EXISTS (SELECT 1 FROM `card_tags` WHERE `id` = 2)")
+        }
+    }
+
+    private object V18to19 : Migration(18, 19) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("CREATE TABLE IF NOT EXISTS `card_tags_new` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `name` TEXT NOT NULL, `color` INTEGER NOT NULL, `icon` TEXT NOT NULL DEFAULT 'tag')")
+            db.execSQL("INSERT INTO `card_tags_new` (`id`, `name`, `color`, `icon`) SELECT `id`, `name`, `color`, COALESCE(NULLIF(`icon`, ''), 'tag') FROM `card_tags`")
+            db.execSQL("DROP TABLE `card_tags`")
+            db.execSQL("ALTER TABLE `card_tags_new` RENAME TO `card_tags`")
+            db.execSQL("UPDATE `card_tags` SET `name` = 'Only for Bank Offers', `icon` = 'account_balance' WHERE LOWER(`name`) = 'business'")
+            db.execSQL("UPDATE `card_tags` SET `name` = 'UPI Cards', `icon` = 'qr_scanner' WHERE LOWER(`name`) = 'personal'")
+        }
+    }
+
+    private object V16to17 : Migration(16, 17) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE `cards` ADD COLUMN `tagIds` TEXT NOT NULL DEFAULT ''")
+        }
+    }
+
+    private object V15to16 : Migration(15, 16) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE `cards` ADD COLUMN `tagId` INTEGER DEFAULT NULL")
+        }
+    }
+
+    private object V14to15 : Migration(14, 15) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            // no-op (categories table schema expects id, name, color)
+        }
+    }
+
+    private object V13to14 : Migration(13, 14) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE `cards` ADD COLUMN `sortOrder` INTEGER NOT NULL DEFAULT 0")
         }
     }
 

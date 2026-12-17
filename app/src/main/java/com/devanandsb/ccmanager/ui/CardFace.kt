@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.outlined.Contactless
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -197,10 +196,6 @@ fun CardFace(cw: CardWithDue, modifier: Modifier = Modifier, ownShadow: Boolean 
                                 style = TextStyle(fontFamily = Mulish, fontSize = 15.5.sp, fontWeight = FontWeight.Bold),
                                 maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false),
                             )
-                            if (c.pinned) {
-                                Spacer(Modifier.width(6.dp))
-                                Icon(Icons.Filled.PushPin, "Pinned", tint = dim, modifier = Modifier.size(13.dp))
-                            }
                         }
                         Text("${c.issuer} · •• ${c.last4}", color = dim, style = TextStyle(fontFamily = InstrumentSans, fontSize = 12.sp, fontWeight = FontWeight.Medium).tabular, maxLines = 1)
                     }

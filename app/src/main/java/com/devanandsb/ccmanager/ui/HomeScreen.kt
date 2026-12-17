@@ -1,6 +1,7 @@
 package com.devanandsb.ccmanager.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
@@ -12,9 +13,11 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -22,6 +25,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -29,20 +35,34 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material.icons.outlined.Build
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.DragHandle
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Memory
-import androidx.compose.material.icons.outlined.PushPin
+import androidx.compose.material.icons.outlined.Notifications
+import androidx.compose.material.icons.outlined.RemoveCircleOutline
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material.icons.outlined.SwapVert
+import androidx.compose.material.icons.outlined.Tag
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -54,15 +74,26 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.devanandsb.ccmanager.CardsApp
 import com.devanandsb.ccmanager.data.Card as CardEntity
 import com.devanandsb.ccmanager.data.CardKind
+import com.devanandsb.ccmanager.data.CardPriority
+import com.devanandsb.ccmanager.data.CardTag
+import com.devanandsb.ccmanager.data.hasTag
+import com.devanandsb.ccmanager.data.tagIdList
 import com.devanandsb.ccmanager.data.isCredit
 import com.devanandsb.ccmanager.domain.Billing
 import com.devanandsb.ccmanager.domain.CardWithDue
@@ -72,7 +103,16 @@ import com.devanandsb.ccmanager.security.DeviceSecurityProfile
 import com.devanandsb.ccmanager.security.ProtectionLevel
 import kotlinx.coroutines.launch
 
-/** Bottom clearance for scrolling content. */
+data class InfoItem(
+    val id: String,
+    val icon: ImageVector,
+    val title: String,
+    val subtitle: String,
+    val iconTint: Color,
+    val isDismissible: Boolean = true,
+    val onClick: (() -> Unit)? = null,
+)
+
 val FloatingBarClearance = 28.dp
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -87,22 +127,80 @@ fun HomeScreen(
     onAddWith: (String?) -> Unit = { onAdd() },
     onEdit: (Long) -> Unit,
     onSettings: () -> Unit,
-    onPin: suspend (CardEntity, Boolean, Long?) -> Boolean,
+    onReorder: suspend (List<Long>) -> Unit = {},
+    onAssignCardTag: (CardEntity, Long?) -> Unit = { _, _ -> },
 ) {
     var sheetFor by remember { mutableStateOf<CardWithDue?>(null) }
-    var replacing by remember { mutableStateOf<CardEntity?>(null) }
-    var category by rememberSaveable { mutableStateOf<String?>(null) }
+    var showRearrangeSheet by remember { mutableStateOf(false) }
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val haptic = rememberHaptics()
     val haptics = LocalHapticFeedback.current
 
     val locked = LocalLocked.current
-    LaunchedEffect(locked) { if (locked) { sheetFor = null; replacing = null } }
+    LaunchedEffect(locked) { if (locked) { sheetFor = null } }
+
+    val context = LocalContext.current
+    val app = CardsApp.from(context)
+    val availableTags by app.repo.ledger.cardTags.collectAsStateWithLifecycle(initialValue = emptyList())
+    var selectedTagId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var taggingCard by remember { mutableStateOf<CardEntity?>(null) }
+    var showCreateTagSheet by remember { mutableStateOf(false) }
+    var editingTag by remember { mutableStateOf<CardTag?>(null) }
+    val tagById = remember(availableTags) { availableTags.associateBy { it.id } }
 
     val replaySplash = LocalReplaySplash.current
     val ownerName = LocalOwnerName.current
     val topBarEyebrow = timeOfDayGreeting().uppercase()
+
+    val developerOptionsEnabled = remember {
+        android.provider.Settings.Global.getInt(context.contentResolver, android.provider.Settings.Global.DEVELOPMENT_SETTINGS_ENABLED, 0) != 0
+    }
+    var dismissedInfoIds by rememberSaveable { mutableStateOf(setOf<String>()) }
+    var showInfoSheet by rememberSaveable { mutableStateOf(false) }
+
+    val primaryColor = MaterialTheme.colorScheme.primary
+    val allInfoItems = remember(completeDataLockdown, deviceSecure, developerOptionsEnabled, primaryColor) {
+        buildList {
+            if (completeDataLockdown) {
+                add(
+                    InfoItem(
+                        id = "lockdown",
+                        icon = Icons.Outlined.Shield,
+                        title = "Complete Data Lockdown active",
+                        subtitle = "Outbound network sync is blocked. Tap to manage in Settings.",
+                        iconTint = primaryColor,
+                        onClick = onSettings,
+                    ),
+                )
+            }
+            if (developerOptionsEnabled) {
+                add(
+                    InfoItem(
+                        id = "dev_options",
+                        icon = Icons.Outlined.Build,
+                        title = "Developer options enabled",
+                        subtitle = "Turn off developer options in phone settings for optimal security.",
+                        iconTint = primaryColor,
+                    ),
+                )
+            }
+            if (!deviceSecure) {
+                add(
+                    InfoItem(
+                        id = "no_lock",
+                        icon = Icons.Outlined.Lock,
+                        title = "Phone screen lock is off",
+                        subtitle = "Set a PIN, pattern, or biometric lock in phone settings.",
+                        iconTint = primaryColor,
+                    ),
+                )
+            }
+        }
+    }
+    val activeInfoItems = remember(allInfoItems, dismissedInfoIds) {
+        allInfoItems.filter { it.id !in dismissedInfoIds }
+    }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -117,6 +215,35 @@ fun HomeScreen(
                     )
                 },
                 actions = {
+                    if (activeInfoItems.isNotEmpty()) {
+                        Box {
+                            VaultIconButton(
+                                icon = Icons.Outlined.Notifications,
+                                contentDescription = "Info alerts (${activeInfoItems.size})",
+                                onClick = { showInfoSheet = true },
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(top = 4.dp, end = 4.dp)
+                                    .size(16.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.primary),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = activeInfoItems.size.toString(),
+                                    style = TextStyle(fontFamily = InstrumentSans, fontSize = 9.5.sp, fontWeight = FontWeight.Bold),
+                                    color = MaterialTheme.colorScheme.onPrimary,
+                                )
+                            }
+                        }
+                    }
+                    VaultIconButton(
+                        icon = Icons.Outlined.SwapVert,
+                        contentDescription = "Rearrange cards",
+                        onClick = { showRearrangeSheet = true },
+                    )
                     VaultIconButton(
                         icon = Icons.Outlined.Settings,
                         contentDescription = "Settings",
@@ -138,104 +265,251 @@ fun HomeScreen(
                 cards == null -> {}
                 cards.isEmpty() -> EmptyVaultStage(
                     ownerName = ownerName,
-                    deviceSecure = deviceSecure,
-                    completeDataLockdown = completeDataLockdown,
                     securityProfile = securityProfile,
-                    onInspectSecurity = replaySplash,
-                    onOpenSettings = onSettings,
+                    onInspectSecurity = { showInfoSheet = true },
                     onAddWith = onAddWith,
                 )
                 else -> {
                     val credit = remember(cards) { cards.filter { it.card.isCredit } }
-                    val kinds = remember(cards) { CardKind.all.filter { k -> cards.any { it.card.kind == k } } }
-                    if (category != null && category !in kinds) category = null
-                    val shown = remember(cards, category) { category?.let { k -> cards.filter { it.card.kind == k } } ?: cards }
+                    val pendingBills = remember(credit) {
+                        credit.filter { it.card.billingSet && it.card.outstandingPaise > 0L }
+                            .sortedBy { it.due.dueDate }
+                    }
 
-                    LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(
-                            top = 14.dp,
-                            bottom = FloatingBarClearance + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding(),
-                        ),
-                        verticalArrangement = Arrangement.spacedBy(16.dp),
-                    ) {
-                        if (completeDataLockdown) {
-                            item("lockdown_banner") {
-                                Box(Modifier.padding(horizontal = Gutter)) {
-                                    DataLockdownBanner(onClick = onSettings)
+                    val sortedCards = remember(cards) {
+                        cards.sortedWith(
+                            compareBy<CardWithDue> { it.card.sortOrder }
+                                .thenBy { it.due.dueDate }
+                        )
+                    }
+                    val shown = remember(sortedCards, selectedTagId) {
+                        val byCat = sortedCards
+                        selectedTagId?.let { tid -> byCat.filter { it.card.hasTag(tid) } } ?: byCat
+                    }
+
+                    if (pendingBills.isNotEmpty()) {
+                        PendingBillsLayout(
+                            cards = sortedCards,
+                            pendingBills = pendingBills,
+                            availableTags = availableTags,
+                            selectedTagId = selectedTagId,
+                            onSelectTag = { selectedTagId = it },
+                            onCreateTag = { showCreateTagSheet = true },
+                            onOpen = onOpen,
+                            onAssignTag = { taggingCard = it.card },
+                            onMarkPaid = { cw -> sheetFor = cw }
+                        )
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(
+                                top = 14.dp,
+                                bottom = FloatingBarClearance + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding(),
+                            ),
+                            verticalArrangement = Arrangement.spacedBy(16.dp),
+                        ) {
+                            if (credit.isNotEmpty()) {
+                                item("wealth_header") {
+                                    WealthEditorialHeader(credit, onOpen)
                                 }
                             }
-                        }
 
-                        if (!deviceSecure) {
-                            item("lock_warning") {
-                                Box(Modifier.padding(horizontal = Gutter)) { LockWarning() }
-                            }
-                        }
-
-                        if (credit.isNotEmpty()) {
-                            item("wealth_header") {
-                                WealthEditorialHeader(credit, onOpen)
-                            }
-                        }
-
-                        if (kinds.size > 1) {
-                            item("kind_filter") {
+                            item("tag_filters") {
                                 Row(
                                     Modifier
                                         .fillMaxWidth()
                                         .horizontalScroll(rememberScrollState())
                                         .padding(horizontal = Gutter),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     VaultFilterChip(
                                         label = "All (${cards.size})",
-                                        selected = category == null,
-                                        onClick = { category = null },
+                                        selected = selectedTagId == null,
+                                        onClick = { selectedTagId = null },
                                     )
-                                    kinds.forEach { k ->
-                                        val count = cards.count { it.card.kind == k }
+                                    availableTags.forEach { tag ->
+                                        val count = cards.count { it.card.hasTag(tag.id) }
+                                        val iconVector = TagIcons.iconFor(tag.icon)
                                         VaultFilterChip(
-                                            label = "${CardKind.label(k)} ($count)",
-                                            selected = category == k,
-                                            onClick = { category = k },
+                                            label = "${tag.name} ($count)",
+                                            selected = selectedTagId == tag.id,
+                                            leadingIcon = iconVector,
+                                            onClick = {
+                                                selectedTagId = if (selectedTagId == tag.id) null else tag.id
+                                            },
+                                        )
+                                    }
+                                    Row(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable(onClick = { showCreateTagSheet = true })
+                                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Add,
+                                            contentDescription = "Create Custom Tag",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(15.dp),
+                                        )
+                                        Text(
+                                            text = "Create Custom Tag",
+                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                            color = MaterialTheme.colorScheme.primary,
                                         )
                                     }
                                 }
                             }
-                        }
 
-                        items(shown, key = { it.card.id }) { cw ->
-                            val landing = FlipBack.pending?.takeIf { it.cardId == cw.card.id }
-                            val mod = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = Gutter)
-                                .sharedCard(cw.card.id)
-                                .combinedClickable(
-                                    onClickLabel = "Open card",
-                                    onLongClickLabel = "Card actions",
-                                    onClick = { onOpen(cw.card.id) },
-                                    onLongClick = {
-                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        sheetFor = cw
-                                    },
-                                )
-                            if (landing != null) LandingFlip(cw, landing, mod)
-                            else CardFace(cw, ownShadow = true, modifier = mod)
-                        }
+                            items(shown, key = { it.card.id }) { cw ->
+                                val landing = FlipBack.pending?.takeIf { it.cardId == cw.card.id }
+                                val mod = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = Gutter)
+                                    .sharedCard(cw.card.id)
+                                    .combinedClickable(
+                                        onClickLabel = "Open card",
+                                        onLongClickLabel = "Card actions",
+                                        onClick = { onOpen(cw.card.id) },
+                                        onLongClick = {
+                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            sheetFor = cw
+                                        },
+                                    )
 
-                        item("security_footer") {
-                            Box(Modifier.padding(horizontal = Gutter, vertical = 4.dp)) {
-                                SecurityProtectionFooter(
-                                    profile = securityProfile,
-                                    onClick = replaySplash,
-                                )
+                                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    if (landing != null) LandingFlip(cw, landing, mod)
+                                    else CardFace(cw, ownShadow = true, modifier = mod)
+
+                                    val cardTags = remember(cw.card.tagIds, cw.card.tagId, availableTags) {
+                                        cw.card.tagIdList.mapNotNull { tid -> tagById[tid] }
+                                    }
+                                    if (cardTags.isNotEmpty()) {
+                                        Row(
+                                            modifier = Modifier
+                                                .padding(start = Gutter + 2.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            cardTags.forEach { assignedTag ->
+                                                val iconVector = TagIcons.iconFor(assignedTag.icon)
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                                ) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(22.dp)
+                                                            .clip(CircleShape)
+                                                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
+                                                        contentAlignment = Alignment.Center,
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = iconVector,
+                                                            contentDescription = null,
+                                                            tint = MaterialTheme.colorScheme.primary,
+                                                            modifier = Modifier.size(12.dp),
+                                                        )
+                                                    }
+                                                    Text(
+                                                        text = assignedTag.name,
+                                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            item("security_footer") {
+                                Box(Modifier.padding(horizontal = Gutter, vertical = 4.dp)) {
+                                    SecurityProtectionFooter(
+                                        profile = securityProfile,
+                                        onClick = { showInfoSheet = true },
+                                    )
+                                }
                             }
                         }
                     }
                 }
             }
         }
+    }
+
+    if (showRearrangeSheet && cards != null) {
+        RearrangeCardsSheet(
+            cards = cards,
+            onReorder = { order ->
+                scope.launch { onReorder(order) }
+            },
+            onDismiss = { showRearrangeSheet = false },
+        )
+    }
+
+    if (showInfoSheet && !locked) {
+        InfoBoxSheet(
+            items = allInfoItems,
+            dismissedIds = dismissedInfoIds,
+            onDismissItem = { id -> dismissedInfoIds = dismissedInfoIds + id },
+            onDismiss = { showInfoSheet = false },
+        )
+    }
+
+    taggingCard?.let { card ->
+        TagCardSheet(
+            card = card,
+            tags = availableTags,
+            onAssignTag = { tagId ->
+                scope.launch {
+                    app.repo.setCardTag(card.id, tagId)
+                }
+            },
+            onManageTags = { showCreateTagSheet = true },
+            onEditTag = { tag -> editingTag = tag },
+            onDeleteTag = { tag ->
+                scope.launch {
+                    app.repo.ledger.deleteCardTag(tag.id)
+                }
+            },
+            onDismiss = { taggingCard = null },
+        )
+    }
+
+    if (showCreateTagSheet) {
+        TagEditorSheet(
+            category = null,
+            onSave = { name, color, icon ->
+                showCreateTagSheet = false
+                scope.launch {
+                    app.repo.ledger.saveCardTag(CardTag(name = name, color = color, icon = icon))
+                }
+            },
+            onDelete = null,
+            onDismiss = { showCreateTagSheet = false },
+        )
+    }
+
+    editingTag?.let { tag ->
+        TagEditorSheet(
+            category = tag,
+            onSave = { name, color, icon ->
+                editingTag = null
+                scope.launch {
+                    app.repo.ledger.saveCardTag(tag.copy(name = name, color = color, icon = icon))
+                }
+            },
+            onDelete = {
+                editingTag = null
+                scope.launch {
+                    app.repo.ledger.deleteCardTag(tag.id)
+                }
+            },
+            onDismiss = { editingTag = null },
+        )
     }
 
     sheetFor?.takeIf { !locked }?.let { cw ->
@@ -261,24 +535,10 @@ fun HomeScreen(
                 )
                 RowDivider()
                 ListRow(
-                    Icons.Outlined.PushPin,
-                    if (cw.card.pinned) "Unpin from top" else "Pin to top",
-                    if (cw.card.pinned) "Back to soonest-due order" else "Keep in your pinned $MAX_PINS cards",
-                    onClick = {
-                        val pin = !cw.card.pinned
-                        sheetFor = null
-                        val pinnedNow = cards.orEmpty().count { it.card.pinned }
-                        if (pin && pinnedNow >= MAX_PINS) { haptic(Haptic.Reject); replacing = cw.card; return@ListRow }
-                        scope.launch {
-                            if (onPin(cw.card, pin, null)) {
-                                haptic(Haptic.Confirm)
-                                snackbar.showSnackbar(if (pin) "${cw.card.nickname} pinned to top" else "Unpinned")
-                            } else {
-                                haptic(Haptic.Reject)
-                                replacing = cw.card
-                            }
-                        }
-                    },
+                    Icons.Outlined.Tag,
+                    "Assign Card Tag",
+                    subtitle = "Organize this card",
+                    onClick = { sheetFor = null; taggingCard = cw.card },
                 )
                 RowDivider()
                 ListRow(
@@ -289,21 +549,6 @@ fun HomeScreen(
             }
             Spacer(Modifier.navigationBarsPadding().height(20.dp))
         }
-    }
-
-    replacing?.let { card ->
-        ReplacePinDialog(
-            card, cards.orEmpty().map { it.card }.filter { it.pinned },
-            onReplace = { id ->
-                replacing = null
-                scope.launch {
-                    val ok = onPin(card, true, id)
-                    haptic(if (ok) Haptic.Confirm else Haptic.Reject)
-                    snackbar.showSnackbar(if (ok) "${card.nickname} pinned to top" else "Couldn't pin ${card.nickname}")
-                }
-            },
-            onDismiss = { replacing = null },
-        )
     }
 }
 
@@ -367,11 +612,8 @@ private fun WealthEditorialHeader(credit: List<CardWithDue>, onOpen: (Long) -> U
 @Composable
 private fun EmptyVaultStage(
     ownerName: String,
-    deviceSecure: Boolean,
-    completeDataLockdown: Boolean,
     securityProfile: DeviceSecurityProfile,
     onInspectSecurity: (() -> Unit)?,
-    onOpenSettings: () -> Unit,
     onAddWith: (String?) -> Unit,
 ) {
     val hasCustomName = remember(ownerName) { isCustomOwnerName(ownerName) }
@@ -395,14 +637,6 @@ private fun EmptyVaultStage(
             ),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        if (completeDataLockdown) {
-            DataLockdownBanner(onClick = onOpenSettings)
-            Spacer(Modifier.height(14.dp))
-        }
-        if (!deviceSecure) {
-            LockWarning()
-            Spacer(Modifier.height(14.dp))
-        }
         BlueprintCardStage(
             badgeText = "STORED ONLY ON YOUR PHONE",
             modifier = Modifier.height(190.dp),
@@ -438,7 +672,7 @@ private fun SecurityProtectionFooter(
     profile: DeviceSecurityProfile,
     onClick: (() -> Unit)?,
 ) {
-    val accent = if (profile.isHardwareBacked) Good else Amber
+    val accent = MaterialTheme.colorScheme.primary
     val icon = when (profile.level) {
         ProtectionLevel.HARDWARE_CHIP -> Icons.Outlined.Memory
         ProtectionLevel.HARDWARE_TEE -> Icons.Filled.VerifiedUser
@@ -474,42 +708,64 @@ private fun SecurityProtectionFooter(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun DataLockdownBanner(onClick: () -> Unit) {
-    VaultCardContainer(
-        shape = RoundedCornerShape(16.dp),
-        borderColor = Amber.copy(alpha = 0.55f),
-        onClick = onClick,
-        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+fun InfoBoxSheet(
+    items: List<InfoItem>,
+    dismissedIds: Set<String>,
+    onDismissItem: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val active = items.filter { it.id !in dismissedIds }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        SecureDialogWindow()
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 32.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            Box(
-                modifier = Modifier
-                    .size(32.dp)
-                    .clip(CircleShape)
-                    .background(Amber.copy(alpha = 0.16f)),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Shield,
-                    contentDescription = "Complete Data Lockdown active",
-                    tint = Amber,
-                    modifier = Modifier.size(18.dp),
-                )
-            }
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
-                    text = "Complete Data Lockdown active",
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    "Info Box & System Alerts",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                     color = MaterialTheme.colorScheme.onSurface,
                 )
                 Text(
-                    text = "No data can enter or leave CC Manager · Tap to manage",
+                    "Active system alerts and security notifications",
                     style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            if (active.isNotEmpty()) {
+                Panel(padded = false) {
+                    active.forEachIndexed { idx, item ->
+                        if (idx > 0) RowDivider(inset = true)
+                        ListRow(
+                            icon = item.icon,
+                            title = item.title,
+                            subtitle = item.subtitle,
+                            iconTint = item.iconTint,
+                            action = @Composable {
+                                IconButton(onClick = { onDismissItem(item.id) }) {
+                                    Icon(Icons.Filled.Close, contentDescription = "Dismiss", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            },
+                            onClick = item.onClick ?: {},
+                        )
+                    }
+                }
+            } else {
+                Text(
+                    "No system info alerts.",
+                    style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
@@ -517,42 +773,345 @@ private fun DataLockdownBanner(onClick: () -> Unit) {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun LockWarning() {
-    Panel(padded = true, color = Amber.copy(alpha = 0.12f)) {
-        Text(
-            "No screen lock is set. Set a PIN, pattern or fingerprint in phone settings to lock CC Manager.",
-            style = MaterialTheme.typography.bodyMedium,
-        )
+fun TagCardSheet(
+    card: CardEntity,
+    tags: List<CardTag>,
+    onAssignTag: (Long?) -> Unit,
+    onManageTags: () -> Unit,
+    onEditTag: (CardTag) -> Unit,
+    onDeleteTag: (CardTag) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+    ) {
+        SecureDialogWindow()
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 32.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        "Assign Card Tag",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        "${card.nickname} •• ${card.last4}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                TextButton(onClick = { onDismiss(); onManageTags() }) {
+                    Text("Create Custom Tag", style = MaterialTheme.typography.labelMedium)
+                }
+            }
+
+            Panel(padded = false) {
+                ListRow(
+                    icon = Icons.Outlined.RemoveCircleOutline,
+                    title = "No Tag",
+                    subtitle = "Remove tag from this card",
+                    iconTint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    onClick = { onAssignTag(null); onDismiss() },
+                )
+                tags.forEach { tag ->
+                    RowDivider(inset = true)
+                    val iconVector = TagIcons.iconFor(tag.icon)
+                    val isAssigned = card.hasTag(tag.id)
+                    ListRow(
+                        icon = iconVector,
+                        title = tag.name,
+                        iconTint = MaterialTheme.colorScheme.primary,
+                        action = @Composable {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                IconButton(
+                                    onClick = { onDismiss(); onEditTag(tag) },
+                                    modifier = Modifier.size(28.dp),
+                                ) {
+                                    Icon(Icons.Outlined.Edit, "Edit tag", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
+                                }
+                                IconButton(
+                                    onClick = { onDeleteTag(tag) },
+                                    modifier = Modifier.size(28.dp),
+                                ) {
+                                    Icon(Icons.Outlined.Delete, "Delete tag", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(16.dp))
+                                }
+                            }
+                        },
+                        onClick = { onAssignTag(tag.id) },
+                    )
+                }
+            }
+        }
     }
 }
 
-@Preview(showBackground = true)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun HomeScreenPreview() {
-    CardsTheme {
-        val sampleCard = com.devanandsb.ccmanager.data.Card(
-            id = 1L,
-            nickname = "Regalia",
-            issuer = "HDFC",
-            network = "Visa",
-            last4 = "4321",
-            limitPaise = 10000000L,
-            outstandingPaise = 150000L,
-            color = 0xFF1E3A8A,
-        )
-        val sampleCardWithDue = CardWithDue(
-            card = sampleCard,
-            due = Billing.dueInfo(sampleCard, emptyList()),
-        )
-        HomeScreen(
-            cards = listOf(sampleCardWithDue),
-            deviceSecure = true,
-            onOpen = {},
-            onAdd = {},
-            onEdit = {},
-            onSettings = {},
-            onPin = { _, _, _ -> true },
-        )
+fun TagEditorSheet(
+    category: CardTag?,
+    onSave: (String, Long, String) -> Unit,
+    onDelete: (() -> Unit)?,
+    onDismiss: () -> Unit,
+) {
+    var tagName by remember { mutableStateOf(category?.name.orEmpty()) }
+    var selectedIcon by remember { mutableStateOf(category?.icon ?: "tag") }
+    var filterQuery by remember { mutableStateOf("") }
+    val primaryColor = MaterialTheme.colorScheme.primary
+
+    val filteredIcons = remember(filterQuery) {
+        if (filterQuery.isBlank()) TagIcons.all
+        else TagIcons.all.filter { it.label.contains(filterQuery, ignoreCase = true) || it.id.contains(filterQuery, ignoreCase = true) }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+    ) {
+        SecureDialogWindow()
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 32.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = if (category == null) "Create Custom Tag" else "Edit Tag",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+            }
+
+            OutlinedTextField(
+                value = tagName,
+                onValueChange = { tagName = it },
+                label = { Text("Tag Name") },
+                placeholder = { Text("e.g. Only for Bank Offers, UPI Cards") },
+                singleLine = true,
+                shape = MaterialTheme.shapes.small,
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = MaterialTheme.colorScheme.primary,
+                    unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
+                ),
+                modifier = Modifier.fillMaxWidth(),
+            )
+
+            // TAG ICON Grid
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        "TAG ICON",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        TagIcons.find(selectedIcon).label,
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+
+                OutlinedTextField(
+                    value = filterQuery,
+                    onValueChange = { filterQuery = it },
+                    placeholder = { Text("Search icons...", fontSize = 13.sp) },
+                    singleLine = true,
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier.fillMaxWidth().height(48.dp),
+                )
+
+                androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
+                    columns = androidx.compose.foundation.lazy.grid.GridCells.Adaptive(minSize = 44.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 200.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(filteredIcons, key = { it.id }) { iconSpec ->
+                        val isSelected = selectedIcon == iconSpec.id
+                        Box(
+                            modifier = Modifier
+                                .aspectRatio(1f)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (isSelected) primaryColor.copy(alpha = 0.18f) else MaterialTheme.colorScheme.surfaceContainer)
+                                .border(
+                                    if (isSelected) 1.5.dp else 0.5.dp,
+                                    if (isSelected) primaryColor else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.30f),
+                                    RoundedCornerShape(12.dp),
+                                )
+                                .clickable { selectedIcon = iconSpec.id },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = iconSpec.icon,
+                                contentDescription = iconSpec.label,
+                                tint = if (isSelected) primaryColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
+                }
+            }
+
+            VaultPrimaryButton(
+                text = if (category == null) "Create Custom Tag" else "Save Tag",
+                enabled = tagName.isNotBlank(),
+                onClick = { onSave(tagName.trim(), category?.color ?: 0xFF2563EBL, selectedIcon) },
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun RearrangeCardsSheet(
+    cards: List<CardWithDue>,
+    onReorder: (List<Long>) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var displayCards by remember(cards) { mutableStateOf(cards) }
+    val listState = rememberLazyListState()
+    val dragDropState = rememberDragDropState(
+        lazyListState = listState,
+        onMove = { fromIndex, toIndex ->
+            runCatching {
+                val visible = listState.layoutInfo.visibleItemsInfo
+                val fromKey = visible.find { it.index == fromIndex }?.key as? String
+                val toKey = visible.find { it.index == toIndex }?.key as? String
+                if (fromKey != null && toKey != null && fromKey.startsWith("card_") && toKey.startsWith("card_")) {
+                    val fromId = fromKey.removePrefix("card_").toLongOrNull()
+                    val toId = toKey.removePrefix("card_").toLongOrNull()
+                    if (fromId != null && toId != null) {
+                        val idxFrom = displayCards.indexOfFirst { it.card.id == fromId }
+                        val idxTo = displayCards.indexOfFirst { it.card.id == toId }
+                        if (idxFrom in displayCards.indices && idxTo in displayCards.indices && idxFrom != idxTo) {
+                            val mutable = displayCards.toMutableList()
+                            val item = mutable.removeAt(idxFrom)
+                            val safeTarget = idxTo.coerceIn(0, mutable.size)
+                            mutable.add(safeTarget, item)
+                            displayCards = mutable
+                        }
+                    }
+                }
+            }
+        },
+        onDragEnd = {
+            onReorder(displayCards.map { it.card.id })
+        }
+    )
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+    ) {
+        SecureDialogWindow()
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 32.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        "Rearrange Cards",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        "Drag cards up or down to reorder them in your wallet",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                TextButton(onClick = {
+                    onReorder(displayCards.map { it.card.id })
+                    onDismiss()
+                }) {
+                    Text("Done", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold))
+                }
+            }
+
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 520.dp)
+                    .dragContainer(dragDropState, enabled = true),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+                contentPadding = PaddingValues(vertical = 4.dp),
+            ) {
+                items(displayCards, key = { "card_${it.card.id}" }) { cw ->
+                    val itemKey = "card_${cw.card.id}"
+                    val isDragging = dragDropState.draggingItemIndex == listState.layoutInfo.visibleItemsInfo.find { it.key == itemKey }?.index
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .graphicsLayer {
+                                if (isDragging) {
+                                    translationY = dragDropState.draggingItemOffset.value
+                                    scaleX = 1.03f
+                                    scaleY = 1.03f
+                                    alpha = 0.94f
+                                    shadowElevation = 16.dp.toPx()
+                                }
+                            }
+                    ) {
+                        CardFace(cw = cw, ownShadow = true, modifier = Modifier.fillMaxWidth())
+
+                        // Drag Handle Badge Overlay
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(top = 12.dp, end = 12.dp)
+                                .clip(CircleShape)
+                                .background(Color.Black.copy(alpha = 0.45f))
+                                .border(0.5.dp, Color.White.copy(alpha = 0.30f), CircleShape)
+                                .padding(6.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.DragHandle,
+                                contentDescription = "Drag to reorder",
+                                tint = Color.White,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }

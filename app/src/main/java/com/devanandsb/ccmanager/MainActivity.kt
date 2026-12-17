@@ -394,7 +394,7 @@ class MainActivity : FragmentActivity() {
                                     },
                                     onEdit = { nav.navigate("edit/$it") },
                                     onSettings = { nav.navigate("settings") },
-                                    onPin = { c, pin, replacing -> app.repo.setPinned(c, pin, replacing) },
+                                    onReorder = { order -> app.repo.updateCardOrder(order) },
                                 )
                             }
                         }

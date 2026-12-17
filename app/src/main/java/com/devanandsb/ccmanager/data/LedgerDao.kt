@@ -173,4 +173,20 @@ interface LedgerDao {
         deleteTxnsFor(statementId)
         return lines.count { insertTxn(it) != -1L }
     }
+
+    // Card tags (separate from transaction categories)
+    @Query("SELECT * FROM card_tags ORDER BY name")
+    fun observeCardTags(): Flow<List<CardTag>>
+
+    @Query("SELECT * FROM card_tags")
+    suspend fun cardTags(): List<CardTag>
+
+    @Insert
+    suspend fun insertCardTag(tag: CardTag): Long
+
+    @Update
+    suspend fun updateCardTag(tag: CardTag)
+
+    @Query("DELETE FROM card_tags WHERE id = :id")
+    suspend fun deleteCardTag(id: Long)
 }

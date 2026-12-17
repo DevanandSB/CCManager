@@ -68,7 +68,7 @@ class Repo(private val dao: CardDao, private val ledgerDao: LedgerDao, private v
      */
     suspend fun setArchived(id: Long, archived: Boolean) {
         val c = dao.card(id) ?: return
-        dao.update(c.copy(archivedAt = if (archived) System.currentTimeMillis() else null, pinned = !archived && c.pinned))
+        dao.update(c.copy(archivedAt = if (archived) System.currentTimeMillis() else null))
         if (archived) Reminders.cancel(context, id) else reschedule(id)
     }
 
@@ -185,21 +185,32 @@ class Repo(private val dao: CardDao, private val ledgerDao: LedgerDao, private v
         dao.delete(id)
     }
 
-    /**
-     * Pins (up to [com.devanandsb.ccmanager.ui.MAX_PINS]) or unpins a card. When the limit is reached, [replacing] names the
-     * pinned card that makes room; without it the pin is refused and false is returned.
-     */
-    suspend fun setPinned(card: Card, pinned: Boolean, replacing: Long? = null): Boolean =
-        // Check first and write both rows together, so a refused pin changes nothing.
+    suspend fun setCardTag(cardId: Long, tagId: Long?) {
         CardsApp.from(context).db.withTransaction {
-            if (pinned) {
-                val others = dao.cards().count { it.pinned && it.archivedAt == null && it.id != card.id && it.id != replacing }
-                if (others >= com.devanandsb.ccmanager.ui.MAX_PINS) return@withTransaction false
-                replacing?.takeIf { it != card.id }?.let { id -> dao.card(id)?.let { dao.update(it.copy(pinned = false)) } }
+            val card = dao.card(cardId) ?: return@withTransaction
+            val allowedTagIds = ledgerDao.cardTags().map { it.id }
+            if (tagId == null) {
+                dao.update(card.copy(tagId = null, tagIds = ""))
+            } else {
+                if (tagId !in allowedTagIds) return@withTransaction
+                val current = card.tagIdList.filter { it in allowedTagIds }
+                val updated = if (tagId in current) current - tagId else current + tagId
+                dao.update(card.copy(tagId = updated.firstOrNull(), tagIds = updated.joinToString(",")))
             }
-            dao.card(card.id)?.let { dao.update(it.copy(pinned = pinned)) }
-            true
         }
+    }
+
+    suspend fun updateCardOrder(orderedIds: List<Long>) {
+        CardsApp.from(context).db.withTransaction {
+            orderedIds.forEachIndexed { index, id ->
+                dao.card(id)?.let { c ->
+                    if (c.sortOrder != index.toLong()) {
+                        dao.update(c.copy(sortOrder = index.toLong()))
+                    }
+                }
+            }
+        }
+    }
 
     suspend fun setOutstanding(id: Long, paise: Long) {
         val clean = paise.coerceAtLeast(0L)

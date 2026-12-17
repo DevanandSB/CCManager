@@ -9,6 +9,7 @@ import com.devanandsb.ccmanager.ingest.Parsers
 import com.devanandsb.ccmanager.ingest.TxnKind
 import com.devanandsb.ccmanager.ingest.PdfProfile
 import com.devanandsb.ccmanager.security.Keys
+import com.devanandsb.ccmanager.data.CardTag
 import kotlinx.coroutines.flow.Flow
 import java.security.MessageDigest
 
@@ -212,6 +213,7 @@ class Ledger(private val dao: LedgerDao, private val onCardChanged: suspend (Lon
     val categories: Flow<List<Category>> = dao.observeCategories()
     val mailSources: Flow<List<MailSource>> = dao.observeMailSources()
     val importLog: Flow<List<ImportLog>> = dao.observeImportLog()
+    val cardTags: Flow<List<CardTag>> = dao.observeCardTags()
 
     fun statement(id: Long) = dao.observeStatement(id)
     fun linesFor(statementId: Long) = dao.observeTxnsFor(statementId)
@@ -228,7 +230,23 @@ class Ledger(private val dao: LedgerDao, private val onCardChanged: suspend (Lon
         DefaultCategories.rules(ids).forEach { r ->
             if (r.pattern.lowercase() !in existingPatterns) dao.insertRule(r)
         }
+        ensureCardTagsSeeded()
     }
+
+    suspend fun ensureCardTagsSeeded() {
+        val names = dao.cardTags().associateBy { it.name.lowercase() }
+        if (names["only for bank offers"] == null) {
+            dao.insertCardTag(CardTag(name = "Only for Bank Offers", color = 0xFF2563EB, icon = "bank"))
+        }
+        if (names["upi cards"] == null) {
+            dao.insertCardTag(CardTag(name = "UPI Cards", color = 0xFF0D9488, icon = "qr_scanner"))
+        }
+    }
+
+    suspend fun saveCardTag(tag: CardTag): Long =
+        if (tag.id == 0L) dao.insertCardTag(tag) else { dao.updateCardTag(tag); tag.id }
+
+    suspend fun deleteCardTag(id: Long) = dao.deleteCardTag(id)
 
     suspend fun categorizer() = Categorizer(dao.rules(), dao.categories())
 
@@ -355,7 +373,7 @@ class Ledger(private val dao: LedgerDao, private val onCardChanged: suspend (Lon
     suspend fun rememberPassword(pw: String, card: Card? = null, requireAuth: Boolean? = null, customLabel: String = "") {
         if (pw.isBlank()) return
         val m = profileSourceOnce()
-        val p = profileOrThrow(m)
+        val p = profileOrThrow(m) 
         val label = card?.let { "${it.nickname} · •• ${it.last4}" } ?: customLabel
         val updatedCardPws = p.cardPasswords.toMutableList()
         val existingIdx = updatedCardPws.indexOfFirst {

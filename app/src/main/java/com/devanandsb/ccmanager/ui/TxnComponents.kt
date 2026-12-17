@@ -61,6 +61,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -81,11 +82,12 @@ private fun extractCustomTxnNote(note: String): String? = note.trim().ifEmpty { 
 
 /** Smooth borderless pill toggle replacing outlined M3 FilterChips. */
 @Composable
-private fun TonalChoicePill(
+fun TonalChoicePill(
     label: String,
     selected: Boolean,
     onClick: () -> Unit,
     accent: Color = MaterialTheme.colorScheme.primary,
+    icon: ImageVector? = null,
     dotColor: Color? = null,
 ) {
     val isDark = LocalIsDark.current
@@ -116,7 +118,9 @@ private fun TonalChoicePill(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(7.dp),
         ) {
-            if (dotColor != null) {
+            if (icon != null) {
+                Icon(icon, contentDescription = null, tint = if (selected) accent else MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(15.dp))
+            } else if (dotColor != null) {
                 Box(Modifier.size(8.dp).clip(CircleShape).background(dotColor))
             }
             Text(
@@ -128,7 +132,7 @@ private fun TonalChoicePill(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            if (selected) {
+            if (selected && icon == null) {
                 Icon(
                     Icons.Filled.Check,
                     contentDescription = null,

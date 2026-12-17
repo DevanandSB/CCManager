@@ -39,7 +39,6 @@ import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Fingerprint
 import androidx.compose.material.icons.outlined.MailOutline
-import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Unarchive
 import androidx.compose.material.icons.outlined.UploadFile
 import androidx.compose.material.icons.outlined.Visibility
@@ -142,7 +141,6 @@ fun DetailScreen(
     var payDialog by remember { mutableStateOf(false) }
     var balanceDialog by remember { mutableStateOf(false) }
     var confirmDeletePayment by remember { mutableStateOf<Payment?>(null) }
-    var pinFull by remember { mutableStateOf<List<Card>?>(null) }
     var tiltPromptDir by remember { mutableStateOf<String?>(null) }
     var unlocking by remember { mutableStateOf(false) }
     var resumed by remember { mutableStateOf(true) }
@@ -198,7 +196,7 @@ fun DetailScreen(
         )
     val minDue = latest?.takeIf { latestMatchesCycle }?.minDuePaise?.takeIf { it > 0L }
     val promptOpen by rememberUpdatedState(tiltPromptDir != null)
-    val modalOpen by rememberUpdatedState(unlocking || menu || confirmDelete || payDialog || balanceDialog || confirmDeletePayment != null || pinFull != null)
+    val modalOpen by rememberUpdatedState(unlocking || menu || confirmDelete || payDialog || balanceDialog || confirmDeletePayment != null)
     val isRevealed by rememberUpdatedState(revealed != null)
     val revealDetectAfter by rememberUpdatedState(revealDetectAfterMs)
     DisposableEffect(c.id, hasSecrets, locked, resumed) {
@@ -314,17 +312,6 @@ fun DetailScreen(
                                 onClick = { menu = true },
                             )
                             DropdownMenu(menu, onDismissRequest = { menu = false }) {
-                                if (!archived) DropdownMenuItem(
-                                    text = { Text(if (c.pinned) "Unpin from stack" else "Pin to stack") },
-                                    leadingIcon = { Icon(Icons.Outlined.PushPin, null) },
-                                    onClick = {
-                                        menu = false
-                                        scope.launch {
-                                            if (repo.setPinned(c, !c.pinned)) haptic(Haptic.Confirm)
-                                            else { haptic(Haptic.Reject); pinFull = repo.activeCards(includeAll = true).filter { it.pinned } }
-                                        }
-                                    },
-                                )
                                 DropdownMenuItem(
                                     text = { Text(if (archived) "Restore card" else "Archive card") },
                                     leadingIcon = { Icon(if (archived) Icons.Outlined.Unarchive else Icons.Outlined.Archive, null) },
@@ -352,12 +339,6 @@ fun DetailScreen(
                 )
             },
         ) { pad ->
-            pinFull?.let { pinned ->
-                ReplacePinDialog(c, pinned, onReplace = { id ->
-                    pinFull = null
-                    scope.launch { haptic(if (repo.setPinned(c, true, id)) Haptic.Confirm else Haptic.Reject) }
-                }, onDismiss = { pinFull = null })
-            }
             Column(
                 Modifier
                     .fillMaxSize()

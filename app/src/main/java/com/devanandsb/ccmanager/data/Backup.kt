@@ -149,7 +149,7 @@ object Backup {
                     JSONObject().put("id", c.id).put("nickname", c.nickname).put("issuer", c.issuer).put("network", c.network)
                         .put("last4", c.last4).put("limitPaise", c.limitPaise).put("outstandingPaise", c.outstandingPaise)
                         .put("statementDay", c.statementDay).put("dueOffsetDays", c.dueOffsetDays).put("color", c.color)
-                        .put("pinned", c.pinned).put("reminderLeads", c.reminderLeads).put("notes", c.notes)
+                        .put("reminderLeads", c.reminderLeads).put("notes", c.notes)
                         .put("createdAt", c.createdAt).putOpt("archivedAt", c.archivedAt).put("kind", c.kind).putOpt("art", c.art)
                         .put("billingSet", c.billingSet)
                         .apply {
@@ -277,7 +277,7 @@ object Backup {
                 id = id, nickname = nickname, issuer = issuer, network = network,
                 last4 = last4, limitPaise = limitPaise, outstandingPaise = outstandingPaise,
                 statementDay = statementDay, dueOffsetDays = dueOffsetDays, color = c.getLong("color"),
-                pinned = c.optBoolean("pinned"), reminderLeads = c.optString("reminderLeads", "5,2,0"), notes = notes,
+                reminderLeads = c.optString("reminderLeads", "5,2,0"), notes = notes,
                 createdAt = c.optLong("createdAt", System.currentTimeMillis()), archivedAt = c.lOrNull("archivedAt"),
                 kind = kind,
                 art = c.optString("art").ifBlank { null },

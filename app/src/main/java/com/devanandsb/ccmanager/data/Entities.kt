@@ -40,7 +40,28 @@ data class Card(
      * placeholders, so it has no dues or reminders until you set one (or a statement is imported).
      */
     @ColumnInfo(defaultValue = "1") val billingSet: Boolean = true,
+    @ColumnInfo(defaultValue = "0") val sortOrder: Long = 0,
+    @ColumnInfo(defaultValue = "none") val priority: String = CardPriority.NONE,
+    @ColumnInfo(defaultValue = "NULL") val tagId: Long? = null,
+    @ColumnInfo(defaultValue = "") val tagIds: String = "",
 )
+
+val Card.tagIdList: List<Long>
+    get() = buildList {
+        tagId?.let { add(it) }
+        if (tagIds.isNotBlank()) {
+            addAll(tagIds.split(",").mapNotNull { it.trim().toLongOrNull() })
+        }
+    }.distinct()
+
+fun Card.hasTag(targetTagId: Long): Boolean =
+    targetTagId in tagIdList
+
+object CardPriority {
+    const val PRIMARY = "primary"
+    const val SECONDARY = "secondary"
+    const val NONE = "none"
+}
 
 object CardKind {
     const val CREDIT = "credit"
@@ -236,4 +257,12 @@ data class HolderName(
 data class SenderCard(
     @PrimaryKey val sender: String,
     val cardId: Long,
+)
+
+@Entity(tableName = "card_tags")
+data class CardTag(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val name: String,
+    val color: Long = 0xFF795926,
+    @ColumnInfo(defaultValue = "tag") val icon: String = "tag",
 )

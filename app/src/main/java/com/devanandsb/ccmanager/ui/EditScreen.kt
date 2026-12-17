@@ -163,7 +163,6 @@ fun EditScreen(
 
     var loaded by rememberSaveable { mutableStateOf(isNew) }
     var original by rememberSaveable { mutableStateOf<Long?>(null) }
-    var pinned by rememberSaveable { mutableStateOf(false) }
 
     var nickname by rememberEncryptedSaveable("edit_nickname", cardId) { activePrefill?.nickname.orEmpty() }
     var issuer by rememberSaveable { mutableStateOf(prefillIssuer) }
@@ -305,7 +304,7 @@ fun EditScreen(
         knowBillingDetails = c.billingSet || c.limitPaise > 0L || c.outstandingPaise > 0L || savedPostSpend > 0L
         dueOffsetManual = c.billingSet
         loadedDue = cw.due.dueDate.toEpochDay().takeIf { c.billingSet }
-        leads = c.reminderLeads; notes = c.notes; original = c.createdAt; pinned = c.pinned; art = c.art
+        leads = c.reminderLeads; notes = c.notes; original = c.createdAt; art = c.art
         val sec = repo.secret(cardId)
         sec?.let { stored = listOf(it.numberEnc != null, it.expiryEnc != null, it.cvvEnc != null, it.holderEnc != null) }
         val hasFullStored = sec?.let { it.numberEnc != null || it.expiryEnc != null || it.cvvEnc != null } ?: false
@@ -468,7 +467,6 @@ fun EditScreen(
             statementDay = day!!,
             dueOffsetDays = offset!!,
             color = Issuers.byName(issuer).color,
-            pinned = pinned,
             reminderLeads = Billing.parseLeads(leads).joinToString(","),
             notes = notes.trim(),
             createdAt = original ?: System.currentTimeMillis(),

@@ -45,7 +45,7 @@ class CardAutofillService : AutofillService() {
                 val db = app.db
                 val withSecrets = db.dao().cardIdsWithNumbers().toSet()
                 val cards = db.dao().cards().filter { it.archivedAt == null && it.id in withSecrets }
-                    .sortedWith(compareByDescending<com.devanandsb.ccmanager.data.Card> { it.pinned }.thenBy { it.nickname })
+                    .sortedBy { it.sortOrder }
                 if (cards.isEmpty()) return@runCatching null
                 val builder = FillResponse.Builder()
                 cards.take(MAX_SUGGESTIONS).forEach { card ->
