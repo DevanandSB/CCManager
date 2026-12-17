@@ -557,7 +557,7 @@ fun SettingsScreen(
                                 icon = Icons.Outlined.Key,
                                 title = "Saved PDF passwords",
                                 subtitle = "Manage details used to unlock bank PDFs",
-                                iconTint = Amber,
+                                iconTint = MaterialTheme.colorScheme.primary,
                                 chevron = true,
                                 onClick = onPasswords,
                             )

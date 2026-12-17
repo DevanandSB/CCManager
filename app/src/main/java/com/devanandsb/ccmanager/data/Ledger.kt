@@ -234,12 +234,20 @@ class Ledger(private val dao: LedgerDao, private val onCardChanged: suspend (Lon
     }
 
     suspend fun ensureCardTagsSeeded() {
-        val names = dao.cardTags().associateBy { it.name.lowercase() }
-        if (names["only for bank offers"] == null) {
+        val tags = dao.cardTags()
+        val names = tags.associateBy { it.name.lowercase() }
+        val bankTag = names["only for bank offers"]
+        if (bankTag == null) {
             dao.insertCardTag(CardTag(name = "Only for Bank Offers", color = 0xFF2563EB, icon = "bank"))
+        } else if (bankTag.icon != "bank") {
+            dao.updateCardTag(bankTag.copy(icon = "bank"))
         }
-        if (names["upi cards"] == null) {
+
+        val upiTag = names["upi cards"]
+        if (upiTag == null) {
             dao.insertCardTag(CardTag(name = "UPI Cards", color = 0xFF0D9488, icon = "qr_scanner"))
+        } else if (upiTag.icon != "qr_scanner") {
+            dao.updateCardTag(upiTag.copy(icon = "qr_scanner"))
         }
     }
 

@@ -203,15 +203,6 @@ fun CardFace(cw: CardWithDue, modifier: Modifier = Modifier, ownShadow: Boolean 
                 }
                 Spacer(Modifier.weight(1f))
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Chip()
-                    Spacer(Modifier.width(8.dp))
-                    Icon(
-                        Icons.Outlined.Contactless,
-                        contentDescription = null,
-                        tint = dim.copy(alpha = 0.72f),
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(Modifier.width(10.dp))
                     Text(
                         "•••• •••• •••• ${c.last4}", color = onCard,
                         style = TextStyle(fontFamily = SourceCodePro, fontSize = 15.5.sp, letterSpacing = 1.4.sp, fontWeight = FontWeight.SemiBold).tabular,

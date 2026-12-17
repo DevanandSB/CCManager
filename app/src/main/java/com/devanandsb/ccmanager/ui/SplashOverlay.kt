@@ -74,15 +74,40 @@ import com.devanandsb.ccmanager.security.ProtectionLevel
 import kotlin.math.PI
 import kotlin.math.sin
 
-private val VaultObsidianMidnight = Color(0xFF0C0D11)
-private val VaultObsidianSurface = Color(0xFF14161D)
-private val VaultObsidianTile = Color(0xFF1E2027)
-private val VaultObsidianElevated = Color(0xFF282B33)
-private val VaultGold = Color(0xFFEAC083)
-private val VaultGoldSoft = Color(0xFFF4DFC5)
-private val VaultGoldMuted = Color(0xFFCBA656)
-private val VaultPorcelain = Color(0xFFE8E9EE)
-private val VaultSubText = Color(0xFFB8BAC4)
+private data class SplashColors(
+    val midnight: Color,
+    val surface: Color,
+    val tile: Color,
+    val elevated: Color,
+    val gold: Color,
+    val goldSoft: Color,
+    val goldMuted: Color,
+    val porcelain: Color,
+    val subText: Color,
+)
+
+@Composable
+private fun splashColors(): SplashColors {
+    val primary = MaterialTheme.colorScheme.primary
+    val bg = MaterialTheme.colorScheme.background
+    val surface = MaterialTheme.colorScheme.surfaceContainerLow
+    val surfaceHigh = MaterialTheme.colorScheme.surfaceContainerHigh
+    val onSurface = MaterialTheme.colorScheme.onSurface
+    val onSurfaceVariant = MaterialTheme.colorScheme.onSurfaceVariant
+    return remember(primary, bg, surface, surfaceHigh, onSurface, onSurfaceVariant) {
+        SplashColors(
+            midnight = bg,
+            surface = surface,
+            tile = surfaceHigh,
+            elevated = surfaceHigh,
+            gold = primary,
+            goldSoft = primary,
+            goldMuted = primary,
+            porcelain = onSurface,
+            subText = onSurfaceVariant,
+        )
+    }
+}
 
 /** Clickable CC Manager app icon emblem in headers; tapping opens the animated On-Device Enclave showcase. */
 @Composable
@@ -118,6 +143,7 @@ fun VaultSecurityModal(
     securityProfile: DeviceSecurityProfile = DeviceSecurityProfile.previewDefault(),
     onDismiss: () -> Unit,
 ) {
+    val c = splashColors()
     val enter = remember { Animatable(0f) }
     LaunchedEffect(Unit) {
         enter.animateTo(1f, tween(520, easing = FastOutSlowInEasing))
@@ -166,7 +192,7 @@ fun VaultSecurityModal(
         ) {
             Surface(
                 shape = RoundedCornerShape(28.dp),
-                color = VaultObsidianSurface,
+                color = c.surface,
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 20.dp)
@@ -180,9 +206,9 @@ fun VaultSecurityModal(
                         1.dp,
                         Brush.linearGradient(
                             listOf(
-                                VaultGold.copy(alpha = 0.55f),
+                                c.gold.copy(alpha = 0.55f),
                                 Color.White.copy(alpha = 0.08f),
-                                VaultGoldMuted.copy(alpha = 0.30f),
+                                c.goldMuted.copy(alpha = 0.30f),
                             ),
                         ),
                         RoundedCornerShape(28.dp),
@@ -194,7 +220,7 @@ fun VaultSecurityModal(
                         .fillMaxWidth()
                         .background(
                             Brush.verticalGradient(
-                                0f to VaultObsidianElevated.copy(alpha = 0.45f),
+                                0f to c.elevated.copy(alpha = 0.45f),
                                 0.45f to Color.Transparent,
                             ),
                         )
@@ -207,14 +233,14 @@ fun VaultSecurityModal(
                             val center = Offset(size.width / 2, size.height / 2)
                             val maxR = size.minDimension * 0.48f
                             drawCircle(
-                                color = VaultGold.copy(alpha = (1f - ringExpand) * 0.42f),
+                                color = c.gold.copy(alpha = (1f - ringExpand) * 0.42f),
                                 radius = lerp(maxR * 0.48f, maxR, ringExpand),
                                 center = center,
                                 style = Stroke(width = 2.dp.toPx()),
                             )
                             val ring2 = ((ringExpand + 0.5f) % 1f)
                             drawCircle(
-                                color = VaultGoldSoft.copy(alpha = (1f - ring2) * 0.28f),
+                                color = c.goldSoft.copy(alpha = (1f - ring2) * 0.28f),
                                 radius = lerp(maxR * 0.48f, maxR, ring2),
                                 center = center,
                                 style = Stroke(width = 1.5.dp.toPx()),
@@ -230,12 +256,12 @@ fun VaultSecurityModal(
 
                     Surface(
                         shape = CircleShape,
-                        color = VaultGold.copy(alpha = 0.14f),
-                        modifier = Modifier.border(0.6.dp, VaultGold.copy(alpha = 0.40f), CircleShape),
+                        color = c.gold.copy(alpha = 0.14f),
+                        modifier = Modifier.border(0.6.dp, c.gold.copy(alpha = 0.40f), CircleShape),
                     ) {
                         Text(
                             levelBadge,
-                            color = VaultGold,
+                            color = c.gold,
                             fontFamily = InstrumentSans,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,
@@ -250,14 +276,14 @@ fun VaultSecurityModal(
                     Text(
                         "Zero-Compromise Vault",
                         style = MaterialTheme.typography.headlineMedium,
-                        color = VaultPorcelain,
+                        color = c.porcelain,
                         textAlign = TextAlign.Center,
                     )
                     Spacer(Modifier.height(6.dp))
                     Text(
                         "Every card, statement, setting, and UI state is encrypted on this device with zero cloud storage.",
                         style = MaterialTheme.typography.bodyMedium,
-                        color = VaultSubText,
+                        color = c.subText,
                         textAlign = TextAlign.Center,
                     )
 
@@ -296,11 +322,12 @@ fun VaultSecurityModal(
 
 @Composable
 private fun VaultPillarRow(icon: ImageVector, title: String, body: String) {
+    val c = splashColors()
     Row(
         Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(18.dp))
-            .background(VaultObsidianTile)
+            .background(c.tile)
             .border(0.75.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(18.dp))
             .padding(14.dp),
         verticalAlignment = Alignment.Top,
@@ -309,15 +336,15 @@ private fun VaultPillarRow(icon: ImageVector, title: String, body: String) {
             Modifier
                 .size(36.dp)
                 .clip(RoundedCornerShape(11.dp))
-                .background(VaultGold.copy(alpha = 0.16f)),
+                .background(c.gold.copy(alpha = 0.16f)),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(icon, null, tint = VaultGold, modifier = Modifier.size(19.dp))
+            Icon(icon, null, tint = c.gold, modifier = Modifier.size(19.dp))
         }
         Column(Modifier.padding(start = 12.dp)) {
-            Text(title, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold), color = VaultPorcelain)
+            Text(title, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold), color = c.porcelain)
             Spacer(Modifier.height(2.dp))
-            Text(body, style = MaterialTheme.typography.bodySmall, color = VaultSubText)
+            Text(body, style = MaterialTheme.typography.bodySmall, color = c.subText)
         }
     }
 }
@@ -328,6 +355,7 @@ private fun VaultPillarRow(icon: ImageVector, title: String, body: String) {
 @Composable
 fun SplashOverlay(onFinished: () -> Unit) {
     BackHandler(enabled = true) { }
+    val c = splashColors()
     val anim = remember { Animatable(0f) }
     val ownerName = LocalOwnerName.current
     val hasCustomName = isCustomOwnerName(ownerName)
@@ -348,13 +376,13 @@ fun SplashOverlay(onFinished: () -> Unit) {
         Modifier
             .fillMaxSize()
             .graphicsLayer { alpha = overallAlpha }
-            .background(VaultObsidianMidnight)
+            .background(c.midnight)
             .drawBehind {
                 val glowAlpha = sin(t.coerceIn(0f, 1f) * PI).toFloat().coerceIn(0f, 1f) * 0.26f
                 drawCircle(
                     Brush.radialGradient(
-                        0f to VaultGold.copy(alpha = glowAlpha),
-                        0.55f to VaultObsidianElevated.copy(alpha = glowAlpha * 0.42f),
+                        0f to c.gold.copy(alpha = glowAlpha),
+                        0.55f to c.elevated.copy(alpha = glowAlpha * 0.42f),
                         1f to Color.Transparent,
                         center = Offset(size.width * 0.5f, size.height * 0.44f),
                         radius = size.width * 0.68f,
@@ -388,24 +416,24 @@ fun SplashOverlay(onFinished: () -> Unit) {
                     .shadow(
                         elevation = 26.dp,
                         shape = cardShape,
-                        ambientColor = VaultGold.copy(alpha = 0.28f),
+                        ambientColor = c.gold.copy(alpha = 0.28f),
                         spotColor = Color.Black,
                     )
                     .clip(cardShape)
                     .background(
                         Brush.linearGradient(
-                            0f to VaultObsidianElevated,
-                            0.52f to VaultObsidianSurface,
-                            1f to VaultObsidianMidnight,
+                            0f to c.elevated,
+                            0.52f to c.surface,
+                            1f to c.midnight,
                         ),
                     )
                     .border(
                         1.15.dp,
                         Brush.linearGradient(
                             listOf(
-                                VaultGold.copy(alpha = 0.65f),
+                                c.gold.copy(alpha = 0.65f),
                                 Color.White.copy(alpha = 0.14f),
-                                VaultGoldMuted.copy(alpha = 0.35f),
+                                c.goldMuted.copy(alpha = 0.35f),
                             ),
                         ),
                         cardShape,
@@ -419,9 +447,9 @@ fun SplashOverlay(onFinished: () -> Unit) {
                     drawRect(
                         Brush.linearGradient(
                             0f to Color.Transparent,
-                            0.42f to VaultGoldSoft.copy(alpha = 0.08f),
+                            0.42f to c.goldSoft.copy(alpha = 0.08f),
                             0.50f to Color.White.copy(alpha = 0.22f),
-                            0.58f to VaultGoldSoft.copy(alpha = 0.08f),
+                            0.58f to c.goldSoft.copy(alpha = 0.08f),
                             1f to Color.Transparent,
                             start = Offset(center - band, 0f),
                             end = Offset(center + band, h),
@@ -438,7 +466,7 @@ fun SplashOverlay(onFinished: () -> Unit) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             "PRIVATE VAULT",
-                            color = VaultGold.copy(alpha = 0.92f),
+                            color = c.gold.copy(alpha = 0.92f),
                             fontFamily = InstrumentSans,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.SemiBold,
@@ -448,7 +476,7 @@ fun SplashOverlay(onFinished: () -> Unit) {
                         Icon(
                             Icons.Outlined.Contactless,
                             contentDescription = null,
-                            tint = VaultGold.copy(alpha = 0.80f),
+                            tint = c.gold.copy(alpha = 0.80f),
                             modifier = Modifier.size(18.dp),
                         )
                     }
@@ -457,7 +485,7 @@ fun SplashOverlay(onFinished: () -> Unit) {
                         Modifier
                             .size(width = 36.dp, height = 26.dp)
                             .clip(RoundedCornerShape(6.dp))
-                            .background(Brush.linearGradient(listOf(VaultGoldSoft, VaultGold, VaultGoldMuted))),
+                            .background(Brush.linearGradient(listOf(c.goldSoft, c.gold, c.goldMuted))),
                     ) {
                         val w = size.width
                         val h = size.height
@@ -483,7 +511,7 @@ fun SplashOverlay(onFinished: () -> Unit) {
                     ) {
                         Text(
                             "••••  ••••  ••••  ••••",
-                            color = VaultPorcelain.copy(alpha = 0.92f),
+                            color = c.porcelain.copy(alpha = 0.92f),
                             style = MonoMedium.copy(fontSize = 13.sp),
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy((-8).dp)) {
@@ -491,13 +519,13 @@ fun SplashOverlay(onFinished: () -> Unit) {
                                 Modifier
                                     .size(20.dp)
                                     .clip(CircleShape)
-                                    .background(VaultGold.copy(alpha = 0.92f)),
+                                    .background(c.gold.copy(alpha = 0.92f)),
                             )
                             Box(
                                 Modifier
                                     .size(20.dp)
                                     .clip(CircleShape)
-                                    .background(VaultPorcelain.copy(alpha = 0.78f)),
+                                    .background(c.porcelain.copy(alpha = 0.78f)),
                             )
                         }
                     }
@@ -518,7 +546,7 @@ fun SplashOverlay(onFinished: () -> Unit) {
                 if (hasCustomName) {
                     Text(
                         greeting.uppercase(),
-                        color = VaultGold,
+                        color = c.gold,
                         fontFamily = InstrumentSans,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -528,7 +556,7 @@ fun SplashOverlay(onFinished: () -> Unit) {
                     Spacer(Modifier.height(4.dp))
                     Text(
                         ownerName,
-                        color = VaultPorcelain,
+                        color = c.porcelain,
                         fontFamily = Mulish,
                         fontSize = 20.sp,
                         fontWeight = FontWeight.ExtraBold,
@@ -540,7 +568,7 @@ fun SplashOverlay(onFinished: () -> Unit) {
                 } else {
                     Text(
                         "CC MANAGER",
-                        color = VaultPorcelain,
+                        color = c.porcelain,
                         fontFamily = Mulish,
                         fontSize = 16.sp,
                         fontWeight = FontWeight.ExtraBold,
@@ -553,7 +581,7 @@ fun SplashOverlay(onFinished: () -> Unit) {
                         .width(lerp(12f, 56f, shimmer).dp)
                         .height(2.dp)
                         .clip(CircleShape)
-                        .background(Brush.horizontalGradient(listOf(Color.Transparent, VaultGold, Color.Transparent))),
+                        .background(Brush.horizontalGradient(listOf(Color.Transparent, c.gold, Color.Transparent))),
                 )
             }
         }

@@ -60,6 +60,7 @@ class CardsApp : Application() {
         scope.launch {
             com.devanandsb.ccmanager.security.DeviceSecurity.inspect(this@CardsApp)
             repo.ledger.ensureSeeded()
+            repo.autoTagRuPayCards()
             // Seed BIN table from bundled CSV on first run (no-op once populated).
             BinLookup.seed(this@CardsApp)
             if (!prefs.isNetworkBlocked) {

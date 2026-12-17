@@ -46,6 +46,7 @@ import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.RemoveCircleOutline
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.SwapVert
@@ -143,8 +144,10 @@ fun HomeScreen(
     val context = LocalContext.current
     val app = CardsApp.from(context)
     val availableTags by app.repo.ledger.cardTags.collectAsStateWithLifecycle(initialValue = emptyList())
+    val statements by app.repo.ledger.statements.collectAsStateWithLifecycle(initialValue = emptyList())
     var selectedTagId by rememberSaveable { mutableStateOf<Long?>(null) }
     var taggingCard by remember { mutableStateOf<CardEntity?>(null) }
+    var payingFor by remember { mutableStateOf<CardWithDue?>(null) }
     var showCreateTagSheet by remember { mutableStateOf(false) }
     var editingTag by remember { mutableStateOf<CardTag?>(null) }
     val tagById = remember(availableTags) { availableTags.associateBy { it.id } }
@@ -277,10 +280,13 @@ fun HomeScreen(
                     }
 
                     val sortedCards = remember(cards) {
-                        cards.sortedWith(
+                        cards?.sortedWith(
                             compareBy<CardWithDue> { it.card.sortOrder }
-                                .thenBy { it.due.dueDate }
-                        )
+                                .thenBy { it.card.issuer.lowercase() }
+                                .thenBy { it.card.nickname.lowercase() }
+                                .thenBy { it.card.last4 }
+                                .thenBy { it.card.id }
+                        ) ?: emptyList()
                     }
                     val shown = remember(sortedCards, selectedTagId) {
                         val byCat = sortedCards
@@ -296,8 +302,9 @@ fun HomeScreen(
                             onSelectTag = { selectedTagId = it },
                             onCreateTag = { showCreateTagSheet = true },
                             onOpen = onOpen,
+                            onCardLongClick = { cw -> sheetFor = cw },
                             onAssignTag = { taggingCard = it.card },
-                            onMarkPaid = { cw -> sheetFor = cw }
+                            onMarkPaid = { cw -> payingFor = cw }
                         )
                     } else {
                         LazyColumn(
@@ -340,26 +347,12 @@ fun HomeScreen(
                                             },
                                         )
                                     }
-                                    Row(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .clickable(onClick = { showCreateTagSheet = true })
-                                            .padding(horizontal = 8.dp, vertical = 6.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Filled.Add,
-                                            contentDescription = "Create Custom Tag",
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(15.dp),
-                                        )
-                                        Text(
-                                            text = "Create Custom Tag",
-                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                            color = MaterialTheme.colorScheme.primary,
-                                        )
-                                    }
+                                    VaultFilterChip(
+                                        label = "Create Custom Tag",
+                                        selected = false,
+                                        leadingIcon = Icons.Filled.Add,
+                                        onClick = { showCreateTagSheet = true },
+                                    )
                                 }
                             }
 
@@ -476,6 +469,31 @@ fun HomeScreen(
                 }
             },
             onDismiss = { taggingCard = null },
+        )
+    }
+
+    payingFor?.let { cw ->
+        val c = cw.card
+        val d = cw.due
+        val dueDay = d.dueDate.toEpochDay()
+        val latest = statements.filter { it.cardId == c.id }.maxByOrNull { it.statementEpochDay }
+        val latestBillDue = latest?.let { com.devanandsb.ccmanager.data.Repo.effectiveStatementDuePaise(it, c.limitPaise) }
+        val minDue = latest?.minDuePaise?.takeIf { it > 0L }
+        val effectiveTotal = (latestBillDue?.let { minOf(it, c.outstandingPaise) } ?: c.outstandingPaise).coerceAtLeast(0L)
+
+        MarkPaidSheet(
+            dueLabel = if (c.billingSet) Dates.weekday(d.dueDate) else c.nickname,
+            total = effectiveTotal,
+            minimum = minDue,
+            onDismiss = { payingFor = null },
+            onConfirm = { paise ->
+                payingFor = null
+                scope.launch {
+                    if (c.billingSet) app.repo.markPaid(c.id, dueDay, paise)
+                    else app.repo.setOutstanding(c.id, (c.outstandingPaise - paise).coerceAtLeast(0L))
+                    snackbar.showSnackbar("Payment recorded for ${c.nickname}")
+                }
+            },
         )
     }
 
@@ -938,10 +956,28 @@ fun TagEditorSheet(
                 OutlinedTextField(
                     value = filterQuery,
                     onValueChange = { filterQuery = it },
-                    placeholder = { Text("Search icons...", fontSize = 13.sp) },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Outlined.Search,
+                            contentDescription = "Search icons",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    },
+                    placeholder = {
+                        Text(
+                            "Search icons...",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    },
                     singleLine = true,
-                    shape = MaterialTheme.shapes.small,
-                    modifier = Modifier.fillMaxWidth().height(48.dp),
+                    shape = CircleShape,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = MaterialTheme.colorScheme.primary,
+                        unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
                 )
 
                 androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
@@ -997,6 +1033,7 @@ fun RearrangeCardsSheet(
 ) {
     var displayCards by remember(cards) { mutableStateOf(cards) }
     val listState = rememberLazyListState()
+    val haptics = LocalHapticFeedback.current
     val dragDropState = rememberDragDropState(
         lazyListState = listState,
         onMove = { fromIndex, toIndex ->
@@ -1020,6 +1057,9 @@ fun RearrangeCardsSheet(
                     }
                 }
             }
+        },
+        onSwap = {
+            runCatching { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
         },
         onDragEnd = {
             onReorder(displayCards.map { it.card.id })
@@ -1068,46 +1108,63 @@ fun RearrangeCardsSheet(
                 state = listState,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 520.dp)
+                    .heightIn(max = 420.dp)
                     .dragContainer(dragDropState, enabled = true),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
                 contentPadding = PaddingValues(vertical = 4.dp),
             ) {
                 items(displayCards, key = { "card_${it.card.id}" }) { cw ->
                     val itemKey = "card_${cw.card.id}"
                     val isDragging = dragDropState.draggingItemIndex == listState.layoutInfo.visibleItemsInfo.find { it.key == itemKey }?.index
-                    Box(
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = if (isDragging) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.surfaceContainer,
                         modifier = Modifier
                             .fillMaxWidth()
+                            .animateItem()
+                            .border(
+                                0.75.dp,
+                                if (isDragging) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+                                RoundedCornerShape(16.dp)
+                            )
                             .graphicsLayer {
                                 if (isDragging) {
                                     translationY = dragDropState.draggingItemOffset.value
-                                    scaleX = 1.03f
-                                    scaleY = 1.03f
-                                    alpha = 0.94f
-                                    shadowElevation = 16.dp.toPx()
+                                    scaleX = 1.02f
+                                    scaleY = 1.02f
+                                    alpha = 0.92f
+                                    shadowElevation = 12.dp.toPx()
                                 }
-                            }
+                            },
                     ) {
-                        CardFace(cw = cw, ownShadow = true, modifier = Modifier.fillMaxWidth())
-
-                        // Drag Handle Badge Overlay
-                        Box(
+                        Row(
                             modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .padding(top = 12.dp, end = 12.dp)
-                                .clip(CircleShape)
-                                .background(Color.Black.copy(alpha = 0.45f))
-                                .border(0.5.dp, Color.White.copy(alpha = 0.30f), CircleShape)
-                                .padding(6.dp),
-                            contentAlignment = Alignment.Center,
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(14.dp),
                         ) {
                             Icon(
                                 imageVector = Icons.Outlined.DragHandle,
                                 contentDescription = "Drag to reorder",
-                                tint = Color.White,
-                                modifier = Modifier.size(16.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(22.dp),
                             )
+                            BankBadge(cw.card.issuer, size = 36.dp)
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    cw.card.nickname,
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    "${cw.card.issuer} •• ${cw.card.last4}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                         }
                     }
                 }

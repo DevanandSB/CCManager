@@ -39,8 +39,13 @@ class Repo(private val dao: CardDao, private val ledgerDao: LedgerDao, private v
                 )
                 CardWithDue(c, due, pb.postSpendPaise, pb.postRefundSurplusPaise)
             }
-                // Cards without a due date (its dueDate is only a placeholder) go after those with one.
-                .sortedWith(compareByDescending<CardWithDue> { it.card.pinned }.thenBy { !it.card.billingSet }.thenBy { it.due.dueDate })
+                .sortedWith(
+                    compareBy<CardWithDue> { it.card.sortOrder }
+                        .thenBy { it.card.issuer.lowercase() }
+                        .thenBy { it.card.nickname.lowercase() }
+                        .thenBy { it.card.last4 }
+                        .thenBy { it.card.id }
+                )
         }
 
     /** Active cards with their current cycle, pinned first, then soonest due. */
@@ -176,8 +181,26 @@ class Repo(private val dao: CardDao, private val ledgerDao: LedgerDao, private v
             }
             resolvedId
         }
+        autoTagRuPayCards()
         reschedule(id)
         return id
+    }
+
+    suspend fun autoTagRuPayCards() {
+        CardsApp.from(context).db.withTransaction {
+            val upiTag = ledgerDao.cardTags().firstOrNull { it.name.contains("upi", ignoreCase = true) }
+                ?: return@withTransaction
+            val rupayCards = dao.cards().filter {
+                it.archivedAt == null &&
+                    (it.network.contains("rupay", ignoreCase = true) || it.issuer.contains("rupay", ignoreCase = true)) &&
+                    !it.hasTag(upiTag.id)
+            }
+            rupayCards.forEach { card ->
+                val currentTags = card.tagIdList
+                val updatedTags = (currentTags + upiTag.id).distinct()
+                dao.update(card.copy(tagId = updatedTags.firstOrNull(), tagIds = updatedTags.joinToString(",")))
+            }
+        }
     }
 
     suspend fun delete(id: Long) {
