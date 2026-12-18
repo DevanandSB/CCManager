@@ -296,7 +296,14 @@ class MainActivity : FragmentActivity() {
                         }
                         o.code == "confirm_card_match" || o.code == "card_not_in_app" || o.code == "confirm_old_statement" -> {
                             if (fromUnlockScreen) nav.popBackStack()
-                            importPrompt = o
+                            if (o.prefill != null) {
+                                pendingCardPrefill = o.prefill
+                                pendingImportKeyAfterAdd = o.key
+                            }
+                            val currentRoute = nav.currentBackStackEntry?.destination?.route
+                            if (currentRoute?.startsWith("edit") != true && o.prefill == null) {
+                                importPrompt = o
+                            }
                         }
                         o.code in FIXABLE -> {
                             val encodedKey = android.net.Uri.encode(o.key)
@@ -534,6 +541,7 @@ class MainActivity : FragmentActivity() {
                                     nav.popBackStack()
                                     nav.navigate("card/$id") { launchSingleTop = true }
                                 },
+                                onImportRequest = { cid -> importPdfForCard(cid) },
                             )
                         }
                         composable("settings") {

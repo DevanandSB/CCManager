@@ -48,6 +48,7 @@ import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.UploadFile
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DatePicker
@@ -80,6 +81,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
@@ -142,6 +144,7 @@ fun EditScreen(
     prefill: StatementSync.CardPrefillData? = null,
     onCardSaved: ((Long) -> Unit)? = null,
     onOpenCard: (Long) -> Unit = {},
+    onImportRequest: ((Long?) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val appContext = context.applicationContext
@@ -173,13 +176,20 @@ fun EditScreen(
     var last4 by rememberEncryptedSaveable("edit_last4", cardId) { activePrefill?.last4.orEmpty() }
     var limit by rememberEncryptedSaveable("edit_limit", cardId) { activePrefill?.limitPaise?.let(Money::toInput).orEmpty() }
 
-    // Pending bill amount (goes into outstandingPaise) + spend after statement (informational only)
-    var hasPending by rememberSaveable { mutableStateOf((activePrefill?.totalDuePaise ?: 0L) > 0L) }
+    // Pending bill amount (goes into outstandingPaise)
     var pendingAmount by rememberEncryptedSaveable("edit_pending", cardId) {
         activePrefill?.totalDuePaise?.takeIf { it > 0L }?.let(Money::toInput).orEmpty()
     }
-    var hasPostSpend by rememberSaveable { mutableStateOf(false) }
-    var postSpendAmount by rememberEncryptedSaveable("edit_post_spend", cardId) { "" }
+    var pendingPaymentStatus by rememberSaveable {
+        mutableStateOf(
+            when {
+                (activePrefill?.totalDuePaise ?: 0L) > 0L -> "NOT_PAID"
+                activePrefill != null -> "FULLY_PAID"
+                else -> "NOT_PAID"
+            }
+        )
+    }
+    var hasPending by rememberSaveable { mutableStateOf(pendingPaymentStatus != "FULLY_PAID") }
 
     // Billing cycle & due date
     var knowBillingDetails by rememberSaveable { mutableStateOf(prefillBillingKnown) }
@@ -234,6 +244,73 @@ fun EditScreen(
 
     var started by rememberSaveable { mutableStateOf(false) }
     var invalidCardError by rememberSaveable { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(prefill) {
+        val p = prefill ?: return@LaunchedEffect
+        val userIssuer = issuer.trim()
+        val userLast4 = if (!manualLast4Mode && number.filter(Char::isDigit).length >= 12) {
+            number.filter(Char::isDigit).takeLast(4)
+        } else {
+            last4.trim()
+        }
+
+        val isUserIssuerSet = userIssuer.isNotBlank() && userIssuer != "Other" && issuerManual
+        val isUserLast4Set = userLast4.length == 4
+
+        val pdfIssuer = p.issuer
+        val pdfLast4 = p.last4
+
+        val bankMatches = pdfIssuer.isNullOrBlank() || pdfIssuer == "Other" || 
+            Issuers.sameIssuer(pdfIssuer, userIssuer) || pdfIssuer.equals(userIssuer, ignoreCase = true)
+        val last4Matches = pdfLast4.isNullOrBlank() || pdfLast4 == userLast4
+
+        if ((isUserIssuerSet && !bankMatches) || (isUserLast4Set && !last4Matches)) {
+            error = "This statement doesn't belong to this card"
+        } else {
+            error = null
+            p.issuer?.let { 
+                if (!isUserIssuerSet || issuer == "Other" || issuer.isBlank()) {
+                    issuer = it
+                    val can = Issuers.canonical(it) ?: it
+                    cardIssuer = can
+                    issuerManual = true
+                }
+            }
+            p.last4?.let { 
+                if (!isUserLast4Set) {
+                    last4 = it
+                    manualLast4Mode = true
+                }
+            }
+            p.network?.let { 
+                if (!networkManual) {
+                    network = it
+                    networkManual = true
+                }
+            }
+            p.nickname?.let { 
+                if (nickname.isBlank()) {
+                    nickname = it
+                }
+            }
+            p.statementEpochDay?.let { statementDay = LocalDate.ofEpochDay(it).dayOfMonth.toString() }
+            p.dueOffsetDays?.let { dueOffset = it.toString() }
+            p.limitPaise?.let { limit = Money.toInput(it) }
+            p.totalDuePaise?.let { 
+                if (it > 0L) {
+                    hasPending = true
+                    pendingPaymentStatus = "NOT_PAID"
+                    pendingAmount = Money.toInput(it)
+                } else {
+                    hasPending = false
+                    pendingPaymentStatus = "FULLY_PAID"
+                    pendingAmount = ""
+                }
+            }
+            knowBillingDetails = true
+            billingSet = true
+        }
+    }
     LaunchedEffect(locked) {
         if (locked) {
             number = ""
@@ -302,12 +379,10 @@ fun EditScreen(
         limit = Money.toInput(c.limitPaise)
         hasPending = c.outstandingPaise > 0L
         pendingAmount = if (c.outstandingPaise > 0L) Money.toInput(c.outstandingPaise) else ""
-        val savedPostSpend = getPostSpendPaise(appContext, cardId)
-        hasPostSpend = savedPostSpend > 0L
-        postSpendAmount = if (savedPostSpend > 0L) Money.toInput(savedPostSpend) else ""
+        pendingPaymentStatus = if (c.outstandingPaise > 0L) "NOT_PAID" else "FULLY_PAID"
         statementDay = c.statementDay.toString(); dueOffset = c.dueOffsetDays.toString()
         billingSet = c.billingSet
-        knowBillingDetails = c.billingSet || c.limitPaise > 0L || c.outstandingPaise > 0L || savedPostSpend > 0L
+        knowBillingDetails = c.billingSet || c.limitPaise > 0L || c.outstandingPaise > 0L
         dueOffsetManual = c.billingSet
         loadedDue = cw.due.dueDate.toEpochDay().takeIf { c.billingSet }
         leads = c.reminderLeads; notes = c.notes; original = c.createdAt; art = c.art
@@ -430,7 +505,6 @@ fun EditScreen(
         val offset = dueOffset.trim().toIntOrNull().let { if (effectiveBilling) it else it?.takeIf { o -> o in 0..60 } ?: Issuers.byName(issuer).dueOffset }
         val limitP = if (knowBillingDetails) Money.parse(limit) else 0L
         val pendingP = if (knowBillingDetails && hasPending && pendingAmount.isNotBlank()) Money.parse(pendingAmount) else 0L
-        val postSpendP = if (knowBillingDetails && hasPostSpend && postSpendAmount.isNotBlank()) Money.parse(postSpendAmount) else 0L
 
         errors = buildMap {
             if (!manualLast4Mode) {
@@ -449,11 +523,10 @@ fun EditScreen(
             if (offset == null || offset !in 0..60) put("dueOffset", "Invalid due date offset")
             if (limitP == null) put("limit", "Not a valid amount")
             if (knowBillingDetails && hasPending && pendingAmount.isNotBlank() && pendingP == null) put("pendingAmount", "Not a valid amount")
-            if (knowBillingDetails && hasPostSpend && postSpendAmount.isNotBlank() && postSpendP == null) put("postSpendAmount", "Not a valid amount")
         }
         if (errors.isNotEmpty()) {
             val top = errors.keys.any { it in TOP_FIELDS }
-            val bottom = errors.keys.any { it == "pendingAmount" || it == "postSpendAmount" }
+            val bottom = errors.keys.any { it == "pendingAmount" }
             scope.launch {
                 val target = when {
                     top -> 0
@@ -466,7 +539,6 @@ fun EditScreen(
         }
 
         val resolvedNickname = nickname.trim().ifBlank { "$issuer Credit Card" }
-        savedPostSpendP = (postSpendP ?: 0L).takeIf { knowBillingDetails && hasPostSpend } ?: 0L
         val card = Card(
             id = cardId,
             nickname = resolvedNickname,
@@ -547,7 +619,7 @@ fun EditScreen(
     }
 
     fun snapshot() = listOf(
-        manualLast4Mode, nickname, issuer, network, last4, limit, knowBillingDetails, hasPending, pendingAmount, hasPostSpend, postSpendAmount,
+        manualLast4Mode, nickname, issuer, network, last4, limit, knowBillingDetails, hasPending, pendingAmount, pendingPaymentStatus,
         statementDay, dueOffset, billingSet, leads, notes, art.orEmpty(),
     ).joinToString("\u0000")
     var baselineSealed by rememberEncryptedSaveable("edit_baseline", cardId) { "" }
@@ -742,33 +814,7 @@ fun EditScreen(
                     }
                 }
 
-                if (activePrefill != null) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.10f),
-                        shape = MaterialTheme.shapes.medium,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .border(0.75.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.28f), MaterialTheme.shapes.medium),
-                    ) {
-                        Row(
-                            Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Icon(
-                                Icons.Outlined.AutoAwesome,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Text(
-                                "Details filled from your uploaded statement. Review and tap Save card to add it and import the statement.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.primary,
-                            )
-                        }
-                    }
-                }
+
 
                 // Live Interactive CRED / Stitch-style Credit Card Preview
                 LiveCardPreviewHero(
@@ -1021,8 +1067,10 @@ fun EditScreen(
                         // Restored clean two-column select bar for Bank & Card Network
                         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             SelectField(
-                                "Bank", issuer, open = showBank, onClick = { showBank = true }, modifier = Modifier.weight(1.4f),
+                                "Bank", issuer, open = showBank, onClick = { showBank = true; clear("issuer") }, modifier = Modifier.weight(1.4f),
                                 leadingIcon = { BankBadge(issuer, size = 24.dp) },
+                                isError = errors["issuer"] != null,
+                                supportingText = errors["issuer"],
                                 colors = fieldColors,
                             )
                             SelectField(
@@ -1090,29 +1138,128 @@ fun EditScreen(
                         }
 
                         AnimatedVisibility(visible = !knowBillingDetails) {
+                            val localImporter = rememberPdfImporterForCard(onOutcome = { outcome, _ ->
+                                val p = outcome.prefill
+                                val userIssuer = issuer.trim()
+                                val userLast4 = if (!manualLast4Mode && number.filter(Char::isDigit).length >= 12) {
+                                    number.filter(Char::isDigit).takeLast(4)
+                                } else {
+                                    last4.trim()
+                                }
+
+                                val isUserIssuerSet = userIssuer.isNotBlank() && userIssuer != "Other" && issuerManual
+                                val isUserLast4Set = userLast4.length == 4
+
+                                val pdfIssuer = p?.issuer ?: outcome.detectedIssuer
+                                val pdfLast4 = p?.last4 ?: outcome.detectedLast4
+
+                                val bankMatches = pdfIssuer.isNullOrBlank() || pdfIssuer == "Other" || 
+                                    Issuers.sameIssuer(pdfIssuer, userIssuer) || pdfIssuer.equals(userIssuer, ignoreCase = true)
+                                val last4Matches = pdfLast4.isNullOrBlank() || pdfLast4 == userLast4
+
+                                if ((isUserIssuerSet && !bankMatches) || (isUserLast4Set && !last4Matches)) {
+                                    error = "This statement doesn't belong to this card"
+                                } else if (p != null) {
+                                    error = null
+                                    p.issuer?.let { 
+                                        if (!isUserIssuerSet || issuer == "Other" || issuer.isBlank()) {
+                                            issuer = it
+                                            val can = com.devanandsb.ccmanager.domain.Issuers.canonical(it) ?: it
+                                            cardIssuer = can
+                                            issuerManual = true
+                                        }
+                                    }
+                                    p.last4?.let { 
+                                        if (!isUserLast4Set) {
+                                            last4 = it
+                                            manualLast4Mode = true
+                                        }
+                                    }
+                                    p.network?.let { 
+                                        if (!networkManual) {
+                                            network = it
+                                            networkManual = true
+                                        }
+                                    }
+                                    p.nickname?.let { 
+                                        if (nickname.isBlank()) {
+                                            nickname = it
+                                        }
+                                    }
+                                    p.statementEpochDay?.let { statementDay = java.time.LocalDate.ofEpochDay(it).dayOfMonth.toString() }
+                                    p.dueOffsetDays?.let { dueOffset = it.toString() }
+                                    p.limitPaise?.let { limit = com.devanandsb.ccmanager.domain.Money.toInput(it) }
+                                    p.totalDuePaise?.let { 
+                                        if (it > 0L) {
+                                            hasPending = true
+                                            pendingPaymentStatus = "NOT_PAID"
+                                            pendingAmount = com.devanandsb.ccmanager.domain.Money.toInput(it)
+                                        } else {
+                                            hasPending = false
+                                            pendingPaymentStatus = "FULLY_PAID"
+                                            pendingAmount = ""
+                                        }
+                                    }
+                                    knowBillingDetails = true
+                                    billingSet = true
+                                }
+                            })
+                            
+                            val dashColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
+                            val dashEffect = remember { androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(20f, 10f), 0f) }
+                            
                             Surface(
                                 shape = MaterialTheme.shapes.medium,
-                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.08f),
+                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.04f),
+                                onClick = { 
+                                    error = null
+                                    if (onImportRequest != null) {
+                                        onImportRequest(if (isNew) null else cardId)
+                                    } else {
+                                        localImporter(if (isNew) null else cardId)
+                                    }
+                                },
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .border(0.75.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.22f), MaterialTheme.shapes.medium),
+                                    .padding(vertical = 4.dp)
+                                    .drawBehind {
+                                        drawRoundRect(
+                                            color = dashColor,
+                                            style = androidx.compose.ui.graphics.drawscope.Stroke(
+                                                width = 1.2f.dp.toPx(),
+                                                pathEffect = dashEffect
+                                            ),
+                                            cornerRadius = androidx.compose.ui.geometry.CornerRadius(12.dp.toPx())
+                                        )
+                                    }
                             ) {
-                                Row(
-                                    Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                Box(
+                                    modifier = Modifier.padding(16.dp),
+                                    contentAlignment = Alignment.Center
                                 ) {
-                                    Icon(
-                                        Icons.Outlined.AutoAwesome,
-                                        null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                    Text(
-                                        "Zero manual setup required. Upload your monthly PDF statement anytime to populate your cycle, limit, and dues automatically.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.primary,
-                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                                    ) {
+                                        Icon(
+                                            Icons.Outlined.UploadFile,
+                                            contentDescription = "Upload",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(24.dp),
+                                        )
+                                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            Text(
+                                                "Upload Statement PDF",
+                                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                color = MaterialTheme.colorScheme.primary,
+                                            )
+                                            Text(
+                                                "Auto-fill card & billing details",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1230,42 +1377,35 @@ fun EditScreen(
                                 HorizontalDivider(thickness = 0.6.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
 
                                 Text("Any amount is pending to pay?", style = MaterialTheme.typography.titleSmall)
-                                YesNoToggle(hasPending) {
-                                    hasPending = it
-                                    if (!it) { pendingAmount = ""; clear("pendingAmount") }
-                                }
-                                AnimatedVisibility(hasPending) {
+                                PendingPaymentStatusSelector(
+                                    selectedStatus = pendingPaymentStatus,
+                                    onSelect = { status ->
+                                        pendingPaymentStatus = status
+                                        when (status) {
+                                            "NOT_PAID" -> {
+                                                hasPending = true
+                                                clear("pendingAmount")
+                                            }
+                                            "PARTIALLY_PAID" -> {
+                                                hasPending = true
+                                                clear("pendingAmount")
+                                            }
+                                            "FULLY_PAID" -> {
+                                                hasPending = false
+                                                pendingAmount = ""
+                                                clear("pendingAmount")
+                                            }
+                                        }
+                                    }
+                                )
+                                AnimatedVisibility(visible = pendingPaymentStatus != "FULLY_PAID") {
                                     Field(
                                         pendingAmount,
                                         { pendingAmount = it; clear("pendingAmount") },
-                                        "Pending bill amount",
+                                        if (pendingPaymentStatus == "PARTIALLY_PAID") "Remaining pending bill amount" else "Pending bill amount",
                                         keyboard = KeyboardType.Decimal,
                                         prefix = "₹ ",
                                         support = errors["pendingAmount"],
-                                        colors = fieldColors,
-                                    )
-                                }
-
-                                HorizontalDivider(thickness = 0.6.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
-
-                                Text("Did you spend anything after statement?", style = MaterialTheme.typography.titleSmall)
-                                Text(
-                                    "New spending not in your current bill — tracked separately from your pending bill.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                YesNoToggle(hasPostSpend) {
-                                    hasPostSpend = it
-                                    if (!it) { postSpendAmount = ""; clear("postSpendAmount") }
-                                }
-                                AnimatedVisibility(hasPostSpend) {
-                                    Field(
-                                        postSpendAmount,
-                                        { postSpendAmount = it; clear("postSpendAmount") },
-                                        "Spent after statement",
-                                        keyboard = KeyboardType.Decimal,
-                                        prefix = "₹ ",
-                                        support = errors["postSpendAmount"],
                                         colors = fieldColors,
                                     )
                                 }
@@ -1309,6 +1449,77 @@ fun EditScreen(
                     enabled = !saving,
                     icon = Icons.Filled.Check,
                     modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PendingPaymentStatusSelector(
+    selectedStatus: String,
+    onSelect: (String) -> Unit,
+) {
+    val isDark = LocalIsDark.current
+    val trackShape = RoundedCornerShape(14.dp)
+    val thumbShape = RoundedCornerShape(11.dp)
+    val trackColor = if (isDark) MaterialTheme.colorScheme.surfaceContainerLow else MaterialTheme.colorScheme.surfaceContainer
+    val thumbSelected = if (isDark) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.surfaceContainerLowest
+    val options = listOf(
+        "NOT_PAID" to "Not paid",
+        "PARTIALLY_PAID" to "Partially paid",
+        "FULLY_PAID" to "Fully paid",
+    )
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(trackShape)
+            .background(trackColor)
+            .border(0.7.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f), trackShape)
+            .padding(3.dp),
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        options.forEach { (statusKey, label) ->
+            val sel = statusKey == selectedStatus
+            val bg by animateColorAsState(
+                if (sel) thumbSelected else Color.Transparent,
+                animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                label = "pendingStatusBg",
+            )
+            val fg by animateColorAsState(
+                if (sel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                label = "pendingStatusFg",
+            )
+            Row(
+                Modifier
+                    .weight(1f)
+                    .then(
+                        if (sel && !isDark) Modifier.shadow(2.dp, thumbShape, ambientColor = Color.Black.copy(alpha = 0.08f))
+                        else Modifier,
+                    )
+                    .clip(thumbShape)
+                    .background(bg)
+                    .then(
+                        if (sel) Modifier.border(
+                            0.7.dp,
+                            MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.45f else 0.30f),
+                            thumbShape,
+                        ) else Modifier,
+                    )
+                    .selectable(selected = sel, role = Role.Tab) { onSelect(statusKey) }
+                    .padding(horizontal = 4.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    label,
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
+                    ),
+                    color = if (sel) MaterialTheme.colorScheme.onSurface else fg,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
@@ -1719,6 +1930,8 @@ private fun SelectField(
     modifier: Modifier = Modifier,
     leadingIcon: (@Composable () -> Unit)? = null,
     inline: (@Composable () -> Unit)? = null,
+    isError: Boolean = false,
+    supportingText: String? = null,
     colors: TextFieldColors = editFieldColors(),
     menu: @Composable () -> Unit = {},
 ) {
@@ -1733,6 +1946,8 @@ private fun SelectField(
             label = { Text(label, maxLines = 1) },
             leadingIcon = leadingIcon,
             trailingIcon = { Icon(if (open) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown, null) },
+            isError = isError,
+            supportingText = supportingText?.let { { Text(it) } },
             textStyle = if (inline != null) LocalTextStyle.current.copy(color = Color.Transparent) else LocalTextStyle.current,
             modifier = Modifier.fillMaxWidth(),
         )

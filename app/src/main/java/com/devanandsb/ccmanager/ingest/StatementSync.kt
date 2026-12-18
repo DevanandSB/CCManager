@@ -840,7 +840,7 @@ object StatementSync {
             statementEpochDay = stmtDay,
             dueEpochDay = dueDay,
             dueOffsetDays = gap,
-            totalDuePaise = parsed.totalDuePaise?.takeIf { it > 0L },
+            totalDuePaise = parsed.totalDuePaise?.takeIf { it >= 0L },
         )
     }
 

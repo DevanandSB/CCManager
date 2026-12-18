@@ -96,6 +96,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.tooling.preview.Preview
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.devanandsb.ccmanager.CardsApp
 import com.devanandsb.ccmanager.data.Card as CardEntity
@@ -151,9 +152,10 @@ fun HomeScreen(
     LaunchedEffect(locked) { if (locked) { sheetFor = null } }
 
     val context = LocalContext.current
-    val app = CardsApp.from(context)
-    val availableTags by app.repo.ledger.cardTags.collectAsStateWithLifecycle(initialValue = emptyList())
-    val statements by app.repo.ledger.statements.collectAsStateWithLifecycle(initialValue = emptyList())
+    val isPreview = androidx.compose.ui.platform.LocalInspectionMode.current
+    val app = if (isPreview) null else CardsApp.from(context)
+    val availableTags by (app?.repo?.ledger?.cardTags ?: kotlinx.coroutines.flow.flowOf(emptyList())).collectAsStateWithLifecycle(initialValue = emptyList())
+    val statements by (app?.repo?.ledger?.statements ?: kotlinx.coroutines.flow.flowOf(emptyList())).collectAsStateWithLifecycle(initialValue = emptyList())
     var selectedTagId by rememberSaveable { mutableStateOf<Long?>(null) }
     var taggingCard by remember { mutableStateOf<CardEntity?>(null) }
     var payingFor by remember { mutableStateOf<CardWithDue?>(null) }
@@ -168,16 +170,16 @@ fun HomeScreen(
     val developerOptionsEnabled = remember {
         android.provider.Settings.Global.getInt(context.contentResolver, android.provider.Settings.Global.DEVELOPMENT_SETTINGS_ENABLED, 0) != 0
     }
-    var permanentlyDisabledIds by remember { mutableStateOf(app.prefs.permanentlyDisabledInfoIds) }
+    var permanentlyDisabledIds by remember { mutableStateOf(app?.prefs?.permanentlyDisabledInfoIds ?: emptySet()) }
     var dismissedInfoIds by rememberSaveable { mutableStateOf(setOf<String>()) }
     var showInfoSheet by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(completeDataLockdown) {
         if (completeDataLockdown) {
-            val current = app.prefs.permanentlyDisabledInfoIds
+            val current = app?.prefs?.permanentlyDisabledInfoIds ?: emptySet()
             if ("lockdown" in current) {
                 val updated = current - "lockdown"
-                app.prefs.permanentlyDisabledInfoIds = updated
+                app?.prefs?.permanentlyDisabledInfoIds = updated
                 permanentlyDisabledIds = updated
             }
         }
@@ -185,10 +187,10 @@ fun HomeScreen(
 
     LaunchedEffect(developerOptionsEnabled) {
         if (developerOptionsEnabled) {
-            val current = app.prefs.permanentlyDisabledInfoIds
+            val current = app?.prefs?.permanentlyDisabledInfoIds ?: emptySet()
             if ("dev_options" in current) {
                 val updated = current - "dev_options"
-                app.prefs.permanentlyDisabledInfoIds = updated
+                app?.prefs?.permanentlyDisabledInfoIds = updated
                 permanentlyDisabledIds = updated
             }
         }
@@ -300,7 +302,6 @@ fun HomeScreen(
                 cards.isEmpty() -> EmptyVaultStage(
                     ownerName = ownerName,
                     securityProfile = securityProfile,
-                    onInspectSecurity = { showInfoSheet = true },
                     onAddWith = onAddWith,
                 )
                 else -> {
@@ -337,7 +338,6 @@ fun HomeScreen(
                             onCardLongClick = { cw -> sheetFor = cw },
                             onAssignTag = { taggingCard = it.card },
                             onMarkPaid = { cw -> payingFor = cw },
-                            onInspectSecurity = { showInfoSheet = true },
                         )
                     } else {
                         LazyColumn(
@@ -496,7 +496,7 @@ fun HomeScreen(
                                 Box(Modifier.padding(horizontal = Gutter, vertical = 4.dp)) {
                                     SecurityProtectionFooter(
                                         profile = securityProfile,
-                                        onClick = { showInfoSheet = true },
+                                        onClick = null,
                                     )
                                 }
                             }
@@ -523,8 +523,8 @@ fun HomeScreen(
             dismissedIds = dismissedInfoIds,
             onDismissItem = { id -> dismissedInfoIds = dismissedInfoIds + id },
             onPermanentlyDisableItem = { id ->
-                val updated = app.prefs.permanentlyDisabledInfoIds + id
-                app.prefs.permanentlyDisabledInfoIds = updated
+                val updated = (app?.prefs?.permanentlyDisabledInfoIds ?: emptySet()) + id
+                app?.prefs?.permanentlyDisabledInfoIds = updated
                 permanentlyDisabledIds = updated
             },
             onDismiss = { showInfoSheet = false },
@@ -540,14 +540,14 @@ fun HomeScreen(
             tags = availableTags,
             onAssignTag = { tagId ->
                 scope.launch {
-                    app.repo.setCardTag(card.id, tagId)
+                    app?.repo?.setCardTag(card.id, tagId)
                 }
             },
             onManageTags = { showCreateTagSheet = true },
             onEditTag = { tag -> editingTag = tag },
             onDeleteTag = { tag ->
                 scope.launch {
-                    app.repo.ledger.deleteCardTag(tag.id)
+                    app?.repo?.ledger?.deleteCardTag(tag.id)
                 }
             },
             onDismiss = { taggingCard = null },
@@ -571,8 +571,8 @@ fun HomeScreen(
             onConfirm = { paise ->
                 payingFor = null
                 scope.launch {
-                    if (c.billingSet) app.repo.markPaid(c.id, dueDay, paise)
-                    else app.repo.setOutstanding(c.id, (c.outstandingPaise - paise).coerceAtLeast(0L))
+                    if (c.billingSet) app?.repo?.markPaid(c.id, dueDay, paise)
+                    else app?.repo?.setOutstanding(c.id, (c.outstandingPaise - paise).coerceAtLeast(0L))
                     snackbar.showSnackbar("Payment recorded for ${c.nickname}")
                 }
             },
@@ -585,7 +585,7 @@ fun HomeScreen(
             onSave = { name, color, icon ->
                 showCreateTagSheet = false
                 scope.launch {
-                    app.repo.ledger.saveCardTag(CardTag(name = name, color = color, icon = icon))
+                    app?.repo?.ledger?.saveCardTag(CardTag(name = name, color = color, icon = icon))
                 }
             },
             onDelete = null,
@@ -599,13 +599,13 @@ fun HomeScreen(
             onSave = { name, color, icon ->
                 editingTag = null
                 scope.launch {
-                    app.repo.ledger.saveCardTag(tag.copy(name = name, color = color, icon = icon))
+                    app?.repo?.ledger?.saveCardTag(tag.copy(name = name, color = color, icon = icon))
                 }
             },
             onDelete = {
                 editingTag = null
                 scope.launch {
-                    app.repo.ledger.deleteCardTag(tag.id)
+                    app?.repo?.ledger?.deleteCardTag(tag.id)
                 }
             },
             onDismiss = { editingTag = null },
@@ -656,7 +656,7 @@ fun HomeScreen(
                             "Mark as Primary",
                             onClick = {
                                 sheetFor = null
-                                scope.launch { com.devanandsb.ccmanager.CardsApp.from(context).repo.setPrimaryCard(cw.card.id) }
+                                scope.launch { app?.repo?.setPrimaryCard(cw.card.id) }
                             },
                         )
                         RowDivider()
@@ -668,7 +668,7 @@ fun HomeScreen(
                             "Mark as Secondary",
                             onClick = {
                                 sheetFor = null
-                                scope.launch { com.devanandsb.ccmanager.CardsApp.from(context).repo.setSecondaryCard(cw.card.id) }
+                                scope.launch { app?.repo?.setSecondaryCard(cw.card.id) }
                             },
                         )
                         RowDivider()
@@ -793,7 +793,6 @@ private fun WealthEditorialHeader(credit: List<CardWithDue>, onOpen: (Long) -> U
 private fun EmptyVaultStage(
     ownerName: String,
     securityProfile: DeviceSecurityProfile,
-    onInspectSecurity: (() -> Unit)?,
     onAddWith: (String?) -> Unit,
 ) {
     val hasCustomName = remember(ownerName) { isCustomOwnerName(ownerName) }
@@ -842,7 +841,7 @@ private fun EmptyVaultStage(
         Spacer(Modifier.height(20.dp))
         SecurityProtectionFooter(
             profile = securityProfile,
-            onClick = onInspectSecurity,
+            onClick = null,
         )
     }
 }
@@ -878,7 +877,7 @@ internal fun SecurityProtectionFooter(
                 modifier = Modifier.size(14.dp),
             )
             Text(
-                text = "Secured by Knox, ThinkShield, Titan",
+                text = profile.badgeLabel,
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
@@ -1439,5 +1438,56 @@ fun RearrangeCardsSheet(
                 }
             }
         }
+    }
+}
+
+@Preview(showBackground = true)
+@Composable
+fun HomeScreenPreview() {
+    CardsTheme {
+        val sampleCard1 = CardEntity(
+            id = 1L,
+            nickname = "Regalia",
+            issuer = "HDFC",
+            network = "Visa",
+            last4 = "4321",
+            limitPaise = 10000000L,
+            outstandingPaise = 150000L,
+            color = 0xFF1E3A8A,
+        )
+        val sampleCard2 = CardEntity(
+            id = 2L,
+            nickname = "SimplyCLICK",
+            issuer = "SBI",
+            network = "Visa",
+            last4 = "8765",
+            limitPaise = 5000000L,
+            outstandingPaise = 0L,
+            color = 0xFF0EA5E9,
+        )
+        val sampleCards = listOf(
+            CardWithDue(
+                card = sampleCard1,
+                due = Billing.dueInfo(sampleCard1, emptyList()),
+            ),
+            CardWithDue(
+                card = sampleCard2,
+                due = Billing.dueInfo(sampleCard2, emptyList()),
+            )
+        )
+        
+        HomeScreen(
+            cards = sampleCards,
+            deviceSecure = true,
+            completeDataLockdown = false,
+            securityProfile = DeviceSecurityProfile.previewDefault(),
+            onOpen = {},
+            onAdd = {},
+            onAddWith = {},
+            onEdit = {},
+            onSettings = {},
+            onReorder = {},
+            onAssignCardTag = { _, _ -> },
+        )
     }
 }
