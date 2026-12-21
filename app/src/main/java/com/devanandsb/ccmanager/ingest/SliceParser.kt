@@ -21,28 +21,46 @@ class SliceParser : StatementParser {
     private val endSections = listOf("monies", "gst details", "important information", "glossary")
     private val feeLabels = listOf("interest", "surcharge", "late fee", "flat fee", "foreclosure charge", "gst", "igst", "cgst", "sgst")
 
-    private val row = Regex("^(.+?)\\s+(?:₹|Rs\\.?|INR)\\s?(\\d[\\d,]*(?:\\.\\d{1,2})?)$", RegexOption.IGNORE_CASE)
+    private val row = Regex("^(.+?)\\s+(?:[₹?`]|Rs\\.?|INR)?\\s?(\\d[\\d,]*(?:\\.\\d{1,2})?)\\.?$", RegexOption.IGNORE_CASE)
+    private val rowWithCurrency = Regex("^(.+?)\\s+(?:[₹?`]|Rs\\.?|INR)\\s?(\\d[\\d,]*(?:\\.\\d{1,2})?)\\.?$", RegexOption.IGNORE_CASE)
     private val rowDate = Regex("^(\\d{1,2} [A-Za-z]{3} '\\d{2})\\b")
     private val period = Regex("\\b(\\d{1,2}) ([A-Za-z]{3})[A-Za-z]* - (\\d{1,2}) ([A-Za-z]{3})[A-Za-z]*\\b")
-    private val dueOn = Regex("(?i)due on (\\d{1,2}) ([A-Za-z]{3})")
+    private val dueOn = Regex("(?i)(?:repay\\s+)?due on (\\d{1,2}) ([A-Za-z]{3})")
 
     override fun parse(text: String, received: LocalDate?, pages: List<PageLayout>): ParsedStatement {
         val base = parse(text, received)
-        if (pages.isEmpty() || base.creditLimitPaise != null) return base
+        if (pages.isEmpty()) return base
         val spatial = SpatialSummaryExtractor.extract(
             pages = pages,
-            totalLabels = listOf("total amount due"),
-            minLabels = listOf("min amount due", "minimum amount due"),
-            dueLabels = listOf("due on", "due date"),
+            totalLabels = listOf("total amount due", "tad"),
+            minLabels = listOf("min amount due", "minimum amount due", "mad"),
+            dueLabels = listOf("repay due on", "due on", "due date"),
             stmtDateLabels = emptyList(),
             openingLabels = listOf("carry forward"),
             received = received,
         )
-        return base.copy(creditLimitPaise = spatial.creditLimitPaise ?: base.creditLimitPaise)
+        val merged = base.copy(
+            totalDuePaise = base.totalDuePaise ?: spatial.totalDuePaise,
+            minDuePaise = base.minDuePaise ?: spatial.minDuePaise,
+            dueDate = base.dueDate ?: spatial.dueDate,
+            creditLimitPaise = base.creditLimitPaise ?: spatial.creditLimitPaise,
+        )
+        return StatementReconciler.reconcile(
+            merged,
+            StatementReconciler.Context(
+                labeledTotalCandidates = (listOfNotNull(base.totalDuePaise) + spatial.labeledTotalCandidates).distinct(),
+                labeledMinCandidates = (listOfNotNull(base.minDuePaise) + spatial.labeledMinCandidates).distinct(),
+                page1NumericCandidates = spatial.page1NumericCandidates,
+                limitPaise = merged.creditLimitPaise,
+                availableCreditPaise = spatial.availableCreditPaise,
+            ),
+        )
     }
 
     override fun parse(text: String, received: LocalDate?): ParsedStatement {
-        val lines = text.lines().map { it.replace('\u00A0', ' ').replace(Regex("[ \t]+"), " ").trim() }.filter { it.isNotEmpty() }
+        val lines = text.lines()
+            .map { Text.collapseFauxBold(it.replace('\u00A0', ' ').replace(Regex("[ \t]+"), " ").trim()) }
+            .filter { it.isNotEmpty() }
         val summary = summary(lines)
 
         val rows = rows(lines)
@@ -96,8 +114,8 @@ class SliceParser : StatementParser {
         val start = lines.indexOfFirst { it.equals("statement summary", true) }
         if (start < 0) return emptyMap()
         val out = mutableMapOf<String, Long>()
-        for (l in lines.drop(start + 1).take(20)) {
-            val m = row.find(l) ?: continue
+        for (l in lines.drop(start + 1).take(30)) {
+            val m = rowWithCurrency.find(l) ?: row.find(l) ?: continue
             val label = m.groupValues[1].lowercase().trim()
             if (label in out) break
             out[label] = Text.paise(m.groupValues[2]) ?: continue

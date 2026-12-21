@@ -1,5 +1,6 @@
 package com.devanandsb.ccmanager.statementparser.data.extractor
 
+import android.app.ActivityManager
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -48,10 +49,47 @@ class MlKitOcrFallbackExtractor(
             extractFromBytes(bytes, listOf(password.orEmpty()), hadExplicitAttempt = !password.isNullOrEmpty())
         }
 
+    private data class OcrBudget(
+        val targetLongEdgePx: Float,
+        val minScale: Float,
+        val maxScale: Float,
+        val cvMaxDim: Int,
+        val deskewMaxDim: Int,
+        val reOcrUpscale: Float,
+        val maxReOcrBoxes: Int,
+    )
+
+    private fun resolveOcrBudget(): OcrBudget {
+        val am = runCatching { context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager }.getOrNull()
+        val isLowRam = am?.isLowRamDevice == true || Runtime.getRuntime().maxMemory() <= 256L * 1024L * 1024L
+        return if (isLowRam) {
+            OcrBudget(
+                targetLongEdgePx = 1550f,
+                minScale = 1.5f,
+                maxScale = 2.2f,
+                cvMaxDim = 800,
+                deskewMaxDim = 520,
+                reOcrUpscale = 1.5f,
+                maxReOcrBoxes = 4,
+            )
+        } else {
+            OcrBudget(
+                targetLongEdgePx = 2000f,
+                minScale = 1.8f,
+                maxScale = 2.6f,
+                cvMaxDim = 1050,
+                deskewMaxDim = 650,
+                reOcrUpscale = 2.0f,
+                maxReOcrBoxes = 8,
+            )
+        }
+    }
+
     suspend fun extractFromBytes(
         bytes: ByteArray,
         passwordCandidates: List<String> = listOf(""),
         hadExplicitAttempt: Boolean = false,
+        pagesToOcr: Set<Int>? = null,
     ): PdfExtractionOutput =
         withContext(Dispatchers.IO) {
             var tempPdfFile: File? = null
@@ -73,6 +111,7 @@ class MlKitOcrFallbackExtractor(
                 pfd = ParcelFileDescriptor.open(tempPdfFile, ParcelFileDescriptor.MODE_READ_ONLY)
                 val renderer = PdfRenderer(pfd)
                 val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+                val budget = resolveOcrBudget()
 
                 val allBlocks = mutableListOf<TextBlock>()
                 val pageGeometries = mutableListOf<PageGeometry>()
@@ -84,23 +123,42 @@ class MlKitOcrFallbackExtractor(
                         pageCount = pdfRenderer.pageCount
                         for (pageIndex in 0 until pageCount) {
                             val pageNo = pageIndex + 1
+                            if (pagesToOcr != null && pageNo !in pagesToOcr) continue
+
                             pdfRenderer.openPage(pageIndex).use { page ->
                                 val maxDim = maxOf(page.width, page.height).coerceAtLeast(1)
-                                val scale = (TARGET_LONG_EDGE_PX / maxDim.toFloat()).coerceIn(2.0f, 3.2f)
+                                val scale = (budget.targetLongEdgePx / maxDim.toFloat())
+                                    .coerceIn(budget.minScale, budget.maxScale)
                                 val targetWidth = (page.width * scale).roundToInt().coerceAtLeast(1)
                                 val targetHeight = (page.height * scale).roundToInt().coerceAtLeast(1)
-                                val rawBitmap = createBitmap(targetWidth, targetHeight)
-                                var workingBitmap: Bitmap = rawBitmap
+                                var rawBitmap: Bitmap? = createBitmap(targetWidth, targetHeight)
+                                var workingBitmap: Bitmap? = rawBitmap
                                 try {
                                     // Opaque white background ensures transparent bank PDFs render crisply for OCR.
-                                    Canvas(rawBitmap).drawColor(Color.WHITE)
-                                    page.render(rawBitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                                    val initialBmp = rawBitmap!!
+                                    Canvas(initialBmp).drawColor(Color.WHITE)
+                                    page.render(initialBmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
 
-                                    workingBitmap = TinyCvTableDetector.deskewBitmapIfNeeded(rawBitmap)
-                                    val geo = TinyCvTableDetector.detectFromBitmap(workingBitmap, pageNo, scale)
+                                    val deskewed = TinyCvTableDetector.deskewBitmapIfNeeded(
+                                        initialBmp,
+                                        targetMaxDim = budget.deskewMaxDim,
+                                    )
+                                    if (deskewed !== initialBmp) {
+                                        // Release pre-deskew bitmap immediately to keep peak RAM low on 2GB devices.
+                                        initialBmp.recycle()
+                                        rawBitmap = null
+                                    }
+                                    workingBitmap = deskewed
+
+                                    val geo = TinyCvTableDetector.detectFromBitmap(
+                                        deskewed,
+                                        pageNo,
+                                        scale,
+                                        targetMaxDim = budget.cvMaxDim,
+                                    )
                                     pageGeometries += geo
 
-                                    val image = InputImage.fromBitmap(workingBitmap, 0)
+                                    val image = InputImage.fromBitmap(deskewed, 0)
                                     val visionText = recognizer.process(image).await()
                                     val initialBlocks = extractBlocksFromVisionText(
                                         visionText = visionText,
@@ -110,14 +168,16 @@ class MlKitOcrFallbackExtractor(
                                     )
                                     var taggedBlocks = TinyCvTableDetector.assignBlocksToBoxes(initialBlocks, geo.boxes)
 
-                                    // Targeted 2x contrast-enhanced re-OCR on Page 1 summary boxes that dropped digits/dates.
+                                    // Targeted contrast-enhanced re-OCR on Page 1 summary boxes that dropped digits/dates.
                                     if (pageNo == 1 && geo.boxes.isNotEmpty()) {
                                         val recovered = reOcrSparseSummaryBoxes(
                                             recognizer = recognizer,
-                                            bitmap = workingBitmap,
+                                            bitmap = deskewed,
                                             scale = scale,
                                             boxes = geo.boxes,
                                             existingBlocks = taggedBlocks,
+                                            upscaleFactor = budget.reOcrUpscale,
+                                            maxBoxes = budget.maxReOcrBoxes,
                                         )
                                         if (recovered.isNotEmpty()) {
                                             taggedBlocks = TinyCvTableDetector.assignBlocksToBoxes(
@@ -129,17 +189,19 @@ class MlKitOcrFallbackExtractor(
                                         }
                                     }
 
-                                    allBlocks += taggedBlocks
+                                    // Deduplicate per page so memory stays bounded on long multi-page statements.
+                                    val pageDeduped = PdfBoxCoordinateExtractor.deduplicateOverlappingBlocks(taggedBlocks)
+                                    allBlocks += pageDeduped
                                     val pageRows = PdfBoxCoordinateExtractor.groupBlocksIntoRows(
-                                        taggedBlocks,
+                                        pageDeduped,
                                         yTolerance = OCR_Y_TOLERANCE,
                                     )
                                     for (row in pageRows) {
                                         rawTextBuilder.appendLine(row.joinToString(" ") { it.text })
                                     }
                                 } finally {
-                                    if (workingBitmap !== rawBitmap) workingBitmap.recycle()
-                                    rawBitmap.recycle()
+                                    workingBitmap?.let { if (!it.isRecycled) it.recycle() }
+                                    rawBitmap?.let { if (!it.isRecycled) it.recycle() }
                                 }
                             }
                         }
@@ -148,10 +210,9 @@ class MlKitOcrFallbackExtractor(
                     recognizer.close()
                 }
 
-                val deduped = PdfBoxCoordinateExtractor.deduplicateOverlappingBlocks(allBlocks)
-                val rows = PdfBoxCoordinateExtractor.groupBlocksIntoRows(deduped, yTolerance = OCR_Y_TOLERANCE)
+                val rows = PdfBoxCoordinateExtractor.groupBlocksIntoRows(allBlocks, yTolerance = OCR_Y_TOLERANCE)
                 PdfExtractionOutput.Blocks(
-                    blocks = deduped,
+                    blocks = allBlocks,
                     rows = rows,
                     rawText = rawTextBuilder.toString(),
                     pageCount = pageCount,
@@ -177,13 +238,15 @@ class MlKitOcrFallbackExtractor(
         scale: Float,
         boxes: List<RegionBox>,
         existingBlocks: List<TextBlock>,
+        upscaleFactor: Float = 2.0f,
+        maxBoxes: Int = 8,
     ): List<TextBlock> {
         val byBox = existingBlocks.groupBy { it.boxId }
         val extra = mutableListOf<TextBlock>()
         var reOcrCount = 0
 
         for (box in boxes) {
-            if (reOcrCount >= 8) break
+            if (reOcrCount >= maxBoxes) break
             if (box.y > 460 || box.width < 50 || box.height < 20) continue
             val inside = byBox[box.id].orEmpty()
             if (inside.isEmpty()) continue
@@ -202,13 +265,22 @@ class MlKitOcrFallbackExtractor(
             val cropH = ((box.height * scale).roundToInt() + padPx * 2).coerceIn(2, bitmap.height - cropY)
             if (cropW < 40 || cropH < 20) continue
 
-            val rawCrop = Bitmap.createBitmap(bitmap, cropX, cropY, cropW, cropH)
-            val upscaled = Bitmap.createScaledBitmap(rawCrop, cropW * 2, cropH * 2, true)
-            val enhanced = TinyCvTableDetector.enhanceCropContrast(upscaled)
+            var rawCrop: Bitmap? = null
+            var upscaled: Bitmap? = null
+            var enhanced: Bitmap? = null
             try {
+                rawCrop = Bitmap.createBitmap(bitmap, cropX, cropY, cropW, cropH)
+                val upW = (cropW * upscaleFactor).roundToInt().coerceAtLeast(2)
+                val upH = (cropH * upscaleFactor).roundToInt().coerceAtLeast(2)
+                upscaled = Bitmap.createScaledBitmap(rawCrop, upW, upH, true)
+                rawCrop.recycle()
+                rawCrop = null
+                enhanced = TinyCvTableDetector.enhanceCropContrast(upscaled)
+                upscaled.recycle()
+                upscaled = null
                 reOcrCount++
                 val vision = recognizer.process(InputImage.fromBitmap(enhanced, 0)).await()
-                val cropScale = scale * 2f
+                val cropScale = scale * upscaleFactor
                 for (tb in vision.textBlocks) {
                     for (line in tb.lines) {
                         val rect = line.boundingBox ?: continue
@@ -216,18 +288,21 @@ class MlKitOcrFallbackExtractor(
                         if (text.isEmpty()) continue
                         extra += TextBlock(
                             text = text,
-                            x = ((cropX * 2f + rect.left) / cropScale).roundToInt(),
-                            y = ((cropY * 2f + rect.top) / cropScale).roundToInt(),
+                            x = ((cropX * upscaleFactor + rect.left) / cropScale).roundToInt(),
+                            y = ((cropY * upscaleFactor + rect.top) / cropScale).roundToInt(),
                             width = (rect.width() / cropScale).roundToInt().coerceAtLeast(1),
                             page = box.page,
                             boxId = box.id,
                         )
                     }
                 }
+            } catch (_: OutOfMemoryError) {
+                // Skip remaining crop re-OCR safely on constrained devices; keep full-page OCR result.
+                break
             } finally {
-                if (enhanced !== upscaled) enhanced.recycle()
-                upscaled.recycle()
-                rawCrop.recycle()
+                enhanced?.let { if (!it.isRecycled) it.recycle() }
+                upscaled?.let { if (!it.isRecycled) it.recycle() }
+                rawCrop?.let { if (!it.isRecycled) it.recycle() }
             }
         }
         return extra
@@ -338,6 +413,8 @@ class MlKitOcrFallbackExtractor(
                 }
             } catch (_: InvalidPasswordException) {
                 continue
+            } catch (_: OutOfMemoryError) {
+                return PrepResult.Failed("Scanned PDF exceeded available device memory.")
             } catch (_: Exception) {
                 return PrepResult.Failed("Unable to open this scanned PDF.")
             }
@@ -347,7 +424,6 @@ class MlKitOcrFallbackExtractor(
 
     companion object {
         private const val OCR_TMP_DIR = "ocr_tmp"
-        private const val TARGET_LONG_EDGE_PX = 2200f
         private const val OCR_Y_TOLERANCE = 7
         internal const val HYBRID_PAGE_VECTOR_TEXT_LIMIT = 180
 
@@ -439,25 +515,34 @@ class MlKitOcrFallbackExtractor(
         fun isTextGarbled(rawText: String): Boolean {
             if (rawText.isBlank()) return false
             val alnum = rawText.count { it.isLetterOrDigit() }
-            
+
             val replacementCount = rawText.count { it == '\uFFFD' }
             if (replacementCount >= 5) return true
-            
+
             // Detect DRM Font Obfuscation (ICICI / SBI): Numbers map to letters.
-            // Example: `B,8K3K3K.K3K3 CR` or ```B,FJJJ.C.CGG` or `BB,EK,KKK.KK`
-            // We require at least one comma and one decimal to avoid matching URLs like "amazon.com"
+            // Example: `B,8K3K3K.K3K3 CR` or `BB,EK,KKK.KK`
             val obfuscationRegex = Regex("(?:[`']*[A-Z0-9]+,)+[A-Z0-9]+\\.[A-Z0-9]+")
-            val obfuscatedMatches = obfuscationRegex.findAll(rawText).count { match -> 
+            val obfuscatedMatches = obfuscationRegex.findAll(rawText).count { match ->
                 match.value.count { it.isLetter() } > 2
             }
-            // Even a single obfuscated number format is highly suspicious, but 3 guarantees it's DRM
-            if (obfuscatedMatches >= 3) return true
-            
-            val nonPrintableGarbage = rawText.count { ch ->
-                ch.code >= 0xE000 && ch != '\uF8FF' || (ch.isISOControl() && ch != '\n' && ch != '\r' && ch != '\t')
+            if (obfuscatedMatches >= 2) return true
+
+            // Ignore standalone PUA glyphs used as currency symbol '₹' right before digits.
+            var nonPrintableGarbage = 0
+            for (i in rawText.indices) {
+                val ch = rawText[i]
+                val isControl = ch.isISOControl() && ch != '\n' && ch != '\r' && ch != '\t'
+                val isPua = ch.code in 0xE000..0xF8FE
+                if (isPua) {
+                    val nextDigit = rawText.getOrNull(i + 1)?.isDigit() == true ||
+                        (rawText.getOrNull(i + 1) == ' ' && rawText.getOrNull(i + 2)?.isDigit() == true)
+                    if (!nextDigit) nonPrintableGarbage++
+                } else if (isControl) {
+                    nonPrintableGarbage++
+                }
             }
-            if (nonPrintableGarbage > maxOf(alnum / 4, 10)) return true
-            
+            if (nonPrintableGarbage > maxOf(alnum / 5, 25)) return true
+
             return false
         }
 
@@ -502,8 +587,9 @@ class MlKitOcrFallbackExtractor(
             }
         }
 
-        private val OCR_AMOUNT_O_RX = Regex("(?<=\\d)[Oo](?=[\\d,.])|(?<=[₹.,])[Oo](?=\\d)")
-        private val OCR_DATE_O_RX = Regex("\\b([Oo0-3]\\d|[0-3][Oo])[/\\-]([Oo01]\\d|[01][Oo])[/\\-](2[Oo]\\d{2}|\\d{2})\\b")
+        private val OCR_AMOUNT_O_RX = Regex("(?<=[₹.,\\d])[Oo]+(?=$|[\\s\\d,.])")
+        private val OCR_AMOUNT_ONE_RX = Regex("(?<=\\d)[lI|](?=[\\d,.])|(?<=[₹.,])[lI|](?=\\d)|(?<=^|\\s)[lI|](?=,\\d{2,3}[,.]\\d{2}|\\d{1,3}\\.\\d{2}\\b)")
+        private val OCR_DATE_FUZZY_RX = Regex("\\b([Oo0-3lI][Oo0-9lI])[/\\-]([Oo01lI][Oo0-9lI])[/\\-](2[Oo0-9]{3}|[Oo0-9]{2,4})\\b")
 
         internal fun normalizeOcrChunk(raw: String): String {
             var s = raw.replace('\u00A0', ' ').replace(Regex("[ \t]+"), " ").trim()
@@ -512,11 +598,18 @@ class MlKitOcrFallbackExtractor(
             s = s.replace(Regex("(^|\\s)\\?(?=\\s*\\d)"), "$1₹")
             // Collapse spaces between currency symbol and digits (e.g., "₹ 950.00" -> "₹950.00")
             s = s.replace(Regex("([₹$€£])\\s+(?=\\d)"), "$1")
+            // Normalize Unicode minus dashes in numeric contexts
+            s = s.replace(Regex("[\u2212\u2013](?=\\s*[₹$€£\\d])"), "-")
             // Collapse spaces around decimal points (e.g., "950 . 00" -> "950.00")
-            s = s.replace(Regex("(?<=\\d)\\s*\\.\\s*(?=\\d{2}\\b)"), ".")
-            // Fix O -> 0 inside numeric amounts like "1,4O,000.00" or "2O/11/2026"
-            s = OCR_AMOUNT_O_RX.replace(s, "0")
-            s = OCR_DATE_O_RX.replace(s) { m -> m.value.replace('O', '0').replace('o', '0') }
+            s = s.replace(Regex("(?<=\\d)\\s*\\.\\s*(?=[\\dOo]{2}\\b)"), ".")
+            // Fix O -> 0 (including repeated OO decimals like ".OO") and l/I/| -> 1 strictly inside numeric tokens
+            s = OCR_AMOUNT_O_RX.replace(s) { m -> "0".repeat(m.value.length) }
+            s = OCR_AMOUNT_ONE_RX.replace(s, "1")
+            s = OCR_DATE_FUZZY_RX.replace(s) { m ->
+                m.value
+                    .replace('O', '0').replace('o', '0')
+                    .replace('l', '1').replace('I', '1')
+            }
             s = s.replace(Regex("(?i)\\bRs\\s*\\.\\s*"), "Rs. ")
             return s
         }

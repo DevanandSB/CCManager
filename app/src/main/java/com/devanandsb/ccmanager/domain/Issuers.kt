@@ -62,6 +62,7 @@ object Issuers {
         Issuer("Barclays", 0xFF00AEEF, 20),
         Issuer("Deutsche Bank", 0xFF0018A8, 20),
         Issuer("CSB Bank", 0xFF004B87, 20, listOf("csb.co.in", "csb.bank.in", "jupiter.money")),
+        Issuer("SBM Bank", 0xFF004B8D, 20, listOf("sbmbank", "sbm.bank.in")),
         Issuer("City Union Bank", 0xFF7B1F3A, 20),
         Issuer("Dhanlaxmi Bank", 0xFF8B1E3F, 20),
         Issuer("J&K Bank", 0xFF006A4E, 20),
@@ -125,9 +126,11 @@ object Issuers {
         val cPdf = canonical(pdfIssuer) ?: return false
         val low = collapseDoubledTokens(text.lines().take(50).joinToString(" ")).lowercase()
         val cobrandGroups = listOf(
-            setOf("OneCard", "Federal Bank", "CSB Bank", "BOB Card", "Bank of Baroda", "South Indian Bank", "Indian Bank"),
+            setOf("OneCard", "Federal Bank", "CSB Bank", "BOB Card", "Bank of Baroda", "SBM Bank", "South Indian Bank", "Indian Bank"),
             setOf("Paytm", "HDFC Bank", "SBI Card", "State Bank of India", "AU Bank"),
             setOf("CSB Bank", "Federal Bank"),
+            setOf("Federal Bank", "Axis Bank"),
+            setOf("Yes Bank", "AU Bank", "Punjab National Bank", "IndusInd"),
         )
         val partnerMatch = cobrandGroups.any { group ->
             cCard in group && cPdf in group
@@ -139,8 +142,16 @@ object Issuers {
         val pdfMentioned = ALIASES[cPdf].orEmpty().any { alias ->
             Regex("\\b${Regex.escape(alias.lowercase())}\\b").containsMatchIn(low)
         }
+        val pair = setOf(cCard, cPdf)
         // Only bridge Federal <-> CSB when "jupiter" appears in the header.
-        if (setOf(cCard, cPdf) == setOf("CSB Bank", "Federal Bank") && !low.contains("jupiter")) return false
+        if (pair == setOf("CSB Bank", "Federal Bank") && !low.contains("jupiter")) return false
+        // Only bridge Federal <-> Axis when "scapia" appears in the header (2026 Scapia Axis launch).
+        if (pair == setOf("Federal Bank", "Axis Bank") && !low.contains("scapia")) return false
+        // Only bridge Kiwi partner banks when "kiwi" appears in the header.
+        if (cCard in setOf("Yes Bank", "AU Bank", "Punjab National Bank", "IndusInd") &&
+            cPdf in setOf("Yes Bank", "AU Bank", "Punjab National Bank", "IndusInd") &&
+            !low.contains("kiwi")
+        ) return false
         return cardMentioned && pdfMentioned
     }
 
@@ -295,6 +306,8 @@ object Issuers {
         "HDFC Bank" to listOf(
             "PAYTM HDFC BANK CREDIT CARD", "PAYTM HDFC BANK", "PAYTM HDFC",
             "TATA NEU HDFC BANK", "TATA NEU HDFC", "SWIGGY HDFC BANK", "SWIGGY HDFC",
+            "HDFC PIXEL PLAY", "HDFC PIXEL GO", "HDFC PIXEL TIMES", "HDFC PIXEL",
+            "PIXEL TIMES", "PIXEL PLAY", "PIXEL GO",
             "HDFC BANK CREDIT CARD", "HDFC BANK", "HDFCBANK", "HDFC",
         ),
         "SBI Card" to listOf(
@@ -312,22 +325,26 @@ object Issuers {
             "ICICIBANK",
             "ICICI",
         ),
-        "Axis Bank" to listOf("AXIS BANK CREDIT CARD", "AXIS BANK", "AXISBANK", "AXIS"),
-        "Kotak" to listOf("KOTAK MAHINDRA BANK", "KOTAK MAHINDRA", "KOTAK BANK", "KOTAK"),
-        "Yes Bank" to listOf("YES BANK CREDIT CARD", "YES BANK"),
+        "Axis Bank" to listOf(
+            "SCAPIA AXIS BANK CREDIT CARD", "SCAPIA AXIS BANK", "SCAPIA AXIS",
+            "SUPERCARD PRO", "SUPER.MONEY AXIS", "SUPER MONEY",
+            "AXIS BANK CREDIT CARD", "AXIS BANK", "AXISBANK", "AXIS",
+        ),
+        "Kotak" to listOf("KOTAK MAHINDRA BANK", "KOTAK MAHINDRA", "KOTAK BANK", "KOTAK811", "KOTAK 811", "KOTAK"),
+        "Yes Bank" to listOf("YES BANK KIWI", "KIWI KLICK", "YES BANK CREDIT CARD", "YES BANK"),
         "IDFC FIRST" to listOf("IDFC FIRST BANK", "IDFC FIRST", "IDFC"),
         "IndusInd" to listOf("INDUSIND BANK", "INDUSIND"),
-        "AU Bank" to listOf("AU SMALL FINANCE BANK", "AU SMALL FINANCE", "AU BANK", "PAYTM AU"),
+        "AU Bank" to listOf("AU SMALL FINANCE BANK", "AU SMALL FINANCE", "AU KOSMO", "KOSMO", "AU BANK", "PAYTM AU"),
         "RBL Bank" to listOf("RBL BANK", "RBL"),
         "Amex" to listOf("AMERICAN EXPRESS", "AMEX"),
         "HSBC" to listOf("HSBC"),
         "Standard Chartered" to listOf("STANDARD CHARTERED"),
-        "Federal Bank" to listOf("FEDERAL BANK", "SCAPIA", "JUPITER", "FI MONEY", "FI FEDERAL", "EPIFI"),
+        "Federal Bank" to listOf("SCAPIA FEDERAL", "FEDERAL BANK", "SCAPIA", "JUPITER", "FI MONEY", "FI FEDERAL", "EPIFI"),
         "Paytm" to listOf("PAYTM PAYMENTS BANK", "PAYTM FIRST", "PAYTM"),
         "BOB Card" to listOf("BOBCARD", "BOB CARD", "BOB FINANCIAL"),
         "Bank of Baroda" to listOf("BANK OF BARODA"),
-        "OneCard" to listOf("ONECARD", "ONE CARD"),
-        "Slice" to listOf("SLICE"),
+        "OneCard" to listOf("ONECARD UNBOUND", "ONECARD", "ONE CARD"),
+        "Slice" to listOf("SLICE SMALL FINANCE BANK", "SLICE SFB", "SLICE"),
         "Unity Bank (Roar)" to listOf("ROARBANK", "ROAR BANK", "UNITY BANK", "UNITY SMALL FINANCE"),
         "Punjab National Bank" to listOf("PUNJAB NATIONAL BANK", "PNB"),
         "Canara Bank" to listOf("CANARA BANK", "CANARA"),
@@ -345,6 +362,7 @@ object Issuers {
         "Barclays" to listOf("BARCLAYS"),
         "Deutsche Bank" to listOf("DEUTSCHE BANK"),
         "CSB Bank" to listOf("CSB BANK", "CSB EDGE", "EDGE CSB", "JUPITER EDGE+", "JUPITER EDGE PLUS", "EDGE+", "CSB"),
+        "SBM Bank" to listOf("SBM BANK INDIA", "SBM BANK", "SBM"),
         "City Union Bank" to listOf("CITY UNION BANK"),
         "Dhanlaxmi Bank" to listOf("DHANLAXMI BANK", "DHANLAXMI"),
         "J&K Bank" to listOf("JAMMU KASHMIR BANK", "J&K BANK", "JK BANK"),
@@ -366,11 +384,53 @@ object Issuers {
         "Union Bank of India" -> "UBI"; "Bank of India" -> "BOI"; "Indian Bank" -> "IB"; "Central Bank of India" -> "CBI"
         "Indian Overseas Bank" -> "IOB"; "Bank of Maharashtra" -> "BOM"; "UCO Bank" -> "UCO"; "IDBI Bank" -> "IDBI"
         "Citi" -> "citi"; "DBS Bank" -> "DBS"; "DCB Bank" -> "DCB"; "Barclays" -> "BARC"; "Deutsche Bank" -> "DB"
-        "CSB Bank" -> "CSB"; "City Union Bank" -> "CUB"; "Dhanlaxmi Bank" -> "DLB"; "J&K Bank" -> "J&K"
+        "CSB Bank" -> "CSB"; "SBM Bank" -> "SBM"; "City Union Bank" -> "CUB"; "Dhanlaxmi Bank" -> "DLB"; "J&K Bank" -> "J&K"
         "Karnataka Bank" -> "KBL"; "Karur Vysya Bank" -> "KVB"; "South Indian Bank" -> "SIB"; "Saraswat Bank" -> "SRS"
         "Abhyudaya Bank" -> "ABH"
         "Paytm" -> "paytm"
         else -> name.filter(Char::isLetter).take(3).uppercase().ifEmpty { "•" }
+    }
+
+    private val DISCOVERY_IGNORED_WORDS = setOf(
+        "your", "other", "issuing", "beneficiary", "recipient", "reserve", "any", "all",
+        "my", "our", "the", "new", "credit", "debit", "card", "cards", "payment", "payments",
+        "statement", "monthly", "account", "transfer", "online", "mobile", "net", "inter",
+        "domestic", "international", "from", "dear", "pay", "via", "for", "with", "this",
+    )
+
+    private val UNKNOWN_ISSUER_PATTERNS = listOf(
+        Regex("\\b([A-Z][A-Za-z0-9&]{1,20}(?:\\s+[A-Z][A-Za-z0-9&]{1,18})?\\s+(?:Small\\s+Finance|Payments|Co-?operative)\\s+Bank)\\b"),
+        Regex("\\b([A-Z][A-Za-z0-9&]{1,20}(?:\\s+[A-Z][A-Za-z0-9&]{1,18})?\\s+Bank)\\b"),
+        Regex("\\b([A-Z][A-Za-z0-9&]{1,20}(?:\\s+[A-Z][A-Za-z0-9&]{1,18})?\\s+Financial)\\b"),
+        Regex("\\b([A-Z][A-Za-z0-9&]{1,20})\\s+Credit\\s+Card\\s+(?:Statement|E-?Statement)\\b"),
+    )
+
+    /**
+     * Dynamically discovers a brand-new bank or card issuer name from the statement header
+     * when [detect] returns `null` (e.g. a bank launched tomorrow).
+     */
+    fun discoverUnknownIssuer(text: String?): String? {
+        if (text.isNullOrBlank()) return null
+        val headerLines = text.lines()
+            .map { collapseDoubledTokens(it.replace('\u00A0', ' ').replace(Regex("[ \t]+"), " ").trim()) }
+            .filter { it.isNotEmpty() && !TXN_START_RX.containsMatchIn(it) }
+            .take(25)
+
+        for (line in headerLines) {
+            val low = line.lowercase()
+            if (FOOTER_PROSE_CUES.any { low.contains(it) }) continue
+            for (rx in UNKNOWN_ISSUER_PATTERNS) {
+                for (match in rx.findAll(line)) {
+                    val candidate = match.groupValues[1].replace(Regex("\\s+"), " ").trim()
+                    val firstWord = candidate.substringBefore(' ').lowercase()
+                    val words = candidate.split(' ').map { it.lowercase() }
+                    if (firstWord in DISCOVERY_IGNORED_WORDS) continue
+                    if (words.all { it in DISCOVERY_IGNORED_WORDS || it in setOf("bank", "small", "finance", "payments", "financial", "card") }) continue
+                    if (candidate.length in 4..40) return candidate
+                }
+            }
+        }
+        return null
     }
 
     fun bySender(from: String): Issuer? {

@@ -802,7 +802,49 @@ object StatementSync {
         }
 
         val parser = Parsers.resolve(card.issuer, text)
-        val parsed = Parsers.mergeWithEmailSummary(parser.parse(text, received, pages), emailSummary, text)
+        var effectiveText = text
+        var parsed = Parsers.mergeWithEmailSummary(parser.parse(text, received, pages), emailSummary, text)
+
+        // Secondary hybrid recovery: if vector extraction had zero transactions despite positive due
+        // (or failed accounting math) and later/image pages contain embedded images, run targeted
+        // offline OCR on ONLY those image pages and pick the higher-scoring ensemble result.
+        val imagePages = pages.filter { it.hasEmbeddedImages }.map { it.page }.toSet()
+        val needsTargetedOcr = !StatementEnsemble.isAccountingVerified(parsed) &&
+            imagePages.isNotEmpty() &&
+            ((parsed.lines.isEmpty() && (parsed.totalDuePaise ?: 0L) > 0L) ||
+                (parsed.totalDuePaise == null && parsed.dueDate == null))
+        if (needsTargetedOcr) {
+            val targetPages = if (parsed.totalDuePaise != null && parsed.dueDate != null && imagePages.any { it > 1 }) {
+                imagePages.filter { it > 1 }.toSet()
+            } else {
+                imagePages
+            }
+            val recovered = Pdf.recoverImagePagesWithOcr(
+                context = context,
+                bytes = mail.bytes,
+                candidates = candidates,
+                baseText = text,
+                basePages = pages,
+                pagesToOcr = targetPages,
+                hasExplicitAttempt = extraPasswords.isNotEmpty(),
+            )
+            if (recovered != null) {
+                val ocrParser = Parsers.resolve(card.issuer, recovered.text)
+                val ocrParsed = Parsers.mergeWithEmailSummary(
+                    ocrParser.parse(recovered.text, received, recovered.pages),
+                    emailSummary,
+                    recovered.text,
+                )
+                val chosen = StatementEnsemble.selectBestAndMerge(
+                    candidates = listOf("vector" to parsed, "hybrid_ocr" to ocrParsed),
+                    limitPaise = parsed.creditLimitPaise ?: ocrParsed.creditLimitPaise,
+                )
+                if (chosen.source == "hybrid_ocr") {
+                    effectiveText = recovered.text
+                }
+                parsed = chosen.statement
+            }
+        }
 
         val cardStatements = ledger.statementsOnce().filter { it.cardId == card.id }
         val dup = if (replaceExistingStatementId == null) {
@@ -843,7 +885,7 @@ object StatementSync {
 
         val saved = ledger.importStatement(
             card, parsed, java.time.Instant.ofEpochMilli(mail.receivedAt).atZone(java.time.ZoneId.systemDefault()).toLocalDate().toEpochDay(),
-            mail.msgId, hash, parser.name, text, replaceExistingId = replaceExistingStatementId,
+            mail.msgId, hash, parser.name, effectiveText, replaceExistingId = replaceExistingStatementId,
         )
 
         ledger.syncCardsWithLatestStatements(listOf(card.id))
@@ -1026,7 +1068,7 @@ object StatementSync {
             "onecard" -> "OneCard"
             "slice" -> "Slice"
             "unity" -> "Unity Bank (Roar)"
-            else -> "Other"
+            else -> Issuers.discoverUnknownIssuer(text) ?: "Other"
         }
         val parsed = Parsers.mergeWithEmailSummary(parser.parse(text, received, pages), emailSummary, text)
         val cardNumber = extractCardNumberFromText(text)
@@ -1115,7 +1157,8 @@ object StatementSync {
 
         // 3. Product variant specific default network rules (checked against header first)
         return when {
-            Regex("\\b(?:amazon\\s+pay|flipkart|axis\\s+ace|scapia)\\b").containsMatchIn(cleanHeader) -> "Visa"
+            Regex("\\b(?:amazon\\s+pay|flipkart|axis\\s+ace)\\b").containsMatchIn(cleanHeader) -> "Visa"
+            Regex("\\bscapia\\b").containsMatchIn(cleanHeader) && !cleanHeader.contains("axis") -> "Visa"
             Regex("\\b(?:swiggy|airtel)\\b").containsMatchIn(cleanHeader) -> "Mastercard"
             Regex("\\btata\\s+neu\\b").containsMatchIn(cleanHeader) -> if (cleanHeader.contains("rupay")) "RuPay" else "Visa"
             else -> null
@@ -1154,12 +1197,21 @@ object StatementSync {
         "Flipkart" to listOf("flipkart"),
         "Airtel" to listOf("airtel"),
         "Scapia" to listOf("scapia"),
+        "superCard Pro" to listOf("supercard pro", "supercard", "super.money"),
+        "Pixel Times" to listOf("pixel times"),
+        "Pixel Play" to listOf("pixel play"),
+        "Pixel Go" to listOf("pixel go"),
+        "Kiwi Klick" to listOf("kiwi klick", "klick"),
+        "KOSMO" to listOf("kosmo"),
+        "Kiwi" to listOf("kiwi"),
         "Jupiter Edge+" to listOf("jupiter edge", "edge+"),
         "ixigo" to listOf("ixigo"),
         "Zenith+" to listOf("zenith+", "zenith plus"),
         "Zenith" to listOf("zenith"),
+        "Kotak811" to listOf("kotak811", "kotak 811"),
         "Roarbank" to listOf("roarbank", "roar bank"),
         "Slice" to listOf("slice"),
+        "OneCard Unbound" to listOf("onecard unbound", "unbound"),
         "OneCard" to listOf("onecard", "one card"),
     )
 
@@ -1168,6 +1220,9 @@ object StatementSync {
             "Regalia Gold" to listOf("regalia gold"),
             "Infinia" to listOf("infinia"),
             "Millennia" to listOf("millennia"),
+            "Pixel Times" to listOf("pixel times"),
+            "Pixel Play" to listOf("pixel play"),
+            "Pixel Go" to listOf("pixel go"),
             "Tata Neu Infinity" to listOf("tata neu infinity"),
             "Tata Neu Plus" to listOf("tata neu plus"),
             "Swiggy" to listOf("swiggy"),

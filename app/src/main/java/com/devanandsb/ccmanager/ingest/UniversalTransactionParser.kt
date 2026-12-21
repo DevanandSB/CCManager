@@ -99,6 +99,7 @@ object UniversalTransactionParser {
                     tables = page.tables,
                     stmtDate = stmtDate,
                     fallbackYear = fallbackYear,
+                    minusMeansCredit = minusMeansCredit,
                 )
                 rawRows += pageTxns
                 if (hitFooter) lastDetectedColumns = null
@@ -122,6 +123,7 @@ object UniversalTransactionParser {
                     tables = page.tables,
                     stmtDate = stmtDate,
                     fallbackYear = fallbackYear,
+                    minusMeansCredit = minusMeansCredit,
                 )
                 rawRows += pageTxns
                 if (hitFooter) lastDetectedColumns = null
@@ -321,6 +323,7 @@ object UniversalTransactionParser {
         tables: List<CvTableGrid>,
         stmtDate: LocalDate?,
         fallbackYear: Int,
+        minusMeansCredit: Boolean = false,
     ): Pair<List<RawRow>, Boolean> {
         val out = mutableListOf<RawRow>()
         val headerY = if (headerIdx >= 0) rows[headerIdx].first().y else -100f
@@ -420,7 +423,8 @@ object UniversalTransactionParser {
             if (dateCell != null) {
                 val dateTok = Text.dateTokens(dateCell.text).first()
                 var date = Text.date(dateTok, fallbackYear)
-                if (date != null && stmtDate != null && date.isAfter(stmtDate.plusDays(15)) && Regex("\\d{4}").find(dateTok) == null) {
+                val hasExplicitYear = Regex("\\d{4}|[/\\-.]\\d{2}\\b|'\\d{2}").containsMatchIn(dateTok)
+                if (date != null && stmtDate != null && date.isAfter(stmtDate.plusDays(15)) && !hasExplicitYear) {
                     date = date.minusYears(1)
                 }
                 if (date == null) continue
@@ -463,7 +467,7 @@ object UniversalTransactionParser {
                         ColKind.DESC, ColKind.OTHER -> {
                             // Only put in desc if it's not strictly a reward number under rewardCol or amount under amountCol
                             val mAmt = AMOUNT_CELL_RX.matchEntire(s.text.trim())
-                            if (mAmt != null && columns.any { it.kind == ColKind.AMOUNT } && s.x >= (columns.first { it.kind == ColKind.AMOUNT }.minX - 60f)) {
+                            if (singleAmt == null && mAmt != null && columns.any { it.kind == ColKind.AMOUNT } && s.x >= (columns.first { it.kind == ColKind.AMOUNT }.minX - 60f)) {
                                 singleAmt = parseAmountToken(s.text)
                             } else {
                                 mcc = mcc.ifEmpty { Text.extractMcc(s.text) }
@@ -481,13 +485,25 @@ object UniversalTransactionParser {
                             }
                         }
                         ColKind.DEBIT -> {
-                            parseAmountToken(s.text)?.let { (paise, _, _) ->
-                                if (paise > 0L) debitAmt = paise to s.text
+                            parseAmountToken(s.text)?.let { (paise, explicitCredit, signs) ->
+                                if (paise > 0L) {
+                                    if (explicitCredit == true || (signs.second && minusMeansCredit)) {
+                                        creditAmt = paise to s.text
+                                    } else {
+                                        debitAmt = paise to s.text
+                                    }
+                                }
                             }
                         }
                         ColKind.CREDIT -> {
-                            parseAmountToken(s.text)?.let { (paise, _, _) ->
-                                if (paise > 0L) creditAmt = paise to s.text
+                            parseAmountToken(s.text)?.let { (paise, explicitCredit, _) ->
+                                if (paise > 0L) {
+                                    if (explicitCredit == false) {
+                                        debitAmt = paise to s.text
+                                    } else {
+                                        creditAmt = paise to s.text
+                                    }
+                                }
                             }
                         }
                         ColKind.AMOUNT -> {

@@ -165,25 +165,35 @@ object TinyCvTableDetector {
         return if (abs(bestAngle) >= 0.4f && bestVar > zeroVar * 1.07) bestAngle else 0f
     }
 
-    /** Deskews [bitmap] onto a white canvas if dominant horizontal tilt >= 0.4°. */
-    fun deskewBitmapIfNeeded(bitmap: Bitmap): Bitmap {
-        val (grid, _) = bitmapToGrid(bitmap, targetMaxDim = 650)
+    /** Deskews [bitmap] onto a white canvas if dominant horizontal tilt >= 0.4° and heap headroom allows. */
+    fun deskewBitmapIfNeeded(bitmap: Bitmap, targetMaxDim: Int = 650): Bitmap {
+        val runtime = Runtime.getRuntime()
+        val used = runtime.totalMemory() - runtime.freeMemory()
+        val freeHeadroom = runtime.maxMemory() - used
+        val neededBytes = bitmap.width.toLong() * bitmap.height.toLong() * 4L * 2L
+        if (freeHeadroom < maxOf(neededBytes, 32L * 1024L * 1024L)) return bitmap
+
+        val (grid, _) = bitmapToGrid(bitmap, targetMaxDim = targetMaxDim)
         val angle = estimateSkewAngleDeg(grid)
         if (abs(angle) < 0.4f) return bitmap
 
-        val out = createBitmap(bitmap.width, bitmap.height)
-        val canvas = Canvas(out)
-        canvas.drawColor(Color.WHITE)
-        val matrix = Matrix().apply {
-            postRotate(-angle, bitmap.width / 2f, bitmap.height / 2f)
+        return try {
+            val out = createBitmap(bitmap.width, bitmap.height)
+            val canvas = Canvas(out)
+            canvas.drawColor(Color.WHITE)
+            val matrix = Matrix().apply {
+                postRotate(-angle, bitmap.width / 2f, bitmap.height / 2f)
+            }
+            canvas.drawBitmap(bitmap, matrix, null)
+            out
+        } catch (_: OutOfMemoryError) {
+            bitmap
         }
-        canvas.drawBitmap(bitmap, matrix, null)
-        return out
     }
 
     /**
-     * Enhances dark-text-on-tinted-card contrast before ML Kit OCR runs. Used primarily on
-     * cropped summary boxes where small grey/blue numbers can drop in full-page OCR.
+     * Enhances dark-text-on-tinted-card contrast before ML Kit OCR runs. Modifies pixels in a single
+     * buffer to minimize heap allocations on low-RAM (2GB) devices.
      */
     fun enhanceCropContrast(crop: Bitmap): Bitmap {
         val w = crop.width.coerceAtLeast(1)
@@ -209,15 +219,14 @@ object TinyCvTableDetector {
         }
         val span = (pHigh - pLow).coerceAtLeast(24)
 
-        val outPixels = IntArray(pixels.size)
         for (i in pixels.indices) {
             val c = pixels[i]
             val lum = ((77 * ((c ushr 16) and 0xFF) + 150 * ((c ushr 8) and 0xFF) + 29 * (c and 0xFF)) ushr 8)
             val stretched = (((lum - pLow) * 255) / span).coerceIn(0, 255)
-            outPixels[i] = (0xFF shl 24) or (stretched shl 16) or (stretched shl 8) or stretched
+            pixels[i] = (0xFF shl 24) or (stretched shl 16) or (stretched shl 8) or stretched
         }
         val out = createBitmap(w, h)
-        out.setPixels(outPixels, 0, w, 0, 0, w, h)
+        out.setPixels(pixels, 0, w, 0, 0, w, h)
         return out
     }
 
@@ -226,8 +235,9 @@ object TinyCvTableDetector {
         bitmap: Bitmap,
         pageNo: Int,
         renderScaleToPdf: Float,
+        targetMaxDim: Int = 1050,
     ): PageGeometry {
-        val (grid, gridScale) = bitmapToGrid(bitmap, targetMaxDim = 1050)
+        val (grid, gridScale) = bitmapToGrid(bitmap, targetMaxDim = targetMaxDim)
         val pdfPerGridPx = 1.0f / (renderScaleToPdf * gridScale)
         return detectFromGrid(grid, pageNo, pdfPerGridPx)
     }

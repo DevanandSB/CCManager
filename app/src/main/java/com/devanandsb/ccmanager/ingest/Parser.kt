@@ -80,33 +80,13 @@ open class LabelParser(
     exactTotalLabels: List<String>? = null,
 ) : StatementParser {
 
-    protected val total = exactTotalLabels ?: (totalLabels + listOf(
-        "total amount due", "total dues", "total amt due", "total amt. due", "total due amount",
-        "total payment due", "total amount payable", "total payable", "net payable", "payable amount",
-        "total outstanding", "current outstanding", "outstanding balance", "outstanding amount",
-        "statement balance", "total statement balance", "statement total", "closing balance",
-        "total new balance", "current balance", "new balance", "total due", "amount due",
-    ))
-    protected val min = minLabels + listOf(
-        "minimum amount due", "minimum payment due", "min. amount due", "min amount due", "minimum due", "min. amt. due", "min amt due", "minimum amount payable",
-    )
-    protected val due = dueLabels + listOf("payment due date", "due date", "please pay by", "pay by", "payment due on", "due by")
-    protected val stmtDate = stmtDateLabels + listOf(
-        "statement generation date", "date of statement", "bill generation date",
-        "statement closing date", "statement generated on", "bill generated on",
-        "statement date", "stmt date", "stmt. date", "statement dt", "bill dt",
-        "closing date", "bill date", "billing date", "generated on", "invoice date",
-    )
-    protected val opening = openingLabels + listOf(
-        "opening balance", "previous balance", "previous statement dues", "previous outstanding", "last statement balance",
-        "previous amount due", "opening bal",
-    )
-    protected val period = listOf("statement period", "billing period", "billing cycle", "statement for", "for the period", "period from")
-    protected val credits = creditWords + listOf(
-        "payment received", "payment - thank you", "payment thank you", "thank you", "refund", "reversal", "cashback",
-        "cash back", "credit adjustment", "autopay payment", "autopay py", "autopay recd", "autodebit py",
-        "autodebit recd", "cc autopay", "autopay bill", "bbps payment", "cc payment", "repayment",
-    )
+    protected val total = exactTotalLabels ?: (totalLabels + GlobalStatementOntology.TOTAL_DUE_LABELS).distinct()
+    protected val min = (minLabels + GlobalStatementOntology.MIN_DUE_LABELS).distinct()
+    protected val due = (dueLabels + GlobalStatementOntology.DUE_DATE_LABELS).distinct()
+    protected val stmtDate = (stmtDateLabels + GlobalStatementOntology.STMT_DATE_LABELS).distinct()
+    protected val opening = (openingLabels + GlobalStatementOntology.OPENING_LABELS).distinct()
+    protected val period = GlobalStatementOntology.PERIOD_LABELS
+    protected val credits = (creditWords + GlobalStatementOntology.CREDIT_WORDS).distinct()
 
     override fun parse(text: String, received: LocalDate?, pages: List<PageLayout>): ParsedStatement {
         if (pages.isEmpty()) return parse(text, received)
@@ -122,10 +102,9 @@ open class LabelParser(
             minusMeansCredit = minusMeansCredit,
             stripCategorySuffixRx = stripCategorySuffixRx,
         )
-        val finalTxns = spatialTxns.ifEmpty { textParsed.lines }
 
         val stmtCandidates = listOfNotNull(spatial.statementDate, spatial.periodEnd, textParsed.statementDate).distinct()
-        val finalStmt = Text.pickChronologicalStmtDate(stmtCandidates, spatial.periodEnd, finalTxns)
+        val finalStmt = Text.pickChronologicalStmtDate(stmtCandidates, spatial.periodEnd, spatialTxns.ifEmpty { textParsed.lines })
             ?: spatial.statementDate
             ?: spatial.periodEnd
             ?: textParsed.statementDate
@@ -139,9 +118,10 @@ open class LabelParser(
         }
 
         val finalOpening = spatial.openingPaise ?: textParsed.openingPaise
-        val finalLimit = (spatial.creditLimitCandidatesPaise + listOfNotNull(textParsed.creditLimitPaise))
-            .distinct()
-            .singleOrNull()
+        // Prefer spatially isolated credit limit when available instead of discarding via singleOrNull().
+        val finalLimit = spatial.creditLimitPaise
+            ?: spatial.creditLimitCandidatesPaise.firstOrNull { it > 0L }
+            ?: textParsed.creditLimitPaise
         val summaryTotal = if (finalOpening != null && spatial.purchasesPaise != null) {
             finalOpening +
                 (spatial.purchasesPaise ?: 0L) +
@@ -162,33 +142,86 @@ open class LabelParser(
             unit = rewardUnitHint ?: textParsed.rewards?.unit ?: "points",
         ).takeUnless { it.isEmpty }
 
-        val preReconcile = ParsedStatement(
-            statementDate = finalStmt,
-            periodStart = periodStart?.takeIf { finalStmt == null || !it.isAfter(finalStmt) },
-            dueDate = finalDue,
-            totalDuePaise = spatial.totalDuePaise ?: textParsed.totalDuePaise,
-            minDuePaise = spatial.minDuePaise ?: textParsed.minDuePaise,
-            openingPaise = finalOpening,
-            last4 = textParsed.last4 ?: Text.last4(text),
-            lines = finalTxns,
-            rewards = spatialRewards,
-            creditLimitPaise = finalLimit,
+        val reconcileCtx = StatementReconciler.Context(
+            labeledTotalCandidates = (spatial.labeledTotalCandidates + listOfNotNull(textParsed.totalDuePaise)).distinct(),
+            labeledMinCandidates = (spatial.labeledMinCandidates + listOfNotNull(textParsed.minDuePaise)).distinct(),
+            page1NumericCandidates = spatial.page1NumericCandidates,
+            limitPaise = finalLimit,
+            availableCreditPaise = spatial.availableCreditPaise,
+            cashLimitPaise = spatial.cashLimitPaise,
+            availableCashPaise = spatial.availableCashPaise,
+            summaryTotalPaise = summaryTotal,
+            equationTotalPaise = eqTotal,
         )
 
-        return StatementReconciler.reconcile(
-            preReconcile,
-            StatementReconciler.Context(
-                labeledTotalCandidates = (spatial.labeledTotalCandidates + listOfNotNull(textParsed.totalDuePaise)).distinct(),
-                labeledMinCandidates = (spatial.labeledMinCandidates + listOfNotNull(textParsed.minDuePaise)).distinct(),
-                page1NumericCandidates = spatial.page1NumericCandidates,
-                limitPaise = finalLimit,
-                availableCreditPaise = spatial.availableCreditPaise,
-                cashLimitPaise = spatial.cashLimitPaise,
-                availableCashPaise = spatial.availableCashPaise,
-                summaryTotalPaise = summaryTotal,
-                equationTotalPaise = eqTotal,
+        val spatialCandidate = StatementReconciler.reconcile(
+            ParsedStatement(
+                statementDate = finalStmt,
+                periodStart = periodStart?.takeIf { finalStmt == null || !it.isAfter(finalStmt) },
+                dueDate = finalDue,
+                totalDuePaise = spatial.totalDuePaise ?: textParsed.totalDuePaise,
+                minDuePaise = spatial.minDuePaise ?: textParsed.minDuePaise,
+                openingPaise = finalOpening,
+                last4 = textParsed.last4 ?: Text.last4(text),
+                lines = spatialTxns.ifEmpty { textParsed.lines },
+                rewards = spatialRewards,
+                creditLimitPaise = finalLimit,
             ),
+            reconcileCtx,
         )
+
+        val engineCandidates = mutableListOf(
+            "spatial" to spatialCandidate,
+            "text" to StatementReconciler.reconcile(textParsed, reconcileCtx),
+        )
+
+        // Fast-path: if primary spatial or text engine already verifies exact accounting identity, skip fallback engines (2GB RAM friendly).
+        if (engineCandidates.none { StatementEnsemble.isAccountingVerified(it.second) }) {
+            val cvTxns = StatementEnsemble.extractTransactionsFromCvEngine(pages, text, finalStmt?.year)
+            if (cvTxns.isNotEmpty()) {
+                engineCandidates += "cv_grid" to StatementReconciler.reconcile(
+                    spatialCandidate.copy(lines = cvTxns),
+                    reconcileCtx,
+                )
+            }
+            if (engineCandidates.all { it.second.lines.isEmpty() }) {
+                val headerlessTxns = StatementEnsemble.extractHeaderlessColumnarTransactions(
+                    pages = pages,
+                    stmtDate = finalStmt,
+                    periodStart = periodStart,
+                    creditWords = credits,
+                    minusMeansCredit = minusMeansCredit,
+                )
+                if (headerlessTxns.isNotEmpty()) {
+                    engineCandidates += "headerless_grid" to StatementReconciler.reconcile(
+                        spatialCandidate.copy(lines = headerlessTxns),
+                        reconcileCtx,
+                    )
+                }
+            }
+            if (engineCandidates.all { it.second.lines.isEmpty() }) {
+                val aiTxns = StatementEnsemble.classifyUnseenTransactionLines(
+                    rawText = text,
+                    stmtDate = finalStmt,
+                    periodStart = periodStart,
+                    creditWords = credits,
+                    minusMeansCredit = minusMeansCredit,
+                )
+                if (aiTxns.isNotEmpty()) {
+                    engineCandidates += "statistical_ai" to StatementReconciler.reconcile(
+                        spatialCandidate.copy(lines = aiTxns),
+                        reconcileCtx,
+                    )
+                }
+            }
+        }
+
+        val winner = StatementEnsemble.selectBestAndMerge(
+            candidates = engineCandidates,
+            limitPaise = finalLimit,
+            availableCreditPaise = spatial.availableCreditPaise,
+        )
+        return StatementReconciler.reconcile(winner.statement, reconcileCtx)
     }
 
     override fun parse(text: String, received: LocalDate?): ParsedStatement {
@@ -370,9 +403,7 @@ open class LabelParser(
     }
 
     private fun lineHasBlacklistedLimit(low: String): Boolean =
-        low.contains("credit limit") || low.contains("available credit") ||
-            low.contains("cash limit") || low.contains("available cash") ||
-            low.contains("reward points")
+        GlobalStatementOntology.isTrapLabel(low)
 
     private fun preprocessTxnLines(rawLines: List<String>): List<String> {
         val out = ArrayList<String>(rawLines.size)
@@ -760,7 +791,7 @@ open class LabelParser(
 
 /** Finds labelled values, handling both "Label: value" and column headers with values on the next line. */
 private class HeaderFields(rawLines: List<String>) {
-    private val lines = foldWrappedHeaderLines(rawLines)
+    private val lines = foldWrappedHeaderLines(rawLines.map { GlobalStatementOntology.stripFootnotePrefix(it) })
     private val lower = lines.map { it.lowercase() }
     val illustrationStartIdx: Int = lines.indices.drop(8).firstOrNull { i ->
         val l = lower[i]
@@ -839,10 +870,16 @@ private class HeaderFields(rawLines: List<String>) {
 
     private fun findAll(labels: List<String>, targetKind: Kind, pick: (String) -> String?): List<Hit> {
         val hits = mutableListOf<Hit>()
+        val isLimitQuery = labels.any { isLimitLabel(it) }
         for ((i, l) in lower.withIndex()) {
             val label = labels.firstOrNull { l.contains(it) } ?: continue
             val start = l.indexOf(label)
             val inIllus = i >= illustrationStartIdx
+
+            // Guard against known trap balance labels (Kotak "Including BT, EMI & Loans", US "Interest Saving Balance", etc.)
+            if (targetKind == Kind.AMOUNT && !isLimitQuery && GlobalStatementOntology.isTrapLabel(l) &&
+                allLabelsOnLine(l).size <= 1
+            ) continue
 
             // Column layout: several labels on this line, values on the next line (skipping up to 2 short unit/sub-label lines).
             val onLine = allLabelsOnLine(l)
@@ -1057,28 +1094,16 @@ private class HeaderFields(rawLines: List<String>) {
     companion object {
         private val SMALL_WHOLE_AMOUNT_RX = Regex("^[-+]?\\s*(\\d{1,7})(?:\\s*\\(?\\s*(Cr|CR|cr)\\s*\\)?)?$")
         val PERIOD_LABELS = listOf("period", "cycle", "statement for")
-        val DATE_LABELS = listOf("date", "dt", "please pay by", "pay by", "due by", "due on", "generated on", "last date of payment")
+        val DATE_LABELS = listOf(
+            "date", "dt", "please pay by", "remember to pay by", "repay due on",
+            "pay on or before", "pay by", "due by", "due on", "generated on", "last date of payment",
+        )
         private val EXAMPLE_PROSE = listOf("for example", "illustrative", "assuming", "say rs", "is calculated")
         private val PROSE_PHRASES = listOf(
             "is generated", "will be", "please pay", "if you", "subject to", "always pay", "in order to",
             "avoid late", "will attract", "auto-debit", "auto debit", "standing instruction", "please note",
         )
-        val ALL = listOf(
-            "your total amount due", "current total amount due", "total amount due (tad)", "total amount due", "total bill amount", "total dues", "total amt due", "total amt. due", "total due amount",
-            "total payment due", "total amount payable", "total payable", "net payable", "payable amount", "total outstanding", "current outstanding",
-            "statement balance", "total statement balance", "statement total", "closing balance", "total new balance", "current balance", "new balance", "total due", "amount due", "please pay",
-            "minimum amount due (mad)", "minimum amount due", "minimum payment due", "min. amount due", "min amount due", "min. amt. due", "min amt due", "minimum amount payable", "minimum amount", "minimum due",
-            "payment due date", "due date", "payment due on", "please pay by", "pay by", "due by", "due on", "last date of payment", "payment due by",
-            "statement generation date", "date of statement", "bill generation date", "statement closing date", "statement generated on", "bill generated on",
-            "statement date", "stmt date", "stmt. date", "statement dt", "bill dt", "closing date", "bill date", "billing date", "generated on", "invoice date",
-            "statement period", "billing period", "billing cycle", "statement for", "for the period", "period from",
-            "opening balance", "previous balance", "prev balance", "prev. balance", "previous statement dues", "previous outstanding", "last statement balance", "previous amount due", "opening bal",
-            "purchases / other charges", "purchases & other charges", "purchases & other debits", "purchases / charges", "purchases/ charges", "purchases/charges", "purchases & charges", "purchases / debits", "current purchases", "current debits", "spends & charges", "purchases", "cash advances", "cash advance",
-            "payments / credits", "payments/ credits", "payments/credits", "payments & credits", "payments / refunds", "repayments & refunds", "repayments", "other debits & charges", "finance charges", "fees & charges", "fee / charges", "interest charges", "new credits", "new debits", "new charges", "spends",
-            "total credit limit", "sanctioned credit limit", "sanctioned limit", "maximum credit limit", "total card limit", "assigned credit limit", "credit limit (including cash)", "available credit (including cash)", "available credit limit", "available cash limit", "available cash (including cash)", "cash limit (including cash)", "total cash limit",
-            "limit (including cash)",
-            "credit limit", "card limit", "total limit", "total credit", "available credit", "available cash", "available limit", "cash limit", "spend limit", "overlimit",
-        )
+        val ALL = GlobalStatementOntology.ALL_SUMMARY_LABELS
 
         private fun foldWrappedHeaderLines(rawLines: List<String>): List<String> {
             if (rawLines.size < 2) return rawLines
@@ -1348,21 +1373,26 @@ object Text {
     fun amounts(s: String): List<String> = AMOUNT.findAll(s).map { it.value }.toList()
 
     private val SIGNED_HEADER_AMOUNT = Regex(
-        "(?:(?<=^|[\\s:(])(-)(?=\\s*(?:[₹$\u20AC\u00A3`\uE000-\uF8FF]|Rs\\.?|INR)|\\d))?(?:($AMOUNT_RX)|(?:[₹$\u20AC\u00A3`\uE000-\uF8FF]|Rs\\.?|INR|(?<![A-Za-z])(?-i:C))\\s*($AMT_ANY_RX)|(\\d{1,3}(?:,\\d{2})*,\\d{3})(?![\\d.]))(?:\\s*(?:\\(\\s*(Cr|CR|cr)\\s*\\)|(Cr|CR|cr)\\b))?",
+        "(?:(?<=^|[\\s:(])([-−–])(?=\\s*(?:[₹$\u20AC\u00A3`\uE000-\uF8FF]|Rs\\.?|INR)|\\d))?(?:(\\()\\s*)?(?:($AMOUNT_RX)|(?:[₹$\u20AC\u00A3`\uE000-\uF8FF]|Rs\\.?|INR|(?<![A-Za-z])(?-i:C))\\s*($AMT_ANY_RX)|(\\d{1,3}(?:,\\d{2})*,\\d{3})(?![\\d.]))(?:\\s*(?:(\\))|\\(\\s*(Cr|CR|cr)\\s*\\)|(Cr|CR|cr)\\b)|(?<!\\s)([-−–])(?=\\s|$))?",
         RegexOption.IGNORE_CASE,
     )
 
-    /** Header variant that also matches negative/CR amounts, USD/EUR/GBP, currency-prefixed or comma-grouped whole-rupee totals. */
+    /** Header variant that also matches negative/CR/parenthesized amounts, Unicode minus, USD/EUR/GBP, IDFC lowercase-r, currency-prefixed or comma-grouped whole-rupee totals. */
     fun signedHeaderAmounts(s: String): List<String> =
-        SIGNED_HEADER_AMOUNT.findAll(s).mapNotNull { m ->
-            val num = m.groupValues[2].ifEmpty { m.groupValues[3] }.ifEmpty { m.groupValues[4] }
+        SIGNED_HEADER_AMOUNT.findAll(GlobalStatementOntology.normalizeCurrencyGlyphQuirks(s)).mapNotNull { m ->
+            val num = m.groupValues[3].ifEmpty { m.groupValues[4] }.ifEmpty { m.groupValues[5] }
             if (num.isEmpty()) return@mapNotNull null
-            val isNeg = m.groupValues[1].isNotEmpty() || m.groupValues[5].isNotEmpty() || m.groupValues[6].isNotEmpty()
+            val hasParenCredit = m.groupValues[2].isNotEmpty() && m.groupValues[6].isNotEmpty()
+            val isNeg = m.groupValues[1].isNotEmpty() ||
+                hasParenCredit ||
+                m.groupValues[7].isNotEmpty() ||
+                m.groupValues[8].isNotEmpty() ||
+                m.groupValues[9].isNotEmpty()
             if (isNeg) "-$num" else num
         }.toList()
     fun dateTokens(s: String): List<String> = DATE.findAll(s).map { it.value }.toList()
 
-    fun paise(s: String): Long? = s.replace(",", "").toBigDecimalOrNull()?.movePointRight(2)?.toLong()
+    fun paise(s: String): Long? = GlobalStatementOntology.parseInternationalOrIndianAmountPaise(s)
 
     private val formats: List<DateTimeFormatter> = listOf(
         "uuuu-M-d", "uuuu/M/d",
@@ -1564,11 +1594,17 @@ class IciciParser : LabelParser(
         val fields = HeaderFields(lines)
         val limit = spatialBase.creditLimitPaise ?: findIciciCreditLimit(lines, fields)
         val avail = findIciciAvailableCredit(lines, fields)
+        val spatialSummary = SpatialSummaryExtractor.extract(pages, total, min, due, stmtDate, opening, received)
         return StatementReconciler.reconcile(
             spatialBase.copy(creditLimitPaise = limit),
             StatementReconciler.Context(
+                labeledTotalCandidates = (listOfNotNull(spatialBase.totalDuePaise) + spatialSummary.labeledTotalCandidates).distinct(),
+                labeledMinCandidates = (listOfNotNull(spatialBase.minDuePaise) + spatialSummary.labeledMinCandidates).distinct(),
+                page1NumericCandidates = spatialSummary.page1NumericCandidates,
                 limitPaise = limit,
-                availableCreditPaise = avail,
+                availableCreditPaise = avail ?: spatialSummary.availableCreditPaise,
+                cashLimitPaise = spatialSummary.cashLimitPaise,
+                availableCashPaise = spatialSummary.availableCashPaise,
                 equationTotalPaise = Text.summaryEquation(lines)?.second,
             ),
         )

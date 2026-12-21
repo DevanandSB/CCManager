@@ -139,20 +139,16 @@ data class SpatialSummary(
  */
 object SpatialSummaryExtractor {
 
-    private val BLACKLIST_LABELS = listOf(
-        "credit limit", "available credit", "cash limit", "available cash",
-        "reward points", "points earned", "bonus points", "points redeemed", "points expired",
-        "closing reward points", "total reward points", "overlimit", "spend limit",
-        "sanctioned credit limit", "sanctioned limit", "maximum credit limit", "card limit",
-    )
+    private val BLACKLIST_LABELS = (
+        GlobalStatementOntology.TRAP_EXCLUSION_LABELS + listOf(
+            "credit limit", "available credit", "cash limit", "available cash",
+            "reward points", "points earned", "bonus points", "points redeemed", "points expired",
+            "closing reward points", "total reward points", "overlimit", "spend limit",
+            "sanctioned credit limit", "sanctioned limit", "maximum credit limit", "card limit",
+        )
+        ).distinct()
 
-    private val ILLUSTRATION_MARKERS = listOf(
-        "illustrative example", "illustration for calculating", "sample calculation",
-        "how minimum amount due is calculated", "minimum amount due calculation",
-        "finance charge calculation", "schedule of charges", "key fact statement",
-        "most important terms", "understanding your statement", "terms and conditions",
-        "terms & conditions", "glossary",
-    )
+    private val ILLUSTRATION_MARKERS = GlobalStatementOntology.ILLUSTRATION_MARKERS
 
     private val NOISE_TOKENS = setOf(
         "=", "+", "-", "_", ":", "(in ₹)", "(in rs.)", "(in `)", "(including cash)",
@@ -419,9 +415,12 @@ object SpatialSummaryExtractor {
                 val combinedText = "${topSpan.text.trim()} ${alignedBottom.text.trim()}"
                     .replace(Regex("\\s+"), " ").trim()
                 val combinedLow = combinedText.lowercase()
-                val isKnownCombined = ALL_KNOWN_LABELS.any { combinedLow.contains(it) }
                 val bLow = alignedBottom.text.trim().lowercase()
-                if (isKnownCombined && ALL_KNOWN_LABELS.none { topLow == it || bLow == it }) {
+                val bestCombined = ALL_KNOWN_LABELS.firstOrNull { combinedLow == it || combinedLow.contains(it) }
+                val bestSingleLen = ALL_KNOWN_LABELS.filter { topLow == it || bLow == it }.maxOfOrNull { it.length } ?: 0
+                if (bestCombined != null && bestCombined.length > bestSingleLen &&
+                    ALL_KNOWN_LABELS.none { it == bLow && bestCombined.length == bLow.length }
+                ) {
                     val minX = minOf(topSpan.x, alignedBottom.x)
                     val maxX = maxOf(topSpan.endX, alignedBottom.endX)
                     fused[i + 1].removeAll { it === alignedBottom }
@@ -755,34 +754,5 @@ object SpatialSummaryExtractor {
         return earned to balance
     }
 
-    private val ALL_KNOWN_LABELS = listOf(
-        "your total amount due", "current total amount due", "total amount due (tad)", "total amount due", "total bill amount",
-        "total dues", "total amt due", "total amt. due", "total due amount", "total payment due",
-        "total amount payable", "total payable", "net payable", "payable amount",
-        "total outstanding", "current outstanding", "statement balance", "total statement balance",
-        "statement total", "closing balance", "total new balance", "current balance", "new balance",
-        "total due", "amount due",
-        "minimum amount due (mad)", "minimum amount due", "minimum payment due", "min. amount due", "min amount due",
-        "min. amt. due", "min amt due", "minimum amount payable", "minimum due",
-        "payment due date", "due date", "payment due on", "please pay by", "pay by", "due by", "due on",
-        "last date of payment", "payment due by",
-        "statement generation date", "date of statement", "bill generation date", "statement closing date",
-        "statement generated on", "bill generated on", "statement date", "stmt date", "stmt. date",
-        "statement dt", "bill dt", "closing date", "bill date", "billing date", "generated on", "invoice date",
-        "statement period", "billing period", "billing cycle", "statement for", "for the period", "period from",
-        "opening balance", "previous balance", "prev balance", "prev. balance", "previous statement dues",
-        "previous outstanding", "last statement balance", "previous amount due", "opening bal", "carry forward",
-        "purchases / other charges", "purchases & other charges", "purchases / charges", "purchases/ charges",
-        "purchases/charges", "purchases & charges", "purchases / debits", "current purchases / cash advance",
-        "current purchases", "total spends", "spends", "purchases", "cash advances", "cash advance",
-        "payments / credits", "payments/ credits", "payments/credits", "payments & credits",
-        "payment & credits received", "payments & refunds", "refunds & repayments", "repayments", "payments",
-        "other debits & charges", "other debit&charges", "finance charges", "fee & charges", "fees & charges",
-        "total credit limit", "sanctioned credit limit", "sanctioned limit", "maximum credit limit",
-        "total card limit", "assigned credit limit", "card limit", "total limit",
-        "credit limit (including cash)", "available credit (including cash)", "available credit limit",
-        "available cash limit", "available cash (including cash)", "cash limit (including cash)", "total cash limit",
-        "credit limit", "available credit", "cash limit", "available cash", "available limit",
-        "credit summary", "statement summary", "bill summary", "payment summary", "limit details",
-    )
+    private val ALL_KNOWN_LABELS = GlobalStatementOntology.ALL_SUMMARY_LABELS
 }

@@ -101,14 +101,17 @@ object StatementReconciler {
             limitDiff != null && validLabeled.any { abs(it - limitDiff) <= TOLERANCE_PAISE } ->
                 validLabeled.first { abs(it - limitDiff) <= TOLERANCE_PAISE }
 
-            // 6. Zero-opening identity fallback (for unseen statements that omit Opening Balance and miss/misread Total)
+            // 6. Zero-opening identity fallback (only when debits >= credits and lines aren't clearly incomplete)
             zeroOpeningIdentity != null &&
+                zeroOpeningIdentity >= 0L &&
+                parsed.lines.size >= 1 &&
                 (parsed.totalDuePaise == null || isBlacklistedLimit(parsed.totalDuePaise)) &&
                 allTotalCandidates.any { !isBlacklistedLimit(it) && abs(it - zeroOpeningIdentity) <= TOLERANCE_PAISE } ->
                 allTotalCandidates.filter { !isBlacklistedLimit(it) && abs(it - zeroOpeningIdentity) <= TOLERANCE_PAISE }
                     .minBy { abs(it - zeroOpeningIdentity) }
 
             zeroOpeningIdentity != null &&
+                zeroOpeningIdentity >= 0L &&
                 validLabeled.size > 1 &&
                 (parsed.totalDuePaise == null || !confirmsValue(parsed.totalDuePaise)) &&
                 validLabeled.any { abs(it - zeroOpeningIdentity) <= TOLERANCE_PAISE } ->
@@ -138,14 +141,17 @@ object StatementReconciler {
             resolvedTotal == 0L -> {
                 if (0L in rawMinCandidates) 0L
                 else if (rawMinCandidates.size == 1 && opening == null) rawMinCandidates.first()
-                else null
+                else 0L
             }
             else -> {
                 val bounded = rawMinCandidates.filter { it in 0L..resolvedTotal }
                 bounded.firstOrNull()
                     ?: ctx.page1NumericCandidates
-                        .filter { it in 1L..resolvedTotal && !isBlacklistedLimit(it) && it != opening }
-                        .firstOrNull { minCand -> minCand * 100 / resolvedTotal in 1..20 }
+                        .filter { it in 1L..resolvedTotal && !isBlacklistedLimit(it) && it != opening && it != resolvedTotal }
+                        .firstOrNull { minCand ->
+                            val pct = minCand * 100.0 / resolvedTotal.toDouble()
+                            pct in 4.0..6.0 || minCand == 10_000L || minCand == 20_000L
+                        }
             }
         }
 

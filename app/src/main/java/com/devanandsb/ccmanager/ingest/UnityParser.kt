@@ -10,18 +10,20 @@ import java.time.LocalDate
  * If the limit changed during the period, the Balance column jumps without a matching amount (or a row says
  * so); that change is taken out of the limit for the opening, and such rows aren't counted as transactions.
  */
-private const val AMT = "(\\d[\\d,]*\\.\\d{2}|-)"
+private const val AMT = "(?:(?:₹|Rs\\.?|INR)\\s*)?(\\d[\\d,]*\\.\\d{2}|-)"
 private val LIMIT_ROW = Regex("credit\\s*limit|limit\\s*(enhance|increase|decrease|reduc|change|revis)", RegexOption.IGNORE_CASE)
 
 class UnityParser : StatementParser {
     override val name = "unity"
 
-    private val dateOnly = Regex("^(\\d{2}-\\d{2}-\\d{4})$")
-    private val rowRest = Regex("^(?:\\d{1,2}:\\d{2}(?::\\d{2})?\\s+)?(.+?)\\s+$AMT\\s+$AMT\\s+$AMT\\s+(-?\\d[\\d,]*\\.\\d{2})$")
-    private val oneLine = Regex("^(\\d{2}-\\d{2}-\\d{4})\\s+(?:\\d{1,2}:\\d{2}(?::\\d{2})?\\s+)?(.+?)\\s+$AMT\\s+$AMT\\s+$AMT\\s+(-?\\d[\\d,]*\\.\\d{2})$")
+    private val dateOnly = Regex("^(\\d{2}[-/]\\d{2}[-/]\\d{4})$")
+    private val rowRest = Regex("^(?:\\d{1,2}:\\d{2}(?::\\d{2})?\\s+)?(.+?)\\s+$AMT\\s+$AMT\\s+$AMT\\s+(?:(?:₹|Rs\\.?|INR)\\s*)?(-?\\d[\\d,]*\\.\\d{2})$", RegexOption.IGNORE_CASE)
+    private val oneLine = Regex("^(\\d{2}[-/]\\d{2}[-/]\\d{4})\\s+(?:\\d{1,2}:\\d{2}(?::\\d{2})?\\s+)?(.+?)\\s+$AMT\\s+$AMT\\s+$AMT\\s+(?:(?:₹|Rs\\.?|INR)\\s*)?(-?\\d[\\d,]*\\.\\d{2})$", RegexOption.IGNORE_CASE)
 
     override fun parse(text: String, received: LocalDate?): ParsedStatement {
-        val lines = text.lines().map { it.replace(' ', ' ').replace(Regex("[ \t]+"), " ").trim() }.filter { it.isNotEmpty() }
+        val lines = text.lines()
+            .map { Text.collapseFauxBold(it.replace('\u00A0', ' ').replace(Regex("[ \t]+"), " ").trim()) }
+            .filter { it.isNotEmpty() }
 
         // First "Label: value" line wins; later pages carry an illustration table with the same labels.
         val ccIdx = lines.indexOfFirst { it.startsWith("credit card", true) }
@@ -79,7 +81,7 @@ class UnityParser : StatementParser {
         val cashback = rows.filter { it.description.contains("cashback", true) }
             .sumOf { if (it.isCredit) it.amountPaise else -it.amountPaise }.takeIf { it > 0 }
 
-        return ParsedStatement(
+        val parsed = ParsedStatement(
             statementDate = date("Bill Date") ?: period.getOrNull(1),
             periodStart = period.getOrNull(0),
             dueDate = date("Payment Due Date"),
@@ -91,5 +93,6 @@ class UnityParser : StatementParser {
             rewards = cashback?.let { Rewards(cashbackPaise = it) },
             creditLimitPaise = limit,
         )
+        return StatementReconciler.reconcile(parsed, StatementReconciler.Context(limitPaise = limit))
     }
 }
