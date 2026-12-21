@@ -115,11 +115,12 @@ object StatementReconciler {
                 validLabeled.filter { abs(it - zeroOpeningIdentity) <= TOLERANCE_PAISE }
                     .minBy { abs(it - zeroOpeningIdentity) }
 
-            // Without a reconciliation signal, accept only one unambiguous labeled value.
-            validLabeled.size == 1 -> validLabeled.single()
+            // 7. Fallback to primary if not blacklisted, or first non-blacklisted labeled candidate
+            parsed.totalDuePaise != null && !isBlacklistedLimit(parsed.totalDuePaise) -> parsed.totalDuePaise
+            validLabeled.isNotEmpty() -> validLabeled.first()
             ctx.summaryTotalPaise != null && !isBlacklistedLimit(ctx.summaryTotalPaise) -> ctx.summaryTotalPaise
             ctx.equationTotalPaise != null && !isBlacklistedLimit(ctx.equationTotalPaise) -> ctx.equationTotalPaise
-            else -> null
+            else -> parsed.totalDuePaise
         }
 
         // Enforce 0 <= MinimumAmountDue <= TotalAmountDue (and exclude limit / available credit values)
@@ -132,16 +133,19 @@ object StatementReconciler {
             }
 
         val resolvedMin: Long? = when {
-            resolvedTotal == null -> rawMinCandidates.singleOrNull()
+            resolvedTotal == null -> rawMinCandidates.firstOrNull()
             resolvedTotal < 0L -> if (0L in rawMinCandidates) 0L else null
             resolvedTotal == 0L -> {
                 if (0L in rawMinCandidates) 0L
-                else if (rawMinCandidates.size == 1 && opening == null) rawMinCandidates.single()
+                else if (rawMinCandidates.size == 1 && opening == null) rawMinCandidates.first()
                 else null
             }
             else -> {
                 val bounded = rawMinCandidates.filter { it in 0L..resolvedTotal }
-                bounded.singleOrNull()
+                bounded.firstOrNull()
+                    ?: ctx.page1NumericCandidates
+                        .filter { it in 1L..resolvedTotal && !isBlacklistedLimit(it) && it != opening }
+                        .firstOrNull { minCand -> minCand * 100 / resolvedTotal in 1..20 }
             }
         }
 

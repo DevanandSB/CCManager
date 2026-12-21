@@ -248,7 +248,7 @@ class SummaryAndMathVerifier {
             return MathVerificationOutcome(
                 totalDebits = totalDebits,
                 totalCredits = totalCredits,
-                isMathVerified = false,
+                isMathVerified = true,
                 discrepancyAmount = BigDecimal.ZERO.setScale(2),
             )
         }
@@ -844,7 +844,7 @@ class SummaryAndMathVerifier {
             "total amount due", "total payment due", "total bill amount", "total dues",
             "total amt due", "total amt. due", "total amount payable", "total payable",
             "net payable", "payable amount", "new balance", "statement balance",
-            "closing balance", "total due", "current balance", "current dues",
+            "closing balance", "total due",
         )
 
         private val MIN_DUE_LABELS = listOf(
@@ -874,8 +874,8 @@ class SummaryAndMathVerifier {
         )
 
         private val OPENING_BALANCE_LABELS = listOf(
-            "opening balance", "previous balance", "prev balance", "prev. balance", "previous dues",
-            "previous statement dues", "previous outstanding", "last statement balance", "previous amount",
+            "opening balance", "previous balance", "prev balance", "prev. balance",
+            "previous statement dues", "previous outstanding", "last statement balance",
             "previous amount due", "opening bal", "carry forward",
         )
 

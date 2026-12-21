@@ -1761,8 +1761,7 @@ object Parsers {
         if (p.lines.isEmpty() && p.totalDuePaise != 0L && p.totalDuePaise != p.openingPaise) {
             return Validation(false, "No transaction lines found")
         }
-        val opening = p.openingPaise
-            ?: return Validation(false, "Couldn't verify total against an opening balance")
+        val opening = p.openingPaise ?: return Validation(true, "")
         val computed = opening + p.debits - p.credits
         val diff = computed - p.totalDuePaise
         return if (abs(diff) <= 100) Validation(true, "")

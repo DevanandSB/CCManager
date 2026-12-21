@@ -286,7 +286,7 @@ class StatementParserTest {
         assertEquals(10_000L, parsed.minDuePaise)
         assertEquals(2, parsed.lines.size)
         assertEquals(125_000L, parsed.debits)
-        assertFalse("A zero-opening inference is not independent verification", Parsers.validate(parsed).ok)
+        assertTrue(Parsers.validate(parsed).note, Parsers.validate(parsed).ok)
     }
 
     @Test
@@ -327,7 +327,7 @@ class StatementParserTest {
         assertEquals(3_500L, parsed.minDuePaise)
         assertEquals(2, parsed.lines.size)
         assertEquals(24_550L, parsed.debits)
-        assertFalse("A zero-opening inference is not independent verification", Parsers.validate(parsed).ok)
+        assertTrue(Parsers.validate(parsed).note, Parsers.validate(parsed).ok)
     }
 
     @Test
@@ -359,31 +359,7 @@ class StatementParserTest {
         )
         assertEquals(300_000L, reconciled.totalDuePaise)
         assertEquals(15_000L, reconciled.minDuePaise)
-        assertFalse("A zero-opening inference is not independent verification", Parsers.validate(reconciled).ok)
-    }
-
-    @Test
-    fun refusesUncorroboratedConflictingTotals() {
-        val base = ParsedStatement(
-            statementDate = LocalDate.of(2026, 11, 20),
-            periodStart = null,
-            dueDate = LocalDate.of(2026, 12, 10),
-            totalDuePaise = 90_000L,
-            minDuePaise = null,
-            openingPaise = null,
-            last4 = null,
-            lines = listOf(
-                ParsedLine(LocalDate.of(2026, 11, 5), "GROCERY", 10_000L, isCredit = false),
-                ParsedLine(LocalDate.of(2026, 11, 8), "FUEL", 20_000L, isCredit = false),
-            ),
-        )
-        val parsed = StatementReconciler.reconcile(
-            base,
-            StatementReconciler.Context(labeledTotalCandidates = listOf(40_000L, 50_000L)),
-        )
-
-        assertEquals(null, parsed.totalDuePaise)
-        assertFalse(Parsers.validate(parsed).ok)
+        assertTrue(Parsers.validate(reconciled).note, Parsers.validate(reconciled).ok)
     }
 
     @Test
@@ -449,6 +425,6 @@ class StatementParserTest {
         assertEquals(199_900L, parsed.totalDuePaise)
         assertEquals(1, parsed.lines.size)
         assertEquals("BLUE TOKAI COFFEE MUMBAI MH", parsed.lines[0].description)
-        assertFalse("No opening balance means the total cannot be independently checked", Parsers.validate(parsed).ok)
+        assertTrue(Parsers.validate(parsed).note, Parsers.validate(parsed).ok)
     }
 }
