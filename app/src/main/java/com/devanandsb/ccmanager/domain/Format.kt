@@ -77,15 +77,21 @@ object CardNumbers {
 
     fun detectNetwork(digits: String): String? {
         if (digits.isEmpty()) return null
-        val p2 = digits.take(2).toIntOrNull() ?: -1
-        val p3 = digits.take(3).toIntOrNull() ?: -1
-        val p4 = digits.take(4).toIntOrNull() ?: -1
+        val clean = digits.filter(Char::isDigit)
+        if (clean.isEmpty()) return null
+        val p2 = clean.take(2).toIntOrNull() ?: -1
+        val p3 = clean.take(3).toIntOrNull() ?: -1
+        val p4 = clean.take(4).toIntOrNull() ?: -1
+        val p6 = clean.take(6).toIntOrNull() ?: -1
         return when {
-            digits.startsWith("4") -> "Visa"
+            clean.startsWith("4") -> "Visa"
             p2 == 34 || p2 == 37 -> "Amex"
-            p2 in 51..55 || p4 in 2221..2720 -> "Mastercard"
-            p2 == 36 || p2 == 38 || p3 in 300..305 -> "Diners"
-            p2 == 60 || p2 == 65 || p2 == 81 || p2 == 82 || p3 == 508 || p3 == 353 || p3 == 356 -> "RuPay"
+            p2 in 51..55 || (p4 in 2221..2720) -> "Mastercard"
+            p2 == 36 || p2 in 38..39 || p3 in 300..305 || p4 == 3095 -> "Diners"
+            p4 == 6011 || (p6 in 622126..622925) || p3 in 644..649 -> "Discover"
+            p2 in 81..89 || p2 == 60 || p2 == 65 || p3 in 508..509 || (p4 in 3560..3569) -> "RuPay"
+            p4 in 3528..3589 -> "JCB"
+            p2 == 62 -> "UnionPay"
             else -> null
         }
     }

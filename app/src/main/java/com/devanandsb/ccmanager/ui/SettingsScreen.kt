@@ -963,17 +963,24 @@ private fun LockTimeoutRow(timeout: Int, onChange: (Int) -> Unit) {
 private fun AutofillRow() {
     val context = LocalContext.current
     val inspection = LocalInspectionMode.current
+    val app = if (inspection) null else CardsApp.from(context)
+    val lockdown = app?.prefs?.completeDataLockdown == true
     val manager = remember(inspection) { if (inspection) null else context.getSystemService(android.view.autofill.AutofillManager::class.java) }
     var on by remember { mutableStateOf(manager?.hasEnabledAutofillServices() == true) }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { if (!inspection) on = manager?.hasEnabledAutofillServices() == true }
     ListRow(
         Icons.Outlined.CreditCard,
-        if (on) "Card autofill is on" else "Fill cards at checkout",
-        if (on) "Only full-number cards are suggested · Every fill asks for lock"
+        if (lockdown) "Fill cards at checkout (Blocked)" else if (on) "Card autofill is on" else "Fill cards at checkout",
+        if (lockdown) "Blocked by Complete Data Lockdown"
+        else if (on) "Only full-number cards are suggested · Every fill asks for lock"
         else "Suggest saved full-number cards at checkout (requires lock)",
-        iconTint = MaterialTheme.colorScheme.primary,
-        chevron = true,
+        iconTint = if (lockdown) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary,
+        chevron = !lockdown,
         onClick = {
+            if (lockdown) {
+                Toast.makeText(context, "Card autofill at checkout is blocked by Complete Data Lockdown.", Toast.LENGTH_LONG).show()
+                return@ListRow
+            }
             val intent = Intent(Settings.ACTION_REQUEST_SET_AUTOFILL_SERVICE, "package:${context.packageName}".toUri())
             runCatching { context.startActivity(intent) }
                 .onFailure { runCatching { context.startActivity(Intent(Settings.ACTION_SETTINGS)) } }

@@ -8,6 +8,7 @@ import com.devanandsb.ccmanager.data.Ledger
 import com.devanandsb.ccmanager.data.MailCrypt
 import com.devanandsb.ccmanager.data.Statement
 import com.devanandsb.ccmanager.data.isCredit
+import com.devanandsb.ccmanager.capture.CardText
 import com.devanandsb.ccmanager.domain.CardNumbers
 import com.devanandsb.ccmanager.domain.Dates
 import com.devanandsb.ccmanager.domain.Issuers
@@ -247,6 +248,9 @@ object StatementSync {
     data class CardPrefillData(
         val issuer: String,
         val last4: String? = null,
+        val cardNumber: String? = null,
+        val expiry: String? = null,
+        val cvv: String? = null,
         val network: String? = null,
         val nickname: String? = null,
         val limitPaise: Long? = null,
@@ -883,6 +887,66 @@ object StatementSync {
         return age > OLD_STATEMENT_DAYS_THRESHOLD
     }
 
+    internal fun extractCardNumberFromText(text: String): String? {
+        val scanned = CardText.parse(text).number
+        if (!scanned.isNullOrBlank()) return scanned
+
+        // 1. Try labeled card numbers first (e.g. "Card Number: 4123 4567 8901 2345")
+        val labeledRx = Regex("(?:card\\s*(?:no\\.?|number|#)?|account\\s*no\\.?|credit\\s*card\\s*no\\.?)\\s*[:\\-]?\\s*(\\d[\\d\\s\\-.]{12,24}\\d)", RegexOption.IGNORE_CASE)
+        for (m in labeledRx.findAll(text)) {
+            val digits = m.groupValues[1].filter(Char::isDigit)
+            if (digits.length in 14..19) {
+                if (CardNumbers.luhnValid(digits) || CardNumbers.detectNetwork(digits) != null) {
+                    return digits
+                }
+            }
+        }
+
+        // 2. Try any un-delimited or space/dash delimited digit sequences in text
+        val cardRx = Regex("\\b(\\d{4}[ -.]?\\d{4}[ -.]?\\d{4}[ -.]?\\d{2,7})\\b")
+        for (m in cardRx.findAll(text)) {
+            val digits = m.groupValues[1].filter(Char::isDigit)
+            if (digits.length in 14..19 && (CardNumbers.luhnValid(digits) || CardNumbers.detectNetwork(digits) != null)) {
+                return digits
+            }
+        }
+
+        // 3. Fallback for labeled card number even if Luhn fails (e.g. test or non-Luhn cards)
+        for (m in labeledRx.findAll(text)) {
+            val digits = m.groupValues[1].filter(Char::isDigit)
+            if (digits.length in 14..19) {
+                return digits
+            }
+        }
+        return null
+    }
+
+    internal fun extractExpiryFromText(text: String): String? {
+        CardText.parse(text).expiry?.let { return it }
+        val labeledRx = Regex("\\b(?:expir(?:y|es)?|exp\\.?|valid\\s*thru|good\\s*thru|valid\\s*to)\\s*[:\\-]?\\s*(0[1-9]|1[0-2])\\s*[/\\-.]\\s*(\\d{2}|20\\d{2})\\b", RegexOption.IGNORE_CASE)
+        labeledRx.find(text)?.let { m ->
+            val mm = m.groupValues[1]
+            val yy = m.groupValues[2].takeLast(2)
+            return "$mm/$yy"
+        }
+        return null
+    }
+
+    internal fun extractCvvFromText(text: String): String? {
+        val patterns = listOf(
+            Regex("\\b(?:CVV2?|CVC2?|CVN|CID|Security\\s*Code|Card\\s*Verification\\s*(?:Value|Code)?)\\s*[:\\-]?\\s*(\\d{3,4})\\b", RegexOption.IGNORE_CASE),
+            Regex("\\b(?:CVV|CVC|CID)\\s*[:\\-]?\\s*(\\d{3,4})\\b", RegexOption.IGNORE_CASE),
+        )
+        for (rx in patterns) {
+            val match = rx.find(text)
+            if (match != null) {
+                val code = match.groupValues[1]
+                if (code.length in 3..4) return code
+            }
+        }
+        return null
+    }
+
     /** Extracts bank, last4, network, product name, limit, billing/due dates and pending due from a PDF. */
     internal fun extractCardPrefill(
         text: String,
@@ -895,8 +959,11 @@ object StatementSync {
         val issuer = Issuers.canonical(detectedIssuer) ?: "Other"
         val parser = Parsers.resolve(issuer, text)
         val parsed = Parsers.mergeWithEmailSummary(parser.parse(text, received, pages), emailSummary, text)
-        val last4 = candidateLast4s.firstOrNull() ?: parsed.last4
-        val network = detectNetworkFromText(issuer, text)
+        val cardNumber = extractCardNumberFromText(text)
+        val last4 = cardNumber?.takeLast(4) ?: candidateLast4s.firstOrNull() ?: parsed.last4
+        val expiry = extractExpiryFromText(text)
+        val cvv = extractCvvFromText(text)
+        val network = cardNumber?.let { CardNumbers.detectNetwork(it) } ?: detectNetworkFromText(issuer, text)
         val variant = detectProductVariant(issuer, text)
         val nickname = when {
             variant == null -> if (issuer == "Other") null else "$issuer Credit Card"
@@ -912,6 +979,9 @@ object StatementSync {
         return CardPrefillData(
             issuer = issuer,
             last4 = last4,
+            cardNumber = cardNumber,
+            expiry = expiry,
+            cvv = cvv,
             network = network,
             nickname = nickname,
             limitPaise = parsed.creditLimitPaise?.takeIf { it > 0L },
@@ -924,17 +994,43 @@ object StatementSync {
 
     internal fun detectNetworkFromText(issuer: String, text: String): String? {
         if (Issuers.sameIssuer(issuer, "Amex")) return "Amex"
-        val header = text.lines().take(50).joinToString("\n")
-        Regex("\\b(\\d{4,6})[Xx*\\s-]{2,}\\d{4}\\b").find(header)?.groupValues?.getOrNull(1)?.let { bin ->
-            CardNumbers.detectNetwork(bin)?.let { return it }
+
+        // 1. Check embedded BINs or card numbers in text
+        val binPatterns = listOf(
+            Regex("\\b(\\d{4,6})[Xx*\\s-]{2,}\\d{4}\\b"),
+            Regex("\\b(\\d{6})\\d{8,13}\\b"),
+            Regex("\\b(\\d{4})\\s*[Xx*\\s-]{4,}\\s*\\d{4}\\b"),
+        )
+        for (pattern in binPatterns) {
+            pattern.findAll(text).forEach { m ->
+                val bin = m.groupValues[1]
+                CardNumbers.detectNetwork(bin)?.let { return it }
+            }
         }
-        val lowHeader = header.lowercase()
+
+        // 2. Check full text for explicit card network names or logos
+        val lowText = text.lowercase()
+        val isDiners = Regex("\\b(?:diners(?:\\s+club)?|dinersclub|diners\\s+black|diners\\s+privilege|diners\\s+premium)\\b").containsMatchIn(lowText)
+        val isRupay = Regex("\\b(?:rupay|rupay\\s+select|rupay\\s+platinum|upi\\s+credit|rupay\\s+credit)\\b").containsMatchIn(lowText)
+        val isMastercard = Regex("\\b(?:master\\s*card|mastercard|world\\s+mastercard|world\\s+elite)\\b").containsMatchIn(lowText)
+        val isVisa = Regex("\\b(?:visa|visa\\s+signature|visa\\s+platinum|visa\\s+infinite|visa\\s+classic|visa\\s+gold)\\b").containsMatchIn(lowText)
+        val isAmex = Regex("\\b(?:american\\s+express|amex|centurion)\\b").containsMatchIn(lowText)
+        val isDiscover = Regex("\\bdiscover(\\s+card)?\\b").containsMatchIn(lowText)
+
+        when {
+            isRupay -> return "RuPay"
+            isDiners -> return "Diners"
+            isAmex -> return "Amex"
+            isMastercard -> return "Mastercard"
+            isVisa -> return "Visa"
+            isDiscover -> return "Discover"
+        }
+
+        // 3. Product variant specific default network rules
         return when {
-            Regex("\\brupay\\b").containsMatchIn(lowHeader) -> "RuPay"
-            Regex("\\bdiners(?:\\s+club)?\\b").containsMatchIn(lowHeader) -> "Diners"
-            Regex("\\bmaster\\s*card\\b").containsMatchIn(lowHeader) -> "Mastercard"
-            Regex("\\bvisa\\b").containsMatchIn(lowHeader) -> "Visa"
-            Regex("\\bamerican\\s+express\\b").containsMatchIn(lowHeader) -> "Amex"
+            Regex("\\b(?:amazon\\s+pay|flipkart|axis\\s+ace|scapia)\\b").containsMatchIn(lowText) -> "Visa"
+            Regex("\\b(?:swiggy|airtel)\\b").containsMatchIn(lowText) -> "Mastercard"
+            Regex("\\btata\\s+neu\\b").containsMatchIn(lowText) -> if (lowText.contains("rupay")) "RuPay" else "Visa"
             else -> null
         }
     }

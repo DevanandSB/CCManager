@@ -205,26 +205,26 @@ fun EditScreen(
     var art by rememberSaveable { mutableStateOf<String?>(null) }
 
     // Vaulted credentials (encrypted at rest)
-    var number by remember { mutableStateOf("") }
-    var manualLast4Mode by rememberSaveable { mutableStateOf(activePrefill?.last4 != null) }
-    var numberAutoFilledLast4 by rememberSaveable { mutableStateOf(false) }
-    var expiry by remember { mutableStateOf("") }
-    var cvv by remember { mutableStateOf("") }
-    var stored by rememberSaveable { mutableStateOf(listOf(false, false, false, false)) }
-
-    DisposableEffect(Unit) {
-        onDispose {
-            number = ""
-            expiry = ""
-            cvv = ""
-        }
+    var number by rememberEncryptedSaveable("edit_number", cardId) { activePrefill?.cardNumber.orEmpty() }
+    var manualLast4Mode by rememberSaveable {
+        mutableStateOf(activePrefill?.cardNumber == null && activePrefill?.last4 != null)
     }
+    var numberAutoFilledLast4 by rememberSaveable { mutableStateOf(activePrefill?.cardNumber != null) }
+    var expiry by rememberEncryptedSaveable("edit_expiry", cardId) { activePrefill?.expiry.orEmpty() }
+    var cvv by rememberEncryptedSaveable("edit_cvv", cardId) { activePrefill?.cvv.orEmpty() }
+    var stored by rememberSaveable { mutableStateOf(listOf(false, false, false, false)) }
 
     var networkManual by rememberSaveable { mutableStateOf(activePrefill?.network != null) }
     var issuerManual by rememberSaveable { mutableStateOf(activePrefill != null && prefillIssuer != "Other") }
     var issuerFromCard by rememberSaveable { mutableStateOf(false) }
     var cardIssuer by remember { mutableStateOf<String?>(null) }
     var dueOffsetManual by rememberSaveable { mutableStateOf(activePrefill?.dueOffsetDays != null) }
+
+    var baselineIssuer by rememberSaveable { mutableStateOf(prefillIssuer) }
+    var baselineNetwork by rememberSaveable {
+        mutableStateOf(activePrefill?.network ?: if (prefillIssuer == "Amex") "Amex" else "Visa")
+    }
+    var baselineArt by rememberSaveable { mutableStateOf<String?>(null) }
 
     var openExtras by rememberSaveable { mutableStateOf(false) }
     var showDesign by rememberSaveable { mutableStateOf(false) }
@@ -258,7 +258,7 @@ fun EditScreen(
         val isUserLast4Set = userLast4.length == 4
 
         val pdfIssuer = p.issuer
-        val pdfLast4 = p.last4
+        val pdfLast4 = p.cardNumber?.takeLast(4) ?: p.last4
 
         val bankMatches = pdfIssuer.isNullOrBlank() || pdfIssuer == "Other" || 
             Issuers.sameIssuer(pdfIssuer, userIssuer) || pdfIssuer.equals(userIssuer, ignoreCase = true)
@@ -276,12 +276,21 @@ fun EditScreen(
                     issuerManual = true
                 }
             }
-            p.last4?.let { 
+            p.cardNumber?.let { 
+                if (number.isBlank()) {
+                    number = it
+                    last4 = it.takeLast(4)
+                    manualLast4Mode = false
+                    numberAutoFilledLast4 = true
+                }
+            } ?: p.last4?.let { 
                 if (!isUserLast4Set) {
                     last4 = it
                     manualLast4Mode = true
                 }
             }
+            p.expiry?.let { if (expiry.isBlank()) expiry = it }
+            p.cvv?.let { if (cvv.isBlank()) cvv = it }
             p.network?.let { 
                 if (!networkManual) {
                     network = it
@@ -386,6 +395,9 @@ fun EditScreen(
         dueOffsetManual = c.billingSet
         loadedDue = cw.due.dueDate.toEpochDay().takeIf { c.billingSet }
         leads = c.reminderLeads; notes = c.notes; original = c.createdAt; art = c.art
+        baselineIssuer = c.issuer
+        baselineNetwork = c.network
+        baselineArt = c.art
         val sec = repo.secret(cardId)
         sec?.let { stored = listOf(it.numberEnc != null, it.expiryEnc != null, it.cvvEnc != null, it.holderEnc != null) }
         val hasFullStored = sec?.let { it.numberEnc != null || it.expiryEnc != null || it.cvvEnc != null } ?: false
@@ -466,10 +478,11 @@ fun EditScreen(
             if (!issuerManual && !issuerFromCard) changeIssuer(iss.name)
         }
     }
+    val isAmex = network.equals("Amex", ignoreCase = true) || network.equals("American Express", ignoreCase = true)
+    val reqLen = if (isAmex) 15 else 16
     val numberWarning = when {
         manualLast4Mode || digits.isEmpty() -> null
-        digits.length < 12 -> "Too short"
-        !CardNumbers.luhnValid(digits) -> "Doesn't look like a valid card number"
+        digits.length >= reqLen && !CardNumbers.luhnValid(digits) -> "Doesn't look like a valid card number"
         else -> null
     }
 
@@ -494,6 +507,47 @@ fun EditScreen(
         if (onCardSaved != null) onCardSaved(savedId) else onDone()
     }
 
+    fun validateExpiry(expiryStr: String, isSaveCheck: Boolean = false): String? {
+        val clean = expiryStr.filter(Char::isDigit)
+        if (clean.isEmpty()) return null
+        if (clean.length < 4) {
+            if (clean.length >= 2) {
+                val month = clean.take(2).toIntOrNull() ?: 0
+                if (month !in 1..12) return "Invalid month (01-12)"
+            }
+            return if (isSaveCheck) "Enter full expiry (MM/YY)" else null
+        }
+        val month = clean.take(2).toIntOrNull() ?: 0
+        val year2 = clean.drop(2).take(2).toIntOrNull() ?: 0
+        if (month !in 1..12) return "Invalid month (01-12)"
+
+        val now = java.time.YearMonth.now()
+        val fullYear = 2000 + year2
+        if (fullYear < now.year || (fullYear == now.year && month < now.monthValue)) {
+            return "Card has expired"
+        }
+        if (fullYear > now.year + 30) {
+            return "Invalid expiry year"
+        }
+        return null
+    }
+
+    fun validateCvv(cvvStr: String, netName: String, isSaveCheck: Boolean = false): String? {
+        val clean = cvvStr.filter(Char::isDigit)
+        if (clean.isEmpty()) return null
+        val isAmexNet = netName.equals("Amex", ignoreCase = true) || netName.equals("American Express", ignoreCase = true)
+        if (isAmexNet) {
+            if (clean.length != 4) {
+                return if (isSaveCheck || clean.length > 4) "Amex CID must be 4 digits" else null
+            }
+        } else {
+            if (clean.length != 3) {
+                return if (isSaveCheck || clean.length > 3) "CVV must be 3 digits" else null
+            }
+        }
+        return null
+    }
+
     fun save() {
         error = null
         val effectiveDigits = if (manualLast4Mode) "" else digits
@@ -510,12 +564,20 @@ fun EditScreen(
             if (!manualLast4Mode) {
                 if (effectiveDigits.isEmpty() && (isNew || !stored[0])) {
                     put("number", "Enter card number, or switch to Last 4 only")
-                } else if (effectiveDigits.isNotEmpty() && numberWarning != null) {
-                    put("number", "Check the card number" + if (stored[0]) ", or clear it to keep the stored one" else ", or clear it")
+                } else if (effectiveDigits.isNotEmpty()) {
+                    if (effectiveDigits.length != reqLen) {
+                        put("number", if (isAmex) "Amex card number must be 15 digits" else "Card number must be 16 digits")
+                    } else if (!CardNumbers.luhnValid(effectiveDigits)) {
+                        put("number", "Check the card number" + if (stored[0]) ", or clear it to keep the stored one" else ", or clear it")
+                    }
                 }
                 if (!Regex("\\d{4}").matches(l4)) put("number", "Enter a complete card number, or switch to Last 4 only")
-                if (effectiveExpiry.isNotBlank() && !Regex("(0[1-9]|1[0-2])/\\d{2}").matches(effectiveExpiry)) put("expiry", "Use MM/YY")
-                if (effectiveCvv.isNotBlank() && !Regex("\\d{3,4}").matches(effectiveCvv)) put("cvv", "3 or 4 digits")
+                if (effectiveExpiry.isNotBlank()) {
+                    validateExpiry(effectiveExpiry, isSaveCheck = true)?.let { put("expiry", it) }
+                }
+                if (effectiveCvv.isNotBlank()) {
+                    validateCvv(effectiveCvv, network, isSaveCheck = true)?.let { put("cvv", it) }
+                }
             } else {
                 if (!Regex("\\d{4}").matches(l4)) put("last4", "Enter the last 4 digits")
             }
@@ -901,51 +963,44 @@ fun EditScreen(
                             },
                         )
 
-                        val detected = CardNumbers.detectNetwork(digits)
+                        val maxNumDigits = if (isAmex) 15 else 16
                         if (!manualLast4Mode) {
                             OutlinedTextField(
                                 value = number,
                                 onValueChange = { v ->
-                                    val clean = v.filter(Char::isDigit).take(19)
+                                    val clean = v.filter(Char::isDigit).take(maxNumDigits)
                                     if (clean.take(6) != digits.take(6)) {
                                         issuerFromCard = false
                                     }
                                     number = clean
-                                    CardNumbers.detectNetwork(clean)?.let { if (!networkManual) network = it }
+                                    val detectedNet = CardNumbers.detectNetwork(clean)
+                                    if (detectedNet != null) {
+                                        if (!networkManual) network = detectedNet
+                                    }
                                     if (clean.length >= 12) {
                                         last4 = clean.takeLast(4)
                                         numberAutoFilledLast4 = true
-                                    } else if (clean.isEmpty() && numberAutoFilledLast4) {
-                                        last4 = ""
+                                    } else if (clean.isEmpty()) {
+                                        issuer = baselineIssuer
+                                        network = baselineNetwork
+                                        art = baselineArt
+                                        issuerManual = isNew && baselineIssuer != "Other"
+                                        networkManual = isNew && activePrefill?.network != null
+                                        issuerFromCard = false
+                                        last4 = if (isNew) activePrefill?.last4.orEmpty() else ""
                                         numberAutoFilledLast4 = false
                                     }
                                     clear("number"); clear("last4")
                                 },
                                 label = { Text("Card number") },
-                                placeholder = { Text(if (stored[0]) "Stored (•••• ${last4.ifBlank { "••••" }}). Type to replace." else "0000 0000 0000 0000") },
+                                placeholder = { Text(if (stored[0]) "Stored (•••• ${last4.ifBlank { "••••" }}). Type to replace." else if (isAmex) "0000 000000 00000" else "0000 0000 0000 0000") },
                                 singleLine = true,
                                 shape = MaterialTheme.shapes.small,
                                 colors = fieldColors,
                                 textStyle = MonoMedium,
                                 isError = errors["number"] != null || numberWarning != null,
                                 supportingText = (errors["number"] ?: numberWarning)?.let { { Text(it) } },
-                                trailingIcon = {
-                                    if (detected != null) {
-                                        Surface(
-                                            shape = RoundedCornerShape(8.dp),
-                                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f),
-                                            modifier = Modifier.padding(end = 10.dp),
-                                        ) {
-                                            Text(
-                                                detected.uppercase(),
-                                                style = MaterialTheme.typography.labelMedium,
-                                                color = MaterialTheme.colorScheme.primary,
-                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                            )
-                                        }
-                                    }
-                                },
-                                visualTransformation = CardNumberSpacing,
+                                visualTransformation = AmexOrStandardCardSpacing(isAmex),
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, autoCorrectEnabled = false),
                                 modifier = Modifier.fillMaxWidth(),
                             )
@@ -974,6 +1029,7 @@ fun EditScreen(
                         }
 
                         Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.Top) {
+                            val expiryErr = if (!manualLast4Mode) (errors["expiry"] ?: validateExpiry(expiry, isSaveCheck = false)) else null
                             OutlinedTextField(
                                 value = if (manualLast4Mode) "" else expiry.filter(Char::isDigit),
                                 onValueChange = { v ->
@@ -996,23 +1052,25 @@ fun EditScreen(
                                 shape = MaterialTheme.shapes.small,
                                 colors = fieldColors,
                                 textStyle = MonoMedium,
-                                isError = !manualLast4Mode && errors["expiry"] != null,
-                                supportingText = if (!manualLast4Mode) errors["expiry"]?.let { { Text(it) } } else null,
+                                isError = !manualLast4Mode && expiryErr != null,
+                                supportingText = if (!manualLast4Mode) expiryErr?.let { { Text(it) } } else null,
                                 visualTransformation = ExpirySlash,
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, autoCorrectEnabled = false),
                                 modifier = Modifier.weight(1f),
                             )
+                            val cvvErr = if (!manualLast4Mode) (errors["cvv"] ?: validateCvv(cvv, network, isSaveCheck = false)) else null
+                            val maxCvvDigits = if (isAmex) 4 else 3
                             OutlinedTextField(
                                 value = if (manualLast4Mode) "" else cvv,
-                                onValueChange = { cvv = it.filter(Char::isDigit).take(4); clear("cvv") },
+                                onValueChange = { cvv = it.filter(Char::isDigit).take(maxCvvDigits); clear("cvv") },
                                 enabled = !manualLast4Mode,
-                                label = { Text("CVV") },
+                                label = { Text(if (isAmex) "CID" else "CVV") },
                                 placeholder = {
                                     Text(
                                         when {
                                             manualLast4Mode -> "Disabled"
-                                            stored[2] -> "•••"
-                                            else -> "123"
+                                            stored[2] -> if (isAmex) "••••" else "•••"
+                                            else -> if (isAmex) "1234" else "123"
                                         },
                                     )
                                 },
@@ -1020,8 +1078,8 @@ fun EditScreen(
                                 shape = MaterialTheme.shapes.small,
                                 colors = fieldColors,
                                 textStyle = MonoMedium,
-                                isError = !manualLast4Mode && errors["cvv"] != null,
-                                supportingText = if (!manualLast4Mode) errors["cvv"]?.let { { Text(it) } } else null,
+                                isError = !manualLast4Mode && cvvErr != null,
+                                supportingText = if (!manualLast4Mode) cvvErr?.let { { Text(it) } } else null,
                                 visualTransformation = PasswordVisualTransformation(),
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword, autoCorrectEnabled = false),
                                 modifier = Modifier.weight(1f),
@@ -1151,7 +1209,7 @@ fun EditScreen(
                                 val isUserLast4Set = userLast4.length == 4
 
                                 val pdfIssuer = p?.issuer ?: outcome.detectedIssuer
-                                val pdfLast4 = p?.last4 ?: outcome.detectedLast4
+                                val pdfLast4 = p?.cardNumber?.takeLast(4) ?: p?.last4 ?: outcome.detectedLast4
 
                                 val bankMatches = pdfIssuer.isNullOrBlank() || pdfIssuer == "Other" || 
                                     Issuers.sameIssuer(pdfIssuer, userIssuer) || pdfIssuer.equals(userIssuer, ignoreCase = true)
@@ -1169,12 +1227,21 @@ fun EditScreen(
                                             issuerManual = true
                                         }
                                     }
-                                    p.last4?.let { 
+                                    p.cardNumber?.let { 
+                                        if (number.isBlank()) {
+                                            number = it
+                                            last4 = it.takeLast(4)
+                                            manualLast4Mode = false
+                                            numberAutoFilledLast4 = true
+                                        }
+                                    } ?: p.last4?.let { 
                                         if (!isUserLast4Set) {
                                             last4 = it
                                             manualLast4Mode = true
                                         }
                                     }
+                                    p.expiry?.let { if (expiry.isBlank()) expiry = it }
+                                    p.cvv?.let { if (cvv.isBlank()) cvv = it }
                                     p.network?.let { 
                                         if (!networkManual) {
                                             network = it
@@ -1999,15 +2066,40 @@ private fun ErrorLine(text: String) = Text(
     modifier = Modifier.padding(start = 16.dp, top = 4.dp),
 )
 
-private object CardNumberSpacing : VisualTransformation {
+private class AmexOrStandardCardSpacing(private val isAmex: Boolean) : VisualTransformation {
     override fun filter(text: AnnotatedString): TransformedText {
         val raw = text.text
-        val out = raw.chunked(4).joinToString(" ")
-        val map = object : OffsetMapping {
-            override fun originalToTransformed(offset: Int) = if (offset == 0) 0 else (offset + (offset - 1) / 4).coerceAtMost(out.length)
-            override fun transformedToOriginal(offset: Int) = (offset - offset / 5).coerceIn(0, raw.length)
+        if (isAmex) {
+            val out = when {
+                raw.length <= 4 -> raw
+                raw.length <= 10 -> raw.substring(0, 4) + " " + raw.substring(4)
+                else -> raw.substring(0, 4) + " " + raw.substring(4, 10) + " " + raw.substring(10)
+            }
+            val map = object : OffsetMapping {
+                override fun originalToTransformed(offset: Int): Int {
+                    return when {
+                        offset <= 4 -> offset
+                        offset <= 10 -> offset + 1
+                        else -> offset + 2
+                    }.coerceAtMost(out.length)
+                }
+                override fun transformedToOriginal(offset: Int): Int {
+                    return when {
+                        offset <= 4 -> offset
+                        offset <= 11 -> (offset - 1).coerceAtLeast(4)
+                        else -> (offset - 2).coerceAtLeast(10)
+                    }.coerceIn(0, raw.length)
+                }
+            }
+            return TransformedText(AnnotatedString(out), map)
+        } else {
+            val out = raw.chunked(4).joinToString(" ")
+            val map = object : OffsetMapping {
+                override fun originalToTransformed(offset: Int) = if (offset == 0) 0 else (offset + (offset - 1) / 4).coerceAtMost(out.length)
+                override fun transformedToOriginal(offset: Int) = (offset - offset / 5).coerceIn(0, raw.length)
+            }
+            return TransformedText(AnnotatedString(out), map)
         }
-        return TransformedText(AnnotatedString(out), map)
     }
 }
 

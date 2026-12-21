@@ -19,6 +19,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -51,14 +52,18 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.AddCard
 import androidx.compose.material.icons.outlined.Alarm
 import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.Contactless
 import androidx.compose.material.icons.outlined.DocumentScanner
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Keyboard
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Nfc
 import androidx.compose.material.icons.outlined.NotificationsNone
 import androidx.compose.material.icons.outlined.PhonelinkLock
+import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.PictureAsPdf
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -641,81 +646,153 @@ private fun PermissionCapsule(
 @Composable
 internal fun BlueprintCardStage(
     modifier: Modifier = Modifier,
-    badgeText: String = "READY FOR CARD #1",
+    badgeText: String = "",
     onClick: (() -> Unit)? = null,
 ) {
-    val shimmer = rememberInfiniteTransition(label = "blueprintSweep")
-    val sweep by shimmer.animateFloat(
-        initialValue = -0.35f,
-        targetValue = 1.35f,
-        animationSpec = infiniteRepeatable(tween(2600, easing = LinearEasing), RepeatMode.Restart),
-        label = "sweep",
+    val shimmer = rememberInfiniteTransition(label = "scannerBeam")
+    val beamPos by shimmer.animateFloat(
+        initialValue = 0.08f,
+        targetValue = 0.92f,
+        animationSpec = infiniteRepeatable(tween(2200, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        label = "beam",
     )
-    val primary = MaterialTheme.colorScheme.primary
-    val shape = MaterialTheme.shapes.extraLarge
+    val pulse by shimmer.animateFloat(
+        initialValue = 0.92f,
+        targetValue = 1.08f,
+        animationSpec = infiniteRepeatable(tween(1400, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        label = "pulse",
+    )
 
-    Box(modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-        // Angled translucent silhouette frame behind
+    val primary = MaterialTheme.colorScheme.primary
+    val cardShape = RoundedCornerShape(18.dp)
+
+    Box(
+        modifier
+            .fillMaxWidth()
+            .padding(vertical = 8.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        // Angled translucent silhouette frame behind for 3D depth
         Box(
             Modifier
-                .width(248.dp)
+                .width(268.dp)
                 .aspectRatio(CARD_RATIO)
-                .graphicsLayer { rotationZ = -6f }
-                .clip(shape)
+                .graphicsLayer {
+                    rotationZ = 3f
+                    translationY = 6.dp.toPx()
+                }
+                .clip(cardShape)
                 .background(primary.copy(alpha = 0.08f))
-                .border(0.75.dp, primary.copy(alpha = 0.24f), shape),
+                .border(1.dp, primary.copy(alpha = 0.22f), cardShape),
         )
-        // Sculpted obsidian frosted card glass frame
+
+        // Combined Card Viewfinder + Camera Scanner Stage
         Box(
             Modifier
-                .width(256.dp)
+                .width(280.dp)
                 .aspectRatio(CARD_RATIO)
-                .shadow(22.dp, shape, ambientColor = primary.copy(alpha = 0.28f))
-                .clip(shape)
+                .shadow(22.dp, cardShape, ambientColor = primary.copy(alpha = 0.35f), spotColor = primary.copy(alpha = 0.25f))
+                .clip(cardShape)
                 .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
-                .background(Brush.linearGradient(listOf(Color(0xFF252832), Color(0xFF15171D), Color(0xFF0C0D11))))
+                .background(Color(0xFF14161E))
                 .drawBehind {
-                    val x = sweep * size.width
+                    // Vertical Scanning Laser Beam Line
+                    val y = beamPos * size.height
                     drawRect(
-                        Brush.linearGradient(
-                            colors = listOf(Color.Transparent, Color.White.copy(alpha = 0.10f), Color.Transparent),
-                            start = Offset(x - size.width * 0.25f, 0f),
-                            end = Offset(x + size.width * 0.25f, size.height),
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                Color.Transparent,
+                                primary.copy(alpha = 0.12f),
+                                primary.copy(alpha = 0.85f),
+                                primary.copy(alpha = 0.12f),
+                                Color.Transparent,
+                            ),
+                            startY = y - 20.dp.toPx(),
+                            endY = y + 20.dp.toPx(),
                         ),
                     )
-                    // Corner precision brackets
-                    val b = 14.dp.toPx()
-                    val pad = 12.dp.toPx()
-                    val st = 1.5.dp.toPx()
-                    val c = primary.copy(alpha = 0.78f)
-                    drawLine(c, Offset(pad, pad), Offset(pad + b, pad), st, StrokeCap.Round)
-                    drawLine(c, Offset(pad, pad), Offset(pad, pad + b), st, StrokeCap.Round)
-                    drawLine(c, Offset(size.width - pad, pad), Offset(size.width - pad - b, pad), st, StrokeCap.Round)
-                    drawLine(c, Offset(size.width - pad, pad), Offset(size.width - pad, pad + b), st, StrokeCap.Round)
-                    drawLine(c, Offset(pad, size.height - pad), Offset(pad + b, size.height - pad), st, StrokeCap.Round)
-                    drawLine(c, Offset(pad, size.height - pad), Offset(pad, size.height - pad - b), st, StrokeCap.Round)
-                    drawLine(c, Offset(size.width - pad, size.height - pad), Offset(size.width - pad - b, size.height - pad), st, StrokeCap.Round)
-                    drawLine(c, Offset(size.width - pad, size.height - pad), Offset(size.width - pad, size.height - pad - b), st, StrokeCap.Round)
+                    // Laser Beam Core Line
+                    drawLine(
+                        color = primary,
+                        start = Offset(16.dp.toPx(), y),
+                        end = Offset(size.width - 16.dp.toPx(), y),
+                        strokeWidth = 2.dp.toPx(),
+                        cap = StrokeCap.Round,
+                    )
+
+                    // Four Corner Camera Target Reticles [ ]
+                    val rLen = 22.dp.toPx()
+                    val pad = 14.dp.toPx()
+                    val st = 2.5.dp.toPx()
+                    val c = primary
+
+                    // Top-Left ┌
+                    drawLine(c, Offset(pad, pad), Offset(pad + rLen, pad), st, StrokeCap.Round)
+                    drawLine(c, Offset(pad, pad), Offset(pad, pad + rLen), st, StrokeCap.Round)
+
+                    // Top-Right ┐
+                    drawLine(c, Offset(size.width - pad, pad), Offset(size.width - pad - rLen, pad), st, StrokeCap.Round)
+                    drawLine(c, Offset(size.width - pad, pad), Offset(size.width - pad, pad + rLen), st, StrokeCap.Round)
+
+                    // Bottom-Left └
+                    drawLine(c, Offset(pad, size.height - pad), Offset(pad + rLen, size.height - pad), st, StrokeCap.Round)
+                    drawLine(c, Offset(pad, size.height - pad), Offset(pad, size.height - pad - rLen), st, StrokeCap.Round)
+
+                    // Bottom-Right ┘
+                    drawLine(c, Offset(size.width - pad, size.height - pad), Offset(size.width - pad - rLen, size.height - pad), st, StrokeCap.Round)
+                    drawLine(c, Offset(size.width - pad, size.height - pad), Offset(size.width - pad, size.height - pad - rLen), st, StrokeCap.Round)
                 }
-                .border(1.dp, Brush.linearGradient(listOf(primary.copy(alpha = 0.42f), Color.White.copy(alpha = 0.14f))), shape),
+                .border(1.2.dp, primary.copy(alpha = 0.45f), cardShape)
+                .padding(16.dp),
             contentAlignment = Alignment.Center,
         ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                // Pulsing Scanner Focus Lens
                 Box(
                     Modifier
-                        .size(46.dp)
+                        .graphicsLayer {
+                            scaleX = pulse
+                            scaleY = pulse
+                        }
+                        .size(52.dp)
                         .clip(CircleShape)
-                        .background(primary.copy(alpha = 0.18f))
-                        .border(0.8.dp, primary.copy(alpha = 0.55f), CircleShape),
+                        .background(primary.copy(alpha = 0.16f))
+                        .border(1.5.dp, primary, CircleShape),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(Icons.Outlined.Add, null, tint = Color.White, modifier = Modifier.size(24.dp))
+                    Icon(
+                        Icons.Outlined.DocumentScanner,
+                        contentDescription = "Scan Card",
+                        tint = primary,
+                        modifier = Modifier.size(26.dp),
+                    )
                 }
-                Text(
-                    badgeText,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = primary,
-                )
+
+                Surface(
+                    shape = CircleShape,
+                    color = primary.copy(alpha = 0.16f),
+                    contentColor = primary,
+                ) {
+                    Row(
+                        Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(
+                            Icons.Outlined.PhotoCamera,
+                            contentDescription = null,
+                            modifier = Modifier.size(13.dp),
+                        )
+                        Text(
+                            "SCAN OR ADD CARD",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, letterSpacing = 1.2.sp),
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                }
             }
         }
     }
@@ -744,89 +821,103 @@ internal fun CardLaunchpadDock(onAdd: (String?) -> Unit) {
     val nfc = nfcAvailable()
     val primary = MaterialTheme.colorScheme.primary
 
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        // Spotlight full-width Scan action
-        Button(
-            onClick = { onAdd("scan") },
-            shape = MaterialTheme.shapes.large,
-            colors = ButtonDefaults.buttonColors(containerColor = primary, contentColor = MaterialTheme.colorScheme.onPrimary),
-            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 14.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .shadow(12.dp, MaterialTheme.shapes.large, ambientColor = primary.copy(alpha = 0.35f)),
+    Surface(
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+        shadowElevation = 2.dp,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    Modifier
-                        .size(42.dp)
-                        .clip(RoundedCornerShape(13.dp))
-                        .background(MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.16f)),
-                    contentAlignment = Alignment.Center,
+            // Primary Launchpad CTA: Scan card
+            Button(
+                onClick = { onAdd("scan") },
+                shape = CircleShape,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                ),
+                contentPadding = PaddingValues(vertical = 14.dp, horizontal = 20.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .shadow(8.dp, CircleShape, ambientColor = primary.copy(alpha = 0.3f)),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
                 ) {
-                    Icon(Icons.Outlined.DocumentScanner, null, modifier = Modifier.size(22.dp))
+                    Icon(
+                        Icons.Outlined.PhotoCamera,
+                        contentDescription = "Scan card",
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        "Scan card",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                    )
                 }
-                Column(Modifier.weight(1f).padding(start = 14.dp)) {
-                    Text("Scan card with camera", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold))
-                    Text("Fastest — fills card number & expiry", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.84f))
-                }
-                Icon(Icons.AutoMirrored.Filled.ArrowForward, null, modifier = Modifier.size(18.dp))
             }
-        }
 
-        // Full-width Statement PDF import action — fills bank, last 4, limit & due date
-        VaultCardContainer(
-            shape = MaterialTheme.shapes.large,
-            onClick = { onAdd("statement") },
-            contentPadding = PaddingValues(14.dp),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Box(
-                    Modifier.size(38.dp).clip(RoundedCornerShape(11.dp)).background(primary.copy(alpha = 0.14f)),
-                    contentAlignment = Alignment.Center,
-                ) { Icon(Icons.Outlined.PictureAsPdf, null, tint = primary, modifier = Modifier.size(20.dp)) }
-                Column(Modifier.weight(1f)) {
-                    Text("Add from statement PDF", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold))
-                    Text("Reads bank, last 4, limit & due date", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                Icon(Icons.AutoMirrored.Filled.ArrowForward, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
-            }
-        }
-
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            if (nfc) {
-                VaultCardContainer(
-                    shape = MaterialTheme.shapes.large,
-                    onClick = { onAdd("tap") },
-                    contentPadding = PaddingValues(14.dp),
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Box(
-                            Modifier.size(36.dp).clip(RoundedCornerShape(11.dp)).background(primary.copy(alpha = 0.14f)),
-                            contentAlignment = Alignment.Center,
-                        ) { Icon(Icons.Outlined.Nfc, null, tint = primary, modifier = Modifier.size(19.dp)) }
-                        Column {
-                            Text("Tap NFC", style = MaterialTheme.typography.titleSmall)
-                            Text("Hold card", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            // Grid row: Tap NFC and Type details
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                if (nfc) {
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        onClick = { onAdd("tap") },
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Row(
+                            Modifier.padding(vertical = 10.dp, horizontal = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center,
+                        ) {
+                            Icon(
+                                Icons.Outlined.Contactless,
+                                contentDescription = "Tap NFC",
+                                tint = primary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                "Tap NFC",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
                         }
                     }
                 }
-            }
-            VaultCardContainer(
-                shape = MaterialTheme.shapes.large,
-                onClick = { onAdd(null) },
-                contentPadding = PaddingValues(14.dp),
-                modifier = Modifier.weight(1f),
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Box(
-                        Modifier.size(36.dp).clip(RoundedCornerShape(11.dp)).background(primary.copy(alpha = 0.14f)),
-                        contentAlignment = Alignment.Center,
-                    ) { Icon(Icons.Outlined.Keyboard, null, tint = primary, modifier = Modifier.size(19.dp)) }
-                    Column {
-                        Text("Enter manually", style = MaterialTheme.typography.titleSmall)
-                        Text("Type details", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    onClick = { onAdd(null) },
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Row(
+                        Modifier.padding(vertical = 10.dp, horizontal = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                    ) {
+                        Icon(
+                            Icons.Outlined.Edit,
+                            contentDescription = "Type details",
+                            tint = primary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            "Type details",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
                     }
                 }
             }

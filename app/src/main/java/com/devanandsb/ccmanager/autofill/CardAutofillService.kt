@@ -34,7 +34,7 @@ class CardAutofillService : AutofillService() {
 
     override fun onFillRequest(request: FillRequest, cancel: CancellationSignal, callback: FillCallback) {
         val app = CardsApp.from(this@CardAutofillService)
-        if (false) return callback.onSuccess(null)
+        if (app.prefs.completeDataLockdown) return callback.onSuccess(null)
         val structure = request.fillContexts.lastOrNull()?.structure ?: return callback.onSuccess(null)
         if (structure.activityComponent.packageName == packageName) return callback.onSuccess(null)
         val fields = CardFields.find(structure)

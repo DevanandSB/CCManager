@@ -302,5 +302,5 @@ object Issuers {
         return all.firstOrNull { iss -> iss.statementFrom.any { f.contains(it) } || iss.senders.any { f.contains(it) } }
     }
 
-    val networks = listOf("Visa", "Mastercard", "RuPay", "Amex", "Diners")
+    val networks = listOf("Visa", "Mastercard", "RuPay", "Amex", "Diners", "Discover")
 }

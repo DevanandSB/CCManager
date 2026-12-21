@@ -275,11 +275,13 @@ fun HomeScreen(
                             }
                         }
                     }
-                    VaultIconButton(
-                        icon = Icons.Outlined.SwapVert,
-                        contentDescription = "Rearrange cards",
-                        onClick = { showRearrangeSheet = true },
-                    )
+                    if ((cards?.size ?: 0) > 1) {
+                        VaultIconButton(
+                            icon = Icons.Outlined.SwapVert,
+                            contentDescription = "Rearrange cards",
+                            onClick = { showRearrangeSheet = true },
+                        )
+                    }
                     VaultIconButton(
                         icon = Icons.Outlined.Settings,
                         contentDescription = "Settings",
@@ -507,7 +509,7 @@ fun HomeScreen(
         }
     }
 
-    if (showRearrangeSheet && cards != null) {
+    if (showRearrangeSheet && cards != null && cards.size > 1) {
         RearrangeCardsSheet(
             cards = cards,
             onReorder = { order ->
