@@ -42,6 +42,7 @@ fun UploadUnlockStatementScreen(
     pendingKey: String,
     preferredCardId: Long?,
     initialNeedsCardPick: Boolean = false,
+    prefillOnly: Boolean = false,
     ledger: Ledger,
     cards: List<Card>,
     onBack: () -> Unit,
@@ -73,14 +74,15 @@ fun UploadUnlockStatementScreen(
                     remember = rememberForCard,
                     applyToBank = rememberForCard,
                     strictPreferredCard = false,
+                    prefillOnly = prefillOnly,
                 )
                 res
             } finally {
-                loading?.end(scope, success = res?.statementId != null)
+                loading?.end(scope, success = res?.statementId != null || res?.code == "prefill_ready")
             }
             busy = false
             when {
-                outcome.statementId != null || outcome.code in setOf("duplicate", "duplicate_reprocess", "confirm_card_match", "card_not_in_app", "confirm_old_statement") ->
+                outcome.statementId != null || outcome.code in setOf("prefill_ready", "duplicate", "duplicate_reprocess", "confirm_card_match", "card_not_in_app", "confirm_old_statement") ->
                     onImported(outcome)
                 outcome.code == "locked" -> {
                     error = "Incorrect password. Please try again."
@@ -160,7 +162,13 @@ fun UploadUnlockStatementScreen(
                 onClick = submitUnlock,
                 enabled = !busy && password.isNotBlank(),
             ) {
-                Text(if (busy) "Unlocking…" else "Unlock & Import")
+                Text(
+                    when {
+                        busy -> "Unlocking…"
+                        prefillOnly -> "Unlock & Auto-fill"
+                        else -> "Unlock & Import"
+                    },
+                )
             }
         },
         dismissButton = {

@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -146,6 +147,7 @@ fun EditScreen(
     onDone: () -> Unit,
     startWith: String? = null,
     prefill: StatementSync.CardPrefillData? = null,
+    prefillVersion: Int = 0,
     onCardSaved: ((Long) -> Unit)? = null,
     onOpenCard: (Long) -> Unit = {},
     onImportRequest: ((Long?) -> Unit)? = null,
@@ -250,11 +252,15 @@ fun EditScreen(
     var started by rememberSaveable { mutableStateOf(false) }
     var invalidCardError by rememberSaveable { mutableStateOf<String?>(null) }
     var mismatchedPrefill by remember { mutableStateOf<StatementSync.CardPrefillData?>(null) }
-    var consumedInitialPrefill by remember { mutableStateOf(activePrefill) }
+    var autoFillNote by rememberSaveable { mutableStateOf<String?>(null) }
+    var consumedPrefillVersion by rememberSaveable {
+        mutableIntStateOf(if (activePrefill != null) prefillVersion else -1)
+    }
 
     fun applyStatementPrefillData(p: StatementSync.CardPrefillData, forceOverwrite: Boolean) {
         error = null
         mismatchedPrefill = null
+        val filledParts = mutableListOf<String>()
         val canSetIssuer = forceOverwrite || !issuerManual || issuer.isBlank() || issuer == "Other"
         p.issuer.takeIf { it.isNotBlank() && (it != "Other" || forceOverwrite) }?.let {
             if (canSetIssuer) {
@@ -262,6 +268,7 @@ fun EditScreen(
                 issuer = can
                 cardIssuer = can
                 issuerManual = can != "Other"
+                if (can != "Other") filledParts += can
             }
         }
         val currentUserLast4 = if (!manualLast4Mode && number.filter(Char::isDigit).length >= 12) {
@@ -276,6 +283,7 @@ fun EditScreen(
                 last4 = it.takeLast(4)
                 manualLast4Mode = false
                 numberAutoFilledLast4 = true
+                filledParts += "•• ${it.takeLast(4)}"
             }
         } ?: p.last4?.let {
             if (forceOverwrite || !isLast4Set) {
@@ -283,6 +291,7 @@ fun EditScreen(
                 last4 = it
                 manualLast4Mode = true
                 numberAutoFilledLast4 = false
+                filledParts += "•• $it"
             }
         }
         p.expiry?.let { if (forceOverwrite || expiry.isBlank()) expiry = it }
@@ -298,30 +307,50 @@ fun EditScreen(
                 nickname = it
             }
         }
-        p.statementEpochDay?.let { statementDay = LocalDate.ofEpochDay(it).dayOfMonth.toString() }
-        p.dueEpochDay?.let { loadedDue = it }
+        p.statementEpochDay?.let {
+            val day = LocalDate.ofEpochDay(it).dayOfMonth
+            statementDay = day.toString()
+            filledParts += "Bill day $day"
+        }
+        p.dueEpochDay?.let {
+            loadedDue = it
+            filledParts += "Due ${Dates.short(LocalDate.ofEpochDay(it))}"
+        }
         p.dueOffsetDays?.let {
             dueOffset = it.toString()
             dueOffsetManual = true
         }
-        p.limitPaise?.let { limit = Money.toInput(it) }
+        p.limitPaise?.let {
+            limit = Money.toInput(it)
+            filledParts += "Limit ${Money.inr(it, false)}"
+        }
         p.totalDuePaise?.let {
             if (it > 0L) {
                 hasPending = true
                 pendingPaymentStatus = "NOT_PAID"
                 pendingAmount = Money.toInput(it)
+                filledParts += "Pending ${Money.inr(it, true)}"
             } else {
                 hasPending = false
                 pendingPaymentStatus = "FULLY_PAID"
                 pendingAmount = ""
+                filledParts += "No pending due"
             }
         }
-        if (p.statementEpochDay != null || p.dueEpochDay != null || (p.limitPaise ?: 0L) > 0L || (p.totalDuePaise ?: 0L) > 0L) {
+        if (p.statementEpochDay != null || p.dueEpochDay != null || (p.limitPaise ?: 0L) > 0L || p.totalDuePaise != null) {
             knowBillingDetails = true
         }
         if (p.statementEpochDay != null || p.dueEpochDay != null) {
             billingSet = true
         }
+        errors = errors - "issuer" - "last4" - "number" - "network" - "statementDay" - "dueOffset" - "limit" - "pendingAmount"
+        val summary = if (filledParts.isNotEmpty()) {
+            "Auto-filled: ${filledParts.joinToString(" · ")}"
+        } else {
+            "Statement read successfully."
+        }
+        autoFillNote = summary
+        android.widget.Toast.makeText(context, summary, android.widget.Toast.LENGTH_LONG).show()
     }
 
     fun handleIncomingPrefill(
@@ -358,6 +387,7 @@ fun EditScreen(
                 userIssuer.takeIf { it.isNotBlank() && it != "Other" },
                 userLast4.takeIf { it.length == 4 }?.let { "•• $it" },
             ).joinToString(" ").ifBlank { "this card" }
+            autoFillNote = null
             error = "This statement is for $detectedDesc, which doesn't match $currentDesc."
             mismatchedPrefill = if (isNew) p else null
         } else if (p != null) {
@@ -365,12 +395,10 @@ fun EditScreen(
         }
     }
 
-    LaunchedEffect(prefill) {
+    LaunchedEffect(prefillVersion, prefill) {
         val p = prefill ?: return@LaunchedEffect
-        if (p === consumedInitialPrefill) {
-            consumedInitialPrefill = null
-            return@LaunchedEffect
-        }
+        if (prefillVersion == consumedPrefillVersion) return@LaunchedEffect
+        consumedPrefillVersion = prefillVersion
         handleIncomingPrefill(p)
     }
     LaunchedEffect(locked) {
@@ -919,7 +947,6 @@ fun EditScreen(
                             Modifier
                                 .fillMaxWidth()
                                 .navigationBarsPadding()
-                                .imePadding()
                                 .padding(horizontal = Gutter, vertical = 12.dp),
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -977,6 +1004,7 @@ fun EditScreen(
                 Modifier
                     .fillMaxSize()
                     .padding(pad)
+                    .consumeWindowInsets(pad)
                     .imePadding()
                     .verticalScroll(scroll)
                     .padding(horizontal = Gutter)
@@ -1007,6 +1035,21 @@ fun EditScreen(
                                 }
                             }
                         }
+                    }
+                }
+
+                autoFillNote?.takeIf { error == null }?.let { note ->
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+                        shape = MaterialTheme.shapes.medium,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            note,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.padding(12.dp),
+                        )
                     }
                 }
 
@@ -1341,13 +1384,16 @@ fun EditScreen(
                         // Section 2: Billing Cycle
                         VaultCardContainer {
                             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                val localImporter = rememberPdfImporterForCard(onOutcome = { outcome, _ ->
-                                    handleIncomingPrefill(
-                                        p = outcome.prefill,
-                                        detectedIssuer = outcome.detectedIssuer,
-                                        detectedLast4 = outcome.detectedLast4,
-                                    )
-                                })
+                                val localImporter = rememberPdfImporterForCard(
+                                    prefillOnly = isNew,
+                                    onOutcome = { outcome, _ ->
+                                        handleIncomingPrefill(
+                                            p = outcome.prefill,
+                                            detectedIssuer = outcome.detectedIssuer,
+                                            detectedLast4 = outcome.detectedLast4,
+                                        )
+                                    },
+                                )
                                 
                                 val dashColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
                                 val dashEffect = remember { androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(20f, 10f), 0f) }

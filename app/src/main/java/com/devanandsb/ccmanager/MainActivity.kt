@@ -275,16 +275,25 @@ class MainActivity : FragmentActivity() {
 
                 var importPrompt by androidx.compose.runtime.remember { mutableStateOf<StatementSync.Outcome?>(null) }
                 var pendingCardPrefill by androidx.compose.runtime.remember { mutableStateOf<StatementSync.CardPrefillData?>(null) }
+                var pendingCardPrefillVersion by androidx.compose.runtime.remember { androidx.compose.runtime.mutableIntStateOf(0) }
                 var pendingImportKeyAfterAdd by androidx.compose.runtime.remember { mutableStateOf<String?>(null) }
                 val statementLoading = androidx.compose.runtime.remember { StatementLoadingController() }
 
                 val handleImportOutcome: (StatementSync.Outcome, Long?, Boolean) -> Unit = { o, cid, fromUnlockScreen ->
                     when {
+                        o.code == "prefill_ready" -> {
+                            if (fromUnlockScreen) nav.popBackStack()
+                            if (o.prefill != null) {
+                                pendingCardPrefill = o.prefill
+                                pendingCardPrefillVersion++
+                                pendingImportKeyAfterAdd = o.key.takeIf { it.isNotBlank() }
+                            }
+                        }
                         o.statementId != null -> {
                             android.widget.Toast.makeText(this@MainActivity, o.message, android.widget.Toast.LENGTH_LONG).show()
                             if (fromUnlockScreen) {
                                 nav.navigate("statement/${o.statementId}") {
-                                    popUpTo("upload_unlock/{key}?cardId={cardId}&unmatched={unmatched}") { inclusive = true }
+                                    popUpTo("upload_unlock/{key}?cardId={cardId}&unmatched={unmatched}&prefillOnly={prefillOnly}") { inclusive = true }
                                 }
                             } else {
                                 nav.navigate("statement/${o.statementId}")
@@ -304,7 +313,8 @@ class MainActivity : FragmentActivity() {
                             val onEditScreen = currentRoute?.startsWith("edit") == true
                             if (o.prefill != null && (onEditScreen || o.code == "card_not_in_app")) {
                                 pendingCardPrefill = o.prefill
-                                pendingImportKeyAfterAdd = o.key
+                                pendingCardPrefillVersion++
+                                pendingImportKeyAfterAdd = o.key.takeIf { it.isNotBlank() }
                             }
                             if (!onEditScreen || o.code != "card_not_in_app" || o.prefill == null) {
                                 importPrompt = o
@@ -313,7 +323,9 @@ class MainActivity : FragmentActivity() {
                         o.code in FIXABLE -> {
                             val encodedKey = android.net.Uri.encode(o.key)
                             val needPick = o.code == "unmatched"
-                            nav.navigate("upload_unlock/$encodedKey?cardId=${cid ?: 0L}&unmatched=$needPick")
+                            val currentRoute = nav.currentBackStackEntry?.destination?.route
+                            val isAddCardPrefill = currentRoute == "edit/0" || currentRoute?.startsWith("edit/0?") == true
+                            nav.navigate("upload_unlock/$encodedKey?cardId=${cid ?: 0L}&unmatched=$needPick&prefillOnly=$isAddCardPrefill")
                         }
                         else -> {
                             android.widget.Toast.makeText(this@MainActivity, o.message, android.widget.Toast.LENGTH_LONG).show()
@@ -324,6 +336,15 @@ class MainActivity : FragmentActivity() {
                 // After a manual or shared import: open the statement, prompt confirmation, or open Upload & Unlock.
                 val onImported: (StatementSync.Outcome, Long?) -> Unit = { o, cid ->
                     handleImportOutcome(o, cid, false)
+                }
+                val onPrefillImported: (StatementSync.Outcome, Long?) -> Unit = { o, _ ->
+                    when (o.code) {
+                        in FIXABLE -> {
+                            val encodedKey = android.net.Uri.encode(o.key)
+                            nav.navigate("upload_unlock/$encodedKey?cardId=0&unmatched=false&prefillOnly=true")
+                        }
+                        else -> handleImportOutcome(o, null, false)
+                    }
                 }
                 val onMailFixImported: (StatementSync.Outcome) -> Unit = { o ->
                     when {
@@ -342,7 +363,8 @@ class MainActivity : FragmentActivity() {
                     LocalStatementLoading provides statementLoading,
                     LocalAllowScreenshots provides allowScreenshots,
                 ) {
-                val importPdfForCard = rememberPdfImporterForCard(onImported)
+                val importPdfForCard = rememberPdfImporterForCard(onOutcome = onImported)
+                val importPdfForNewCardPrefill = rememberPdfImporterForCard(prefillOnly = true, onOutcome = onPrefillImported)
                 LaunchedEffect(locked, pendingImport) {
                     val uri = pendingImport
                     if (!locked && uri != null) {
@@ -447,26 +469,29 @@ class MainActivity : FragmentActivity() {
                             )
                         }
                         composable(
-                            "upload_unlock/{key}?cardId={cardId}&unmatched={unmatched}",
+                            "upload_unlock/{key}?cardId={cardId}&unmatched={unmatched}&prefillOnly={prefillOnly}",
                             arguments = listOf(
                                 navArgument("key") { type = NavType.StringType },
                                 navArgument("cardId") { type = NavType.LongType; defaultValue = 0L },
                                 navArgument("unmatched") { type = NavType.BoolType; defaultValue = false },
+                                navArgument("prefillOnly") { type = NavType.BoolType; defaultValue = false },
                             ),
                         ) { entry ->
                             val key = entry.arguments?.getString("key").orEmpty()
                             val cid = entry.arguments?.getLong("cardId")?.takeIf { it > 0L }
                             val needPick = entry.arguments?.getBoolean("unmatched") ?: false
+                            val prefillOnly = entry.arguments?.getBoolean("prefillOnly") ?: false
                             UploadUnlockStatementScreen(
                                 pendingKey = key,
                                 preferredCardId = cid,
                                 initialNeedsCardPick = needPick,
+                                prefillOnly = prefillOnly,
                                 ledger = ledger,
                                 cards = everyCard.map { it.card },
                                 onBack = { nav.popBackStack() },
                                 onAddCard = {
                                     nav.navigate("edit/0") {
-                                        popUpTo("upload_unlock/{key}?cardId={cardId}&unmatched={unmatched}") { inclusive = true }
+                                        popUpTo("upload_unlock/{key}?cardId={cardId}&unmatched={unmatched}&prefillOnly={prefillOnly}") { inclusive = true }
                                     }
                                 },
                                 onImported = { out -> handleImportOutcome(out, cid, true) },
@@ -501,11 +526,13 @@ class MainActivity : FragmentActivity() {
                         ) { entry ->
                             val eid = entry.arguments?.getLong("id") ?: 0L
                             val activePrefill = if (eid == 0L) pendingCardPrefill else null
+                            val activePrefillVersion = if (eid == 0L) pendingCardPrefillVersion else 0
                             val activePendingKey = if (eid == 0L) pendingImportKeyAfterAdd else null
-                            // Clear any stale prefill/pending key when leaving Add Card (including system Back).
+                            // Clear any stale prefill/pending key when leaving Add Card (never when opening Upload & Unlock).
                             androidx.compose.runtime.DisposableEffect(eid) {
                                 onDispose {
-                                    if (eid == 0L && nav.currentBackStackEntry?.destination?.route?.startsWith("edit") != true) {
+                                    val route = nav.currentBackStackEntry?.destination?.route
+                                    if (eid == 0L && route?.startsWith("edit") != true && route?.startsWith("upload_unlock") != true) {
                                         pendingCardPrefill = null
                                         pendingImportKeyAfterAdd = null
                                     }
@@ -525,6 +552,7 @@ class MainActivity : FragmentActivity() {
                                 },
                                 startWith = entry.arguments?.getString("start"),
                                 prefill = activePrefill,
+                                prefillVersion = activePrefillVersion,
                                 onCardSaved = if (activePendingKey != null) { savedId ->
                                     pendingCardPrefill = null
                                     pendingImportKeyAfterAdd = null
@@ -555,7 +583,10 @@ class MainActivity : FragmentActivity() {
                                     nav.popBackStack()
                                     nav.navigate("card/$id") { launchSingleTop = true }
                                 },
-                                onImportRequest = { cid -> importPdfForCard(cid) },
+                                onImportRequest = { cid ->
+                                    if (cid == null) importPdfForNewCardPrefill(null)
+                                    else importPdfForCard(cid)
+                                },
                             )
                         }
                         composable("settings") {
@@ -769,7 +800,8 @@ class MainActivity : FragmentActivity() {
                                     onConfirm = {
                                         importPrompt = null
                                         pendingCardPrefill = prompt.prefill
-                                        pendingImportKeyAfterAdd = prompt.key
+                                        pendingCardPrefillVersion++
+                                        pendingImportKeyAfterAdd = prompt.key.takeIf { it.isNotBlank() }
                                         nav.navigate("edit/0")
                                     },
                                 )

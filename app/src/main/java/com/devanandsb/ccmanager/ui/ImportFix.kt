@@ -255,7 +255,10 @@ fun rememberPdfImporter(onOutcome: (StatementSync.Outcome) -> Unit): () -> Unit 
 
 /** Opens the system file picker for a PDF, remembering an optional target [cardId] context. */
 @Composable
-fun rememberPdfImporterForCard(onOutcome: (StatementSync.Outcome, Long?) -> Unit): (Long?) -> Unit {
+fun rememberPdfImporterForCard(
+    prefillOnly: Boolean = false,
+    onOutcome: (StatementSync.Outcome, Long?) -> Unit,
+): (Long?) -> Unit {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val loading = LocalStatementLoading.current
@@ -264,7 +267,10 @@ fun rememberPdfImporterForCard(onOutcome: (StatementSync.Outcome, Long?) -> Unit
         val cid = pendingCardId
         pendingCardId = null
         if (uri != null) scope.launch {
-            onOutcome(importUri(context, uri, scope, loading, preferredCardId = cid), cid)
+            onOutcome(
+                importUri(context, uri, scope, loading, preferredCardId = cid, prefillOnly = prefillOnly),
+                cid,
+            )
         }
     }
     return { cid ->
@@ -290,6 +296,7 @@ suspend fun importUri(
     loadingScope: kotlinx.coroutines.CoroutineScope? = null,
     loadingController: StatementLoadingController? = null,
     preferredCardId: Long? = null,
+    prefillOnly: Boolean = false,
 ): StatementSync.Outcome {
     if (false) {
         return StatementSync.Outcome("error", "Blocked by Complete Data Lockdown. Turn it off in Settings to import PDFs.")
@@ -322,11 +329,17 @@ suspend fun importUri(
 
     beginLoading()
     val out = try {
-        StatementSync.importFile(context, fileName, bytes, preferredCardId = preferredCardId)
+        StatementSync.importFile(
+            context = context,
+            fileName = fileName,
+            bytes = bytes,
+            preferredCardId = preferredCardId,
+            prefillOnly = prefillOnly,
+        )
     } catch (t: Throwable) {
         endLoading(false)
         throw t
     }
-    endLoading(out.statementId != null)
+    endLoading(out.statementId != null || out.code == "prefill_ready")
     return out
 }

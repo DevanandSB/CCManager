@@ -286,6 +286,7 @@ object StatementSync {
         applyToBank: Boolean = remember,
         strictPreferredCard: Boolean = false,
         allowOldStatement: Boolean = false,
+        prefillOnly: Boolean = false,
     ): Outcome = mutex.withLock {
         withContext(Dispatchers.IO) {
             val app = CardsApp.from(context)
@@ -315,11 +316,13 @@ object StatementSync {
                 allowOldStatement = allowOldStatement,
                 interactive = true,
                 notifyImmediately = true,
+                prefillOnly = prefillOnly,
             )
             val matchedCard = r.card ?: preferredCard
             if (pw != null && (remember || applyToBank) && r.outcome.code != "locked") {
                 val saveCard = if (remember) matchedCard else null
-                val bankLabel = matchedCard?.issuer?.takeIf { it.isNotBlank() && it != "Other" }
+                val bankLabel = (matchedCard?.issuer ?: r.outcome.detectedIssuer)
+                    ?.takeIf { it.isNotBlank() && it != "Other" }
                 try {
                     if (saveCard != null) {
                         ledger.rememberPassword(pw, card = saveCard, requireAuth = false)
@@ -409,6 +412,7 @@ object StatementSync {
         bytes: ByteArray,
         preferredCardId: Long? = null,
         allowOldStatement: Boolean = false,
+        prefillOnly: Boolean = false,
     ): Outcome = mutex.withLock {
         withContext(Dispatchers.IO) {
             val app = CardsApp.from(context)
@@ -437,6 +441,7 @@ object StatementSync {
                 allowOldStatement = allowOldStatement,
                 interactive = true,
                 notifyImmediately = true,
+                prefillOnly = prefillOnly,
             )
             r.outcome
         }
@@ -553,6 +558,7 @@ object StatementSync {
         interactive: Boolean = mail.key.startsWith("file:"),
         notifyImmediately: Boolean = true,
         replaceExistingStatementId: Long? = null,
+        prefillOnly: Boolean = false,
     ): ProcessResult {
         suspend fun done(
             outcome: String,
@@ -560,6 +566,7 @@ object StatementSync {
             message: String,
             statementId: Long? = null,
             keep: Boolean = false,
+            returnKey: String = mail.key,
             matchedCardId: Long? = null,
             matchedCardName: String? = null,
             detectedIssuer: String? = null,
@@ -581,7 +588,7 @@ object StatementSync {
                     code = outcome,
                     message = message,
                     statementId = statementId,
-                    key = mail.key,
+                    key = returnKey,
                     matchedCardId = matchedCardId,
                     matchedCardName = matchedCardName,
                     detectedIssuer = detectedIssuer,
@@ -596,7 +603,8 @@ object StatementSync {
 
         val hash = Pdf.sha256(mail.bytes)
         val existingByHash = ledger.statementByHash(hash)
-        if (existingByHash != null && existingByHash.id != replaceExistingStatementId) {
+        val isDuplicatePdf = existingByHash != null && existingByHash.id != replaceExistingStatementId
+        if (!prefillOnly && isDuplicatePdf) {
             return done(
                 "duplicate_reprocess",
                 "Already imported; reprocess is available.",
@@ -651,6 +659,44 @@ object StatementSync {
         val safeRemembered = remembered?.takeIf { c ->
             (effIssuer == null || Issuers.sameIssuer(c.issuer, effIssuer)) &&
                 (candidateLast4s.isEmpty() || c.last4 in candidateLast4s)
+        }
+
+        if (prefillOnly) {
+            val prefill = extractCardPrefill(text, pages, effIssuer, candidateLast4s, received, emailSummary)
+            val hasAnyData = prefill.issuer != "Other" ||
+                prefill.last4 != null ||
+                prefill.cardNumber != null ||
+                prefill.network != null ||
+                prefill.limitPaise != null ||
+                prefill.statementEpochDay != null ||
+                prefill.dueEpochDay != null ||
+                prefill.totalDuePaise != null
+            return if (hasAnyData) {
+                val cardDescriptor = buildString {
+                    if (prefill.issuer != "Other") append(prefill.issuer)
+                    prefill.last4?.let {
+                        if (isNotEmpty()) append(' ')
+                        append("•• ").append(it)
+                    }
+                }.ifBlank { "card" }
+                val keepForSave = !isDuplicatePdf
+                done(
+                    outcome = "prefill_ready",
+                    detail = "Extracted details for $cardDescriptor.",
+                    message = "Statement details extracted.",
+                    keep = keepForSave,
+                    returnKey = if (keepForSave) mail.key else "",
+                    detectedIssuer = prefill.issuer,
+                    detectedLast4 = prefill.last4,
+                    prefill = prefill,
+                )
+            } else {
+                done(
+                    outcome = "unparsed",
+                    detail = "Couldn't read card details from this PDF.",
+                    message = "Couldn't extract card details from this statement.",
+                )
+            }
         }
 
         val card: Card? = if (forceCard != null) {
@@ -958,8 +1004,30 @@ object StatementSync {
         received: LocalDate? = null,
         emailSummary: EmailSummary? = null,
     ): CardPrefillData {
-        val issuer = Issuers.canonical(detectedIssuer) ?: "Other"
-        val parser = Parsers.resolve(issuer, text)
+        val initialIssuer = Issuers.canonical(detectedIssuer) ?: "Other"
+        val parser = Parsers.resolve(initialIssuer, text)
+        val issuer = if (initialIssuer != "Other") initialIssuer else when (parser.name) {
+            "hdfc" -> "HDFC Bank"
+            "icici" -> "ICICI Bank"
+            "sbi" -> "SBI Card"
+            "axis" -> "Axis Bank"
+            "kotak" -> "Kotak"
+            "idfc" -> "IDFC FIRST"
+            "amex" -> "Amex"
+            "au" -> "AU Bank"
+            "yes" -> "Yes Bank"
+            "indusind" -> "IndusInd"
+            "rbl" -> "RBL Bank"
+            "federal" -> "Federal Bank"
+            "csb" -> "CSB Bank"
+            "hsbc" -> "HSBC"
+            "sc" -> "Standard Chartered"
+            "bob" -> "BOB Card"
+            "onecard" -> "OneCard"
+            "slice" -> "Slice"
+            "unity" -> "Unity Bank (Roar)"
+            else -> "Other"
+        }
         val parsed = Parsers.mergeWithEmailSummary(parser.parse(text, received, pages), emailSummary, text)
         val cardNumber = extractCardNumberFromText(text)
         val verifiedCardLast4 = cardNumber?.takeLast(4)?.takeIf { candidateLast4s.isEmpty() || it in candidateLast4s }
@@ -992,7 +1060,7 @@ object StatementSync {
             statementEpochDay = stmtDay,
             dueEpochDay = dueDay,
             dueOffsetDays = gap,
-            totalDuePaise = parsed.totalDuePaise?.takeIf { it >= 0L },
+            totalDuePaise = parsed.totalDuePaise?.coerceAtLeast(0L),
         )
     }
 

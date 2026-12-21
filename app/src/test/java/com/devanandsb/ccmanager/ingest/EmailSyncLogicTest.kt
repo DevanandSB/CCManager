@@ -567,4 +567,33 @@ class EmailSyncLogicTest {
         assertTrue(Issuers.matchesWithCobrand("Federal Bank", "OneCard", oneCardFederal))
         assertFalse(Issuers.matchesWithCobrand("HDFC Bank", "ICICI Bank", "HDFC Bank Credit Card Statement"))
     }
+
+    @Test
+    fun `extractCardPrefill coerces credit balance to zero and falls back to parser issuer`() {
+        val creditBalanceText = """
+            ICICI Bank Credit Card Statement
+            Card No: 4315 XXXX XXXX 8899
+            Statement Date: 12 Oct 2026
+            Payment Due Date: 30 Oct 2026
+            Total Amount Due: Rs. 250.00 Cr
+            Credit Limit: Rs. 2,00,000.00
+        """.trimIndent()
+        val creditPrefill = StatementSync.extractCardPrefill(creditBalanceText, detectedIssuer = null)
+        assertEquals("ICICI Bank", creditPrefill.issuer)
+        assertEquals("8899", creditPrefill.last4)
+        assertEquals(0L, creditPrefill.totalDuePaise)
+        assertEquals(20_000_000L, creditPrefill.limitPaise)
+
+        val partialDueOnlyText = """
+            HDFC Bank Millennia Credit Card
+            Card Ending 3311
+            Payment Due Date: 05 Nov 2026
+            Total Dues: Rs. 4,200.00
+        """.trimIndent()
+        val partialPrefill = StatementSync.extractCardPrefill(partialDueOnlyText, detectedIssuer = "Other")
+        assertEquals("HDFC Bank", partialPrefill.issuer)
+        assertEquals("3311", partialPrefill.last4)
+        assertEquals(LocalDate.of(2026, 11, 5).toEpochDay(), partialPrefill.dueEpochDay)
+        assertEquals(420_000L, partialPrefill.totalDuePaise)
+    }
 }
