@@ -438,6 +438,74 @@ object StatementSync {
         }
     }
 
+    /** Re-runs parsing for a duplicate PDF after the user explicitly confirms replacement. */
+    suspend fun reprocessDuplicate(context: Context, key: String): Outcome = mutex.withLock {
+        withContext(Dispatchers.IO) {
+            val app = CardsApp.from(context)
+            val ledger = app.repo.ledger
+            val pending = ledger.pendingPdf(key)
+                ?: run {
+                    ledger.dropPdf(key)
+                    return@withContext Outcome("error", "The PDF is no longer available. Please upload it again.")
+                }
+            val hash = Pdf.sha256(pending.bytes)
+            val existing = ledger.statementByHash(hash)
+                ?: run {
+                    ledger.dropPdf(key)
+                    return@withContext Outcome("error", "The existing statement could not be found.")
+                }
+            val card = app.repo.cardOnce(existing.cardId)?.takeIf { it.isCredit }
+                ?: run {
+                    ledger.dropPdf(key)
+                    return@withContext Outcome("error", "The card for this statement is no longer available.")
+                }
+            val cards = (app.repo.activeCards() + card).distinctBy { it.id }
+
+            Pdf.init(context)
+            ledger.ensureSeeded()
+            val source = ledger.profileSourceOnce()
+            val profile = if (
+                ledger.profileRequiresAuth(source) &&
+                runCatching { ledger.profileOrThrow(source) }.isFailure
+            ) {
+                PdfProfile()
+            } else {
+                ledger.profile(source)
+            }
+            val mail = MailPdf(
+                key = key,
+                msgId = existing.sourceMsgId,
+                fileName = pending.fileName,
+                from = "",
+                receivedAt = System.currentTimeMillis(),
+                subject = pending.fileName,
+                bytes = pending.bytes,
+            )
+            try {
+                processOne(
+                    context = context,
+                    ledger = ledger,
+                    cards = cards,
+                    profile = profile,
+                    mail = mail,
+                    forceCard = card,
+                    allowOldStatement = true,
+                    interactive = true,
+                    notifyImmediately = true,
+                    replaceExistingStatementId = existing.id,
+                ).outcome
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                ledger.dropPdf(key)
+                Outcome("error", "The statement could not be reprocessed. Please review the saved statement.")
+            } catch (_: OutOfMemoryError) {
+                ledger.dropPdf(key)
+                Outcome("error", "The PDF is too large to reprocess. Please review the saved statement.")
+            }
+        }
+    }
+
     private data class ProcessResult(val outcome: Outcome, val card: Card? = null, val statement: Statement? = null)
 
     /**
@@ -480,6 +548,7 @@ object StatementSync {
         allowOldStatement: Boolean = false,
         interactive: Boolean = mail.key.startsWith("file:"),
         notifyImmediately: Boolean = true,
+        replaceExistingStatementId: Long? = null,
     ): ProcessResult {
         suspend fun done(
             outcome: String,
@@ -523,8 +592,13 @@ object StatementSync {
 
         val hash = Pdf.sha256(mail.bytes)
         val existingByHash = ledger.statementByHash(hash)
-        if (existingByHash != null && cards.any { it.id == existingByHash.cardId }) {
-            return done("duplicate", "Already imported", "This statement is already there.")
+        if (existingByHash != null && existingByHash.id != replaceExistingStatementId) {
+            return done(
+                "duplicate_reprocess",
+                "Already imported; reprocess is available.",
+                "This PDF was already imported. Reprocess it with the updated parser?",
+                keep = true,
+            )
         }
 
         // A card you picked for this sender before wins over guessing by bank.
@@ -681,13 +755,17 @@ object StatementSync {
         val parsed = Parsers.mergeWithEmailSummary(parser.parse(text, received, pages), emailSummary, text)
 
         val cardStatements = ledger.statementsOnce().filter { it.cardId == card.id }
-        val dup = findDuplicateStatement(
-            statements = cardStatements,
-            fileHash = hash,
-            cardId = card.id,
-            statementEpochDay = parsed.statementDate?.toEpochDay(),
-            totalDuePaise = parsed.totalDuePaise,
-        )
+        val dup = if (replaceExistingStatementId == null) {
+            findDuplicateStatement(
+                statements = cardStatements,
+                fileHash = hash,
+                cardId = card.id,
+                statementEpochDay = parsed.statementDate?.toEpochDay(),
+                totalDuePaise = parsed.totalDuePaise,
+            )
+        } else {
+            null
+        }
         if (dup != null) {
             return done("duplicate", "Already imported", "This statement is already there.")
         }
@@ -715,7 +793,7 @@ object StatementSync {
 
         val saved = ledger.importStatement(
             card, parsed, java.time.Instant.ofEpochMilli(mail.receivedAt).atZone(java.time.ZoneId.systemDefault()).toLocalDate().toEpochDay(),
-            mail.msgId, hash, parser.name, text,
+            mail.msgId, hash, parser.name, text, replaceExistingId = replaceExistingStatementId,
         )
 
         ledger.syncCardsWithLatestStatements(listOf(card.id))

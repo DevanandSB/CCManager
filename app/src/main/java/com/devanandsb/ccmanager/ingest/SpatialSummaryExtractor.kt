@@ -23,6 +23,7 @@ data class PageLayout(
     val spans: List<TextSpan>,
     val boxes: List<RegionBox> = emptyList(),
     val tables: List<CvTableGrid> = emptyList(),
+    val hasEmbeddedImages: Boolean = false,
 )
 
 /** Raw positioned glyph used by both Android PdfBox and JVM PdfBox to build clean [TextSpan] cells. */
@@ -120,6 +121,7 @@ data class SpatialSummary(
     val chargesPaise: Long? = null,
     val paymentsPaise: Long? = null,
     val creditLimitPaise: Long? = null,
+    val creditLimitCandidatesPaise: List<Long> = emptyList(),
     val availableCreditPaise: Long? = null,
     val cashLimitPaise: Long? = null,
     val availableCashPaise: Long? = null,
@@ -224,9 +226,11 @@ object SpatialSummaryExtractor {
         val cashLimitLabels = listOf("cash limit (including cash)", "total cash limit", "cash limit")
         val availCashLabels = listOf("available cash (including cash)", "available cash limit", "available cash")
 
-        val creditLimit = nonIllusByPage.firstNotNullOfOrNull { rows ->
-            extractFieldAmounts(rows.flatten(), rows, limitLabels, allowLimitLabels = true).firstOrNull { it >= 100_000L }
-        }
+        val creditLimitCandidates = nonIllusByPage
+            .flatMap { rows -> extractFieldAmounts(rows.flatten(), rows, limitLabels, allowLimitLabels = true) }
+            .filter { it >= 100_000L }
+            .distinct()
+        val creditLimit = creditLimitCandidates.singleOrNull()
         val availCredit = extractFieldAmounts(p1Spans, p1Rows, availCreditLabels, allowLimitLabels = true).firstOrNull()
         val cashLimit = extractFieldAmounts(p1Spans, p1Rows, cashLimitLabels, allowLimitLabels = true).firstOrNull()
         val availCash = extractFieldAmounts(p1Spans, p1Rows, availCashLabels, allowLimitLabels = true).firstOrNull()
@@ -281,6 +285,7 @@ object SpatialSummaryExtractor {
             chargesPaise = chargesCands.firstOrNull()?.let(::abs) ?: eq?.chargesPaise,
             paymentsPaise = paymentsCands.firstOrNull()?.let(::abs) ?: eq?.paymentsPaise,
             creditLimitPaise = creditLimit,
+            creditLimitCandidatesPaise = creditLimitCandidates,
             availableCreditPaise = availCredit,
             cashLimitPaise = cashLimit,
             availableCashPaise = availCash,

@@ -132,7 +132,7 @@ interface LedgerDao {
     suspend fun upsertLog(l: ImportLog)
 
     /** Addresses that have actually sent us statements: searched first next time. */
-    @Query("SELECT DISTINCT sender FROM import_log WHERE outcome IN ('imported', 'needs_review', 'duplicate', 'locked', 'unmatched') AND sender LIKE '%@%'")
+    @Query("SELECT DISTINCT sender FROM import_log WHERE outcome IN ('imported', 'needs_review', 'duplicate', 'duplicate_reprocess', 'locked', 'unmatched') AND sender LIKE '%@%'")
     suspend fun statementSenders(): List<String>
 
     @Query("UPDATE import_log SET outcome = 'dismissed' WHERE `key` = :key")
@@ -172,6 +172,13 @@ interface LedgerDao {
     suspend fun replaceStatementLines(statementId: Long, lines: List<Txn>): Int {
         deleteTxnsFor(statementId)
         return lines.count { insertTxn(it) != -1L }
+    }
+
+    @Transaction
+    suspend fun replaceStatementWithLines(statement: Statement, lines: List<Txn>) {
+        updateStatement(statement)
+        deleteTxnsFor(statement.id)
+        lines.forEach { insertTxn(it.copy(statementId = statement.id)) }
     }
 
     // Card tags (separate from transaction categories)

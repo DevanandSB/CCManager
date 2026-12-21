@@ -68,16 +68,17 @@ class StatementParserRepositoryImpl(
                             }
 
                             is PdfExtractionOutput.Blocks -> {
+                                val candidate = MlKitOcrFallbackExtractor.mergeHybridPages(vectorOut, ocrOut)
                                 val vectorAlnum = vectorOut.rawText.count { it.isLetterOrDigit() }
-                                val ocrAlnum = ocrOut.rawText.count { it.isLetterOrDigit() }
+                                val ocrAlnum = candidate.rawText.count { it.isLetterOrDigit() }
                                 when {
-                                    ocrOut.blocks.isEmpty() && vectorOut.blocks.isEmpty() -> {
+                                    candidate.blocks.isEmpty() && vectorOut.blocks.isEmpty() -> {
                                         return@withContext ParseOutcome.Failure(
                                             "No readable text was detected in this PDF.",
                                         )
                                     }
-                                    ocrAlnum > vectorAlnum || !p1HasDigits -> {
-                                        ExtractionEngine.MLKIT_OCR to ocrOut
+                                    ocrAlnum > vectorAlnum || !p1HasDigits || MlKitOcrFallbackExtractor.isTextGarbled(vectorOut.rawText) -> {
+                                        ExtractionEngine.MLKIT_OCR to candidate
                                     }
                                     else -> {
                                         ExtractionEngine.PDFBOX_VECTOR to vectorOut
@@ -98,17 +99,20 @@ class StatementParserRepositoryImpl(
                     (bestResult.summary.totalAmountDue ?: BigDecimal.ZERO) > BigDecimal.ZERO
                 val mismatchWithSparsePages = !bestResult.isMathVerified &&
                     bestResult.discrepancyAmount > BigDecimal("2.00") &&
-                    hasSparseLaterPages(extracted)
-                if (noTxnsDespiteDue || mismatchWithSparsePages) {
+                    (hasSparseLaterPages(extracted) || hasEmbeddedImagePagesAfterFirst(extracted))
+                val isGarbledFallbackNeeded = !bestResult.isMathVerified && MlKitOcrFallbackExtractor.isTextGarbled(extracted.rawText)
+                if (noTxnsDespiteDue || mismatchWithSparsePages || isGarbledFallbackNeeded) {
                     val ocrOut = mlKitOcrExtractor.extract(uri, password)
                     if (ocrOut is PdfExtractionOutput.Blocks && ocrOut.blocks.isNotEmpty()) {
-                        val ocrResult = runPipeline(ExtractionEngine.MLKIT_OCR, ocrOut)
+                        val candidate = MlKitOcrFallbackExtractor.mergeHybridPages(extracted, ocrOut)
+                        val ocrResult = runPipeline(ExtractionEngine.MLKIT_OCR, candidate)
                         val ocrHasTxns = ocrResult.transactions.isNotEmpty()
                         val vecDiscrepancy = bestResult.discrepancyAmount
                         val ocrDiscrepancy = ocrResult.discrepancyAmount
                         if ((noTxnsDespiteDue && ocrHasTxns) ||
                             (ocrHasTxns && ocrResult.isMathVerified) ||
-                            (ocrHasTxns && ocrDiscrepancy < vecDiscrepancy)
+                            (ocrHasTxns && ocrDiscrepancy < vecDiscrepancy) ||
+                            isGarbledFallbackNeeded
                         ) {
                             bestEngine = ExtractionEngine.MLKIT_OCR
                             bestResult = ocrResult
@@ -179,4 +183,7 @@ class StatementParserRepositoryImpl(
             byPage[pageNo].orEmpty().sumOf { it.text.length } < 45
         }
     }
+
+    private fun hasEmbeddedImagePagesAfterFirst(extracted: PdfExtractionOutput.Blocks): Boolean =
+        extracted.pageGeometries.any { it.page > 1 && it.hasEmbeddedImages }
 }

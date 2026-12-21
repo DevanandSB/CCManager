@@ -52,4 +52,5 @@ data class PageGeometry(
     val page: Int,
     val boxes: List<RegionBox> = emptyList(),
     val tables: List<CvTableGrid> = emptyList(),
+    val hasEmbeddedImages: Boolean = false,
 )

@@ -111,11 +111,16 @@ android {
         if (storeFilePath != null && storePass != null && alias != null && keyPass != null &&
             !isWeakSigningSecret(storePass) && !isWeakSigningSecret(keyPass)
         ) {
-            create("release") {
-                storeFile = rootProject.file(storeFilePath)
-                storePassword = storePass
-                keyAlias = alias
-                keyPassword = keyPass
+            val ksFile = rootProject.file(storeFilePath)
+            if (ksFile.isFile) {
+                create("release") {
+                    storeFile = ksFile
+                    storePassword = storePass
+                    keyAlias = alias
+                    keyPassword = keyPass
+                    enableV1Signing = true
+                    enableV2Signing = true
+                }
             }
         }
     }
@@ -125,11 +130,11 @@ android {
             isMinifyEnabled = false
             isShrinkResources = false
             signingConfig = signingConfigs.findByName("release")
-            // Every phone from the last several years is arm64; this drops ~3 copies of SQLCipher.
-            ndk { abiFilters += "arm64-v8a" }
+            ndk { abiFilters += setOf("arm64-v8a", "x86_64", "armeabi-v7a", "x86") }
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
         debug {
+            signingConfig = signingConfigs.getByName("debug")
         }
     }
 
@@ -195,11 +200,11 @@ dependencies {
     implementation("com.sun.mail:android-activation:1.6.7")
     implementation("com.tom-roush:pdfbox-android:2.0.27.0")
 
-    // On-device camera & unbundled offline ML Kit OCR (Play Services pre-fetches OCR model on install).
+    // On-device camera and bundled ML Kit OCR model; recognition works without a Play Services download.
     implementation("androidx.camera:camera-camera2:1.4.2")
     implementation("androidx.camera:camera-lifecycle:1.4.2")
     implementation("androidx.camera:camera-view:1.4.2")
-    implementation("com.google.android.gms:play-services-mlkit-text-recognition:19.0.2")
+    implementation("com.google.mlkit:text-recognition:16.0.1")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.apache.pdfbox:pdfbox:2.0.27")

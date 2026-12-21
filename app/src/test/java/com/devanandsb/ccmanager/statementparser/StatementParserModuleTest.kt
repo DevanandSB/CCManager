@@ -3,12 +3,14 @@ package com.devanandsb.ccmanager.statementparser
 import com.devanandsb.ccmanager.statementparser.data.cv.TinyCvTableDetector
 import com.devanandsb.ccmanager.statementparser.data.extractor.MlKitOcrFallbackExtractor
 import com.devanandsb.ccmanager.statementparser.data.extractor.PdfBoxCoordinateExtractor
+import com.devanandsb.ccmanager.statementparser.data.extractor.PdfExtractionOutput
 import com.devanandsb.ccmanager.statementparser.data.parser.BankPluginRegistry
 import com.devanandsb.ccmanager.statementparser.data.parser.DynamicColumnDetector
 import com.devanandsb.ccmanager.statementparser.data.parser.SummaryAndMathVerifier
 import com.devanandsb.ccmanager.statementparser.data.parser.TransactionRowParser
 import com.devanandsb.ccmanager.statementparser.domain.model.ExtractionEngine
 import com.devanandsb.ccmanager.statementparser.domain.model.ParsedStatementResult
+import com.devanandsb.ccmanager.statementparser.domain.model.PageGeometry
 import com.devanandsb.ccmanager.statementparser.domain.model.StatementSummary
 import com.devanandsb.ccmanager.statementparser.domain.model.StatementTransaction
 import com.devanandsb.ccmanager.statementparser.domain.model.TextBlock
@@ -161,6 +163,44 @@ class StatementParserModuleTest {
             isMathVerified = math.isMathVerified,
             discrepancyAmount = math.discrepancyAmount,
         )
+    }
+
+    @Test
+    fun hybridOcrRecoveryKeepsVectorSummaryAndReplacesOnlySparseImagePages() {
+        val vector = PdfExtractionOutput.Blocks(
+            blocks = listOf(
+                TextBlock("Total Amount Due ₹12,345.00", 30, 80, 210, 1),
+                TextBlock(
+                    "Page 2 Transaction summary heading with sparse vector text but rasterized table rows",
+                    100, 820, 330, 2,
+                ),
+            ),
+            rows = emptyList(),
+            rawText = "Total Amount Due ₹12,345.00\nPage 2 Transaction summary heading with sparse vector text but rasterized table rows",
+            pageCount = 2,
+            pageGeometries = listOf(
+                PageGeometry(page = 1),
+                PageGeometry(page = 2, hasEmbeddedImages = true),
+            ),
+        )
+        val ocr = PdfExtractionOutput.Blocks(
+            blocks = listOf(
+                TextBlock("OCR summary misread", 30, 80, 140, 1),
+                TextBlock("12/11/2026", 30, 160, 70, 2),
+                TextBlock("GROCERY STORE", 130, 160, 130, 2),
+                TextBlock("1,250.00 Dr", 450, 160, 80, 2),
+            ),
+            rows = emptyList(),
+            rawText = "OCR summary misread\n12/11/2026 GROCERY STORE 1,250.00 Dr",
+            pageCount = 2,
+        )
+
+        val merged = MlKitOcrFallbackExtractor.mergeHybridPages(vector, ocr)
+
+        assertTrue(merged.blocks.any { it.page == 1 && it.text == "Total Amount Due ₹12,345.00" })
+        assertFalse(merged.blocks.any { it.page == 1 && it.text == "OCR summary misread" })
+        assertTrue(merged.blocks.any { it.page == 2 && it.text == "GROCERY STORE" })
+        assertEquals(true, merged.pageGeometries.first { it.page == 2 }.hasEmbeddedImages)
     }
 
     @Test
@@ -349,6 +389,17 @@ class StatementParserModuleTest {
     }
 
     @Test
+    fun mathVerificationRequiresAnExtractedSummaryAmountToCompare() {
+        val txns = listOf(
+            StatementTransaction("2026-11-05", "CARD PAYMENT", BigDecimal("1250.00"), TransactionType.DEBIT, 1),
+        )
+
+        val outcome = verifier.verifyMath(StatementSummary(), txns)
+
+        assertFalse(outcome.isMathVerified)
+    }
+
+    @Test
     fun bankPluginRegistryParsesHeaderlessGenericFallback() {
         val rows = PdfBoxCoordinateExtractor.groupBlocksIntoRows(
             listOf(
@@ -449,6 +500,7 @@ class StatementParserModuleTest {
         assertEquals("₹950.00", MlKitOcrFallbackExtractor.normalizeOcrChunk("₹ 950 . 00"))
         assertTrue(MlKitOcrFallbackExtractor.needsOcrFallback("", 0, page1HasAmountsOrDates = false))
         assertTrue(MlKitOcrFallbackExtractor.needsOcrFallback("Statement Summary", 4, page1HasAmountsOrDates = false))
+        assertTrue(MlKitOcrFallbackExtractor.needsOcrFallback("Total Amount Due ``B,FJJJ.C.CGG", 20, page1HasAmountsOrDates = true))
         assertFalse(MlKitOcrFallbackExtractor.needsOcrFallback("Total Amount Due Rs. 1,250.00 Payment Due Date 10/12/2026 ".repeat(3), 40, page1HasAmountsOrDates = true))
     }
 

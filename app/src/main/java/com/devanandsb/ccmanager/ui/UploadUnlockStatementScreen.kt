@@ -80,7 +80,7 @@ fun UploadUnlockStatementScreen(
             }
             busy = false
             when {
-                outcome.statementId != null || outcome.code in setOf("duplicate", "confirm_card_match", "card_not_in_app", "confirm_old_statement") ->
+                outcome.statementId != null || outcome.code in setOf("duplicate", "duplicate_reprocess", "confirm_card_match", "card_not_in_app", "confirm_old_statement") ->
                     onImported(outcome)
                 outcome.code == "locked" -> {
                     error = "Incorrect password. Please try again."

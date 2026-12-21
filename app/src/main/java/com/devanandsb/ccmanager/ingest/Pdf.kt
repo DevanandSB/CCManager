@@ -9,7 +9,6 @@ import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.PDPage
 import com.tom_roush.pdfbox.pdmodel.encryption.InvalidPasswordException
-import com.tom_roush.pdfbox.pdmodel.graphics.image.PDImageXObject
 import com.tom_roush.pdfbox.text.PDFTextStripper
 import com.tom_roush.pdfbox.text.TextPosition
 import java.security.MessageDigest
@@ -71,6 +70,7 @@ object Pdf {
                                 spans = taggedSpans,
                                 boxes = geo.boxes,
                                 tables = geo.tables,
+                                hasEmbeddedImages = geo.hasEmbeddedImages,
                             )
                         }
                     }
@@ -108,7 +108,8 @@ object Pdf {
                 (Text.signedHeaderAmounts(s.text).isNotEmpty() || Text.dateTokens(s.text).isNotEmpty())
         }
         val spanCount = vectorResult.pages.sumOf { it.spans.size }
-        val hasHybridImagePages = detectHybridImagePagesWithoutText(bytes, candidates, vectorResult.pages)
+        val hybridImagePages = detectHybridImagePagesWithoutText(vectorResult.pages)
+        val hasHybridImagePages = hybridImagePages.isNotEmpty()
         if (!hasHybridImagePages && !MlKitOcrFallbackExtractor.needsOcrFallback(vectorResult.text, spanCount, p1HasData)) {
             return vectorResult
         }
@@ -120,7 +121,12 @@ object Pdf {
                 val vecAlnum = vectorResult.text.count { it.isLetterOrDigit() }
                 val ocrAlnum = ocrOut.rawText.count { it.isLetterOrDigit() }
                 if (ocrOut.blocks.isNotEmpty() && (ocrAlnum > vecAlnum || !p1HasData || hasHybridImagePages)) {
-                    Result.Text(ocrOut.rawText, MlKitOcrFallbackExtractor.toPageLayouts(ocrOut))
+                    val ocrPages = MlKitOcrFallbackExtractor.toPageLayouts(ocrOut)
+                    if (hasHybridImagePages) {
+                        mergeHybridOcrPages(vectorResult, ocrOut, ocrPages, hybridImagePages)
+                    } else {
+                        Result.Text(ocrOut.rawText, ocrPages)
+                    }
                 } else {
                     vectorResult
                 }
@@ -131,27 +137,45 @@ object Pdf {
     }
 
     private fun detectHybridImagePagesWithoutText(
-        bytes: ByteArray,
-        candidates: List<String>,
         pages: List<PageLayout>,
-    ): Boolean {
-        val sparsePages = pages.filter { p -> p.spans.sumOf { it.text.length } < 45 }.map { it.page }.toSet()
-        if (sparsePages.isEmpty()) return false
-        for (pw in (listOf("") + candidates).distinct()) {
-            val hit = runCatching {
-                PDDocument.load(bytes, pw).use { doc ->
-                    sparsePages.any { pageNo ->
-                        val page = doc.getPage((pageNo - 1).coerceIn(0, doc.numberOfPages - 1))
-                        val res = page.resources ?: return@any false
-                        res.xObjectNames.any { name ->
-                            runCatching { res.getXObject(name) is PDImageXObject }.getOrDefault(false)
-                        }
-                    }
-                }
-            }.getOrNull()
-            if (hit != null) return hit
+    ): Set<Int> = pages.asSequence()
+        .filter {
+            it.page > 1 &&
+                it.hasEmbeddedImages &&
+                it.spans.sumOf { span -> span.text.length } <
+                    MlKitOcrFallbackExtractor.HYBRID_PAGE_VECTOR_TEXT_LIMIT
         }
-        return false
+        .map { it.page }
+        .toSet()
+
+    private fun mergeHybridOcrPages(
+        vectorResult: Result.Text,
+        ocrOut: PdfExtractionOutput.Blocks,
+        ocrPages: List<PageLayout>,
+        hybridImagePages: Set<Int>,
+    ): Result.Text {
+        val ocrByPage = ocrPages.associateBy { it.page }
+        val mergedPages = vectorResult.pages.map { vectorPage ->
+            val ocrPage = ocrByPage[vectorPage.page]
+            if (vectorPage.page in hybridImagePages && ocrPage != null && ocrPage.spans.isNotEmpty()) {
+                ocrPage.copy(hasEmbeddedImages = true)
+            } else {
+                vectorPage
+            }
+        }
+        val recoveredText = ocrOut.blocks
+            .filter { it.page in hybridImagePages }
+            .groupBy { it.page }
+            .toSortedMap()
+            .values
+            .flatten()
+            .joinToString("\n") { it.text }
+        val combinedText = if (recoveredText.isBlank()) {
+            vectorResult.text
+        } else {
+            "${vectorResult.text.trimEnd()}\n$recoveredText"
+        }
+        return Result.Text(combinedText, mergedPages)
     }
 
     fun sha256(bytes: ByteArray): String =

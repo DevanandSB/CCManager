@@ -493,7 +493,7 @@ private fun RecentImports(
     var expanded by rememberSaveable { mutableStateOf(false) }
     val cardById = remember(cards) { cards.associateBy { it.id } }
     val stmtById = remember(statements) { statements.associateBy { it.id } }
-    val quiet = setOf("duplicate", "dismissed", "not_in_wallet")
+    val quiet = setOf("duplicate", "duplicate_reprocess", "dismissed", "not_in_wallet")
     val relevant = (if (showAll) log else log.filter { it.outcome !in quiet && it.outcome !in FIXABLE }).take(60)
     val shown = if (expanded) relevant else relevant.take(RECENT_PREVIEW)
     val hidden = log.count { it.outcome in quiet }
@@ -535,7 +535,7 @@ private fun RecentImports(
                                     when (e.outcome) {
                                         "imported" -> UrgencyLevel.Good
                                         "needs_review" -> UrgencyLevel.Warning
-                                        "duplicate", "dismissed" -> UrgencyLevel.Neutral
+                                        "duplicate", "duplicate_reprocess", "dismissed" -> UrgencyLevel.Neutral
                                         else -> UrgencyLevel.Urgent
                                     },
                                 )
@@ -787,7 +787,7 @@ private fun AccountEditorRow(
 private fun outcomeLabel(o: String) = when (o) {
     "imported" -> "Imported"
     "needs_review" -> "Review"
-    "duplicate" -> "Duplicate"
+    "duplicate", "duplicate_reprocess" -> "Duplicate"
     "not_in_wallet" -> "Not in wallet"
     "dismissed" -> "Skipped"
     "locked" -> "Locked"

@@ -36,6 +36,7 @@ object PdfVectorGeometryExtractor {
         val hLines = mutableListOf<TinyCvTableDetector.HLine>()
         val vLines = mutableListOf<TinyCvTableDetector.VLine>()
         val rects = mutableListOf<TinyCvTableDetector.RawRect>()
+        var hasEmbeddedImages = false
 
         val engine = object : PDFGraphicsStreamEngine(page) {
             private val pendingSegs = mutableListOf<FloatArray>() // [x1, y1, x2, y2]
@@ -111,7 +112,9 @@ object PdfVectorGeometryExtractor {
                 // Clipping uses the pending path; keep it only if stroked/filled later.
             }
 
-            override fun drawImage(pdImage: PDImage) = Unit
+            override fun drawImage(pdImage: PDImage) {
+                hasEmbeddedImages = true
+            }
             override fun shadingFill(shadingName: COSName) = Unit
 
             private fun isWhiteNonStrokingFill(): Boolean {
@@ -194,6 +197,6 @@ object PdfVectorGeometryExtractor {
             rawHLines = hLines,
             rawVLines = vLines,
             rawRects = rects,
-        )
+        ).copy(hasEmbeddedImages = hasEmbeddedImages)
     }
 }

@@ -340,7 +340,8 @@ class DynamicColumnDetector {
         if (normalizedCell == term) return true
         if (normalizedCell.startsWith("$term ") || normalizedCell.startsWith("$term(")) return true
         val escaped = Regex.escape(term)
-        return Regex("(^|\\b)$escaped($|\\b|\\(|\\.)").containsMatchIn(normalizedCell)
+        // Match if the term is an independent word, or if it is immediately followed by a non-letter (like a number footnote 'Date1')
+        return Regex("(^|\\b|[^a-z])$escaped($|[^a-z])").containsMatchIn(normalizedCell)
     }
 
     companion object {

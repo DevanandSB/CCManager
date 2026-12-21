@@ -139,7 +139,9 @@ open class LabelParser(
         }
 
         val finalOpening = spatial.openingPaise ?: textParsed.openingPaise
-        val finalLimit = spatial.creditLimitPaise ?: textParsed.creditLimitPaise
+        val finalLimit = (spatial.creditLimitCandidatesPaise + listOfNotNull(textParsed.creditLimitPaise))
+            .distinct()
+            .singleOrNull()
         val summaryTotal = if (finalOpening != null && spatial.purchasesPaise != null) {
             finalOpening +
                 (spatial.purchasesPaise ?: 0L) +
@@ -1213,6 +1215,7 @@ object Text {
      * "Available" limits alone are never taken, and page-2 illustrative examples are skipped.
      */
     fun creditLimit(lines: List<String>): Long? {
+        val candidates = linkedSetOf<Long>()
         val illustrationIdx = lines.indices.drop(8).firstOrNull { idx ->
             val ll = lines[idx].lowercase()
             ll.contains("illustrative example") || ll.contains("sample calculation") ||
@@ -1244,17 +1247,26 @@ object Text {
                 .mapNotNull { after.lowercase().indexOf(it).takeIf { idx -> idx >= 0 } }
                 .minOrNull()
             val slice = (cut?.let { after.substring(0, it) } ?: after).trim()
-            amounts(slice).firstOrNull()?.let { return paise(it) }
-            wholeRupeeInSlice(slice)?.let { return paise(it) }
+            val inlineAmount = amounts(slice).firstOrNull() ?: wholeRupeeInSlice(slice)
+            if (inlineAmount != null) {
+                paise(inlineAmount)?.let(candidates::add)
+                continue
+            }
 
+            var adjacentFound = false
             for (off in 1..2) {
                 if (i + off >= illustrationIdx) continue
                 val cand = lines.getOrNull(i + off) ?: continue
                 val cl = cand.lowercase()
                 if (cl.contains("available") || cl.contains("credit limit") || cl.contains("cash limit")) continue
-                amounts(cand).firstOrNull()?.let { return paise(it) }
-                wholeRupeeInSlice(cand)?.let { return paise(it) }
+                val value = amounts(cand).firstOrNull() ?: wholeRupeeInSlice(cand)
+                if (value != null) {
+                    paise(value)?.let(candidates::add)
+                    adjacentFound = true
+                    break
+                }
             }
+            if (adjacentFound) continue
 
             // Multi-column horizontal row or stacked vertical limit block (up to 4 header lines followed by values)
             val headerSkip = (1..4).takeWhile { off ->
@@ -1266,14 +1278,20 @@ object Text {
                 val row = lines[rowIdx]
                 val toks = mergeCurrencyPrefixes(row.split(' ').filter { it.isNotBlank() })
                 val vals = toks.mapNotNull { MONEY_TOKEN.matchEntire(it)?.groupValues?.get(1) }
-                if (vals.size >= 2 && vals.size == toks.size) return paise(vals.first())
+                if (vals.size >= 2 && vals.size == toks.size) {
+                    paise(vals.first())?.let(candidates::add)
+                    break
+                }
                 if (rowIdx == valueStart && vals.size == 1 && toks.size == 1 && !low.substring(0, kwMatch.range.first).contains("available")) {
                     val v = paise(vals.first())
-                    if (v != null && v >= 100_000L) return v
+                    if (v != null && v >= 100_000L) {
+                        candidates += v
+                        break
+                    }
                 }
             }
         }
-        return null
+        return candidates.singleOrNull()
     }
 
     private fun mergeCurrencyPrefixes(toks: List<String>): List<String> {
@@ -1573,29 +1591,39 @@ class IciciParser : LabelParser(
 
     private fun findIciciCreditLimit(lines: List<String>, fields: HeaderFields): Long? {
         Text.creditLimit(lines)?.let { return it }
-        fields.amountHits(listOf("total credit limit", "credit limit (including cash)", "credit limit"))
+        val fieldCandidates = fields.amountHits(listOf("total credit limit", "credit limit (including cash)", "credit limit"))
             .filter { !it.inIllustration && it.paise >= 100_000L }
-            .firstOrNull()?.paise?.let { return it }
+            .map { it.paise }
+            .distinct()
+        if (fieldCandidates.size == 1) return fieldCandidates.single()
+        if (fieldCandidates.size > 1) return null
         val limitStopIdx = lines.indices.drop(8).firstOrNull { idx ->
             val ll = lines[idx].lowercase()
             ll.contains("illustrative example") || ll.contains("sample calculation") ||
                 ll.contains("how minimum amount due is calculated") || ll.contains("key fact statement")
         } ?: lines.size
+        val candidates = linkedSetOf<Long>()
         for (i in 0 until limitStopIdx) {
             val l = lines[i]
             val low = l.lowercase()
             if ((low.contains("credit limit") && !low.contains("available credit limit")) || low.contains("cr_limit")) {
                 val inline = Text.signedHeaderAmounts(l).firstNotNullOfOrNull { Text.paise(it) }
-                if (inline != null && inline >= 100_000L) return inline
+                if (inline != null && inline >= 100_000L) {
+                    candidates += inline
+                    continue
+                }
                 for (off in 1..3) {
                     if (i + off >= limitStopIdx) continue
                     val next = lines.getOrNull(i + off) ?: continue
                     val v = Text.signedHeaderAmounts(next).firstNotNullOfOrNull { Text.paise(it) }
-                    if (v != null && v >= 100_000L) return v
+                    if (v != null && v >= 100_000L) {
+                        candidates += v
+                        break
+                    }
                 }
             }
         }
-        return null
+        return candidates.singleOrNull()
     }
 
     private fun findIciciAvailableCredit(lines: List<String>, fields: HeaderFields): Long? {
@@ -1733,7 +1761,8 @@ object Parsers {
         if (p.lines.isEmpty() && p.totalDuePaise != 0L && p.totalDuePaise != p.openingPaise) {
             return Validation(false, "No transaction lines found")
         }
-        val opening = p.openingPaise ?: return Validation(true, "")
+        val opening = p.openingPaise
+            ?: return Validation(false, "Couldn't verify total against an opening balance")
         val computed = opening + p.debits - p.credits
         val diff = computed - p.totalDuePaise
         return if (abs(diff) <= 100) Validation(true, "")

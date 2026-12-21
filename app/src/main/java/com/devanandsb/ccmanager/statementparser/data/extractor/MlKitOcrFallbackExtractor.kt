@@ -14,8 +14,6 @@ import com.devanandsb.ccmanager.statementparser.data.cv.TinyCvTableDetector
 import com.devanandsb.ccmanager.statementparser.domain.model.PageGeometry
 import com.devanandsb.ccmanager.statementparser.domain.model.RegionBox
 import com.devanandsb.ccmanager.statementparser.domain.model.TextBlock
-import com.google.android.gms.common.moduleinstall.ModuleInstall
-import com.google.android.gms.common.moduleinstall.ModuleInstallRequest
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.Text
 import com.google.mlkit.vision.text.TextRecognition
@@ -26,10 +24,8 @@ import com.tom_roush.pdfbox.pdmodel.encryption.InvalidPasswordException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import kotlin.math.roundToInt
-import kotlin.time.Duration.Companion.seconds
 
 /**
  * 100% offline hybrid CV + ML Kit OCR fallback used automatically when PDFBox finds zero,
@@ -77,7 +73,6 @@ class MlKitOcrFallbackExtractor(
                 pfd = ParcelFileDescriptor.open(tempPdfFile, ParcelFileDescriptor.MODE_READ_ONLY)
                 val renderer = PdfRenderer(pfd)
                 val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
-                ensureOcrModuleReady(recognizer)
 
                 val allBlocks = mutableListOf<TextBlock>()
                 val pageGeometries = mutableListOf<PageGeometry>()
@@ -87,8 +82,7 @@ class MlKitOcrFallbackExtractor(
                 try {
                     renderer.use { pdfRenderer ->
                         pageCount = pdfRenderer.pageCount
-                        val pagesToOcr = minOf(pageCount, MAX_OCR_PAGES)
-                        for (pageIndex in 0 until pagesToOcr) {
+                        for (pageIndex in 0 until pageCount) {
                             val pageNo = pageIndex + 1
                             pdfRenderer.openPage(pageIndex).use { page ->
                                 val maxDim = maxOf(page.width, page.height).coerceAtLeast(1)
@@ -239,19 +233,6 @@ class MlKitOcrFallbackExtractor(
         return extra
     }
 
-    private suspend fun ensureOcrModuleReady(recognizer: TextRecognizer) {
-        withTimeoutOrNull(12.seconds) {
-            runCatching {
-                val client = ModuleInstall.getClient(context.applicationContext)
-                val availability = client.areModulesAvailable(recognizer).await()
-                if (!availability.areModulesAvailable()) {
-                    val req = ModuleInstallRequest.newBuilder().addApi(recognizer).build()
-                    client.installModules(req).await()
-                }
-            }
-        }
-    }
-
     private fun extractBlocksFromVisionText(
         visionText: Text,
         pageNo: Int,
@@ -368,7 +349,74 @@ class MlKitOcrFallbackExtractor(
         private const val OCR_TMP_DIR = "ocr_tmp"
         private const val TARGET_LONG_EDGE_PX = 2200f
         private const val OCR_Y_TOLERANCE = 7
-        private const val MAX_OCR_PAGES = 16
+        internal const val HYBRID_PAGE_VECTOR_TEXT_LIMIT = 180
+
+        /**
+         * Replaces sparse embedded-image pages with their OCR blocks while retaining vector text
+         * from the rest of the statement, especially the often-vectorized summary on page 1.
+         */
+        fun mergeHybridPages(
+            vector: PdfExtractionOutput.Blocks,
+            ocr: PdfExtractionOutput.Blocks,
+        ): PdfExtractionOutput.Blocks {
+            val vectorTextByPage = vector.blocks.groupBy { it.page }
+            val replacedPages = vector.pageGeometries.asSequence()
+                .filter { pageGeo ->
+                    val pageText = vectorTextByPage[pageGeo.page].orEmpty().joinToString(" ") { it.text }
+                    val isSparseImage = pageGeo.hasEmbeddedImages && pageText.length < HYBRID_PAGE_VECTOR_TEXT_LIMIT
+                    val isGarbled = isTextGarbled(pageText)
+                    isSparseImage || isGarbled || (pageGeo.page == 1 && !pageText.any { it.isDigit() })
+                }
+                .map { it.page }
+                .toSet()
+
+            // If ALL pages are replaced, just return the raw OCR block entirely to avoid vector bleed
+            if (replacedPages.size == vector.pageCount && ocr.blocks.isNotEmpty()) {
+                return ocr
+            }
+            if (replacedPages.isEmpty()) return ocr
+
+            val ocrTextByPage = ocr.blocks.groupBy { it.page }
+            val successfullyReplacedPages = replacedPages.filterTo(mutableSetOf()) { !ocrTextByPage[it].isNullOrEmpty() }
+            
+            if (successfullyReplacedPages.size == vector.pageCount && ocr.blocks.isNotEmpty()) {
+                return ocr
+            }
+            if (successfullyReplacedPages.isEmpty()) return vector
+
+            val mergedBlocks = PdfBoxCoordinateExtractor.deduplicateOverlappingBlocks(
+                vector.blocks.filterNot { it.page in successfullyReplacedPages } +
+                    ocr.blocks.filter { it.page in successfullyReplacedPages },
+            )
+            val mergedRows = PdfBoxCoordinateExtractor.groupBlocksIntoRows(
+                mergedBlocks,
+                yTolerance = OCR_Y_TOLERANCE,
+            )
+            val ocrGeometryByPage = ocr.pageGeometries.associateBy { it.page }
+            val vectorGeometryByPage = vector.pageGeometries.associateBy { it.page }
+            val mergedGeometry = (vectorGeometryByPage.keys + successfullyReplacedPages)
+                .sorted()
+                .mapNotNull { pageNo ->
+                    if (pageNo in successfullyReplacedPages) {
+                        ocrGeometryByPage[pageNo]?.copy(
+                            hasEmbeddedImages = vectorGeometryByPage[pageNo]?.hasEmbeddedImages ?: true,
+                        ) ?: vectorGeometryByPage[pageNo]
+                    } else {
+                        vectorGeometryByPage[pageNo]
+                    }
+                }
+            val mergedRawText = mergedRows.joinToString("\n") { row ->
+                row.joinToString(" ") { it.text }
+            }
+
+            return PdfExtractionOutput.Blocks(
+                blocks = mergedBlocks,
+                rows = mergedRows,
+                rawText = mergedRawText,
+                pageCount = maxOf(vector.pageCount, ocr.pageCount),
+                pageGeometries = mergedGeometry,
+            )
+        }
 
         fun purgeOrphanedTempFiles(context: Context) {
             runCatching {
@@ -386,9 +434,35 @@ class MlKitOcrFallbackExtractor(
         )
 
         /**
-         * Determines whether PDFBox vector text should trigger ML Kit offline OCR fallback:
-         * empty, sparse (< 120 alnum chars), broken CMap replacement/PUA glyph garbage, or hybrid
-         * PDFs whose Page 1 has neither numbers nor dates.
+         * Checks if the text has broken character encodings (DRM/Font Obfuscation or PUA garbage).
+         */
+        fun isTextGarbled(rawText: String): Boolean {
+            if (rawText.isBlank()) return false
+            val alnum = rawText.count { it.isLetterOrDigit() }
+            
+            val replacementCount = rawText.count { it == '\uFFFD' }
+            if (replacementCount >= 5) return true
+            
+            // Detect DRM Font Obfuscation (ICICI / SBI): Numbers map to letters.
+            // Example: `B,8K3K3K.K3K3 CR` or ```B,FJJJ.C.CGG` or `BB,EK,KKK.KK`
+            // We require at least one comma and one decimal to avoid matching URLs like "amazon.com"
+            val obfuscationRegex = Regex("(?:[`']*[A-Z0-9]+,)+[A-Z0-9]+\\.[A-Z0-9]+")
+            val obfuscatedMatches = obfuscationRegex.findAll(rawText).count { match -> 
+                match.value.count { it.isLetter() } > 2
+            }
+            // Even a single obfuscated number format is highly suspicious, but 3 guarantees it's DRM
+            if (obfuscatedMatches >= 3) return true
+            
+            val nonPrintableGarbage = rawText.count { ch ->
+                ch.code >= 0xE000 && ch != '\uF8FF' || (ch.isISOControl() && ch != '\n' && ch != '\r' && ch != '\t')
+            }
+            if (nonPrintableGarbage > maxOf(alnum / 4, 10)) return true
+            
+            return false
+        }
+
+        /**
+         * Determines whether PDFBox vector text should trigger ML Kit offline OCR fallback.
          */
         fun needsOcrFallback(
             rawText: String,
@@ -396,33 +470,9 @@ class MlKitOcrFallbackExtractor(
             page1HasAmountsOrDates: Boolean = true,
         ): Boolean {
             if (blockCount == 0 || rawText.isBlank()) return true
-            val alnum = rawText.count { it.isLetterOrDigit() }
-            if (alnum < 120) return true
-            val replacementCount = rawText.count { it == '\uFFFD' }
-            if (replacementCount >= 5) return true
+            if (rawText.count { it.isLetterOrDigit() } < 120) return true
             if (!page1HasAmountsOrDates) return true
-            val nonPrintableGarbage = rawText.count { ch ->
-                ch.code >= 0xE000 && ch != '\uF8FF' || (ch.isISOControl() && ch != '\n' && ch != '\r' && ch != '\t')
-            }
-            return nonPrintableGarbage > alnum / 4
-        }
-
-        /** Pre-warms the Play Services OCR optional module silently in the background. */
-        fun prewarmModuleAsync(context: Context) {
-            val app = runCatching { com.devanandsb.ccmanager.CardsApp.from(context) }.getOrNull()
-            if (app?.prefs?.isNetworkBlocked == true) return
-            runCatching {
-                val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
-                val client = ModuleInstall.getClient(context.applicationContext)
-                client.areModulesAvailable(recognizer).addOnSuccessListener { res ->
-                    if (!res.areModulesAvailable()) {
-                        val req = ModuleInstallRequest.newBuilder().addApi(recognizer).build()
-                        client.installModules(req)
-                    }
-                }.addOnCompleteListener {
-                    runCatching { recognizer.close() }
-                }
-            }
+            return isTextGarbled(rawText)
         }
 
         fun toPageLayouts(output: PdfExtractionOutput.Blocks): List<PageLayout> {
@@ -447,6 +497,7 @@ class MlKitOcrFallbackExtractor(
                     spans = spans,
                     boxes = geo?.boxes.orEmpty(),
                     tables = geo?.tables.orEmpty(),
+                    hasEmbeddedImages = geo?.hasEmbeddedImages ?: false,
                 )
             }
         }

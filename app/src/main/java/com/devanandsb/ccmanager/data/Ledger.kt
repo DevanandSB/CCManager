@@ -415,6 +415,7 @@ class Ledger(private val dao: LedgerDao, private val onCardChanged: suspend (Lon
     /** Stores a parsed statement and its lines. Returns the new statement id. */
     suspend fun importStatement(
         card: Card, parsed: ParsedStatement, fallbackDate: Long, msgId: String, fileHash: String, parser: String, rawText: String,
+        replaceExistingId: Long? = null,
     ): Statement {
         val stmtDay = (parsed.statementDate ?: java.time.LocalDate.ofEpochDay(fallbackDate)).toEpochDay()
         val (fixedOpening, limitNote) = limitChange(card.id, stmtDay, parsed)
@@ -443,7 +444,10 @@ class Ledger(private val dao: LedgerDao, private val onCardChanged: suspend (Lon
         )
         // One transaction: a process killed mid-import must not leave a statement without lines (its file
         // hash would then block re-importing it).
-        val id = dao.insertStatementWithLines(s, lines(null, card.id, parsed))
+        val id = replaceExistingId ?: dao.insertStatementWithLines(s, lines(null, card.id, parsed))
+        if (replaceExistingId != null) {
+            dao.replaceStatementWithLines(s.copy(id = replaceExistingId), lines(replaceExistingId, card.id, parsed))
+        }
         afterStatementChange(card.id)
         return s.copy(id = id)
     }

@@ -63,9 +63,6 @@ class CardsApp : Application() {
             repo.autoTagRuPayCards()
             // Seed BIN table from bundled CSV on first run (no-op once populated).
             BinLookup.seed(this@CardsApp)
-            if (!prefs.isNetworkBlocked) {
-                MlKitOcrFallbackExtractor.prewarmModuleAsync(this@CardsApp)
-            }
             ensureParserUpgraded()
             Reminders.rescheduleAll(this@CardsApp)
             if (prefs.isNetworkBlocked) {

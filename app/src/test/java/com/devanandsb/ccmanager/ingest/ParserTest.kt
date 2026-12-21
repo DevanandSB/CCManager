@@ -429,7 +429,7 @@ class ParserTest {
         assertEquals(50_000L, p.lines[2].amountPaise)
         assertEquals("Payment received", TxnDisplay.format(Txn(cardId = 1, statementId = 1, epochDay = p.lines[3].date.toEpochDay(), merchant = p.lines[3].description, amountPaise = p.lines[3].amountPaise, isCredit = p.lines[3].isCredit, categoryId = null, dedupeKey = "x", kind = TxnKind.classify(p.lines[3].description, p.lines[3].isCredit))).title)
         assertTrue(p.lines[3].isCredit)
-        assertTrue(Parsers.validate(p).note, Parsers.validate(p).ok)
+        assertFalse("A statement with no opening balance must remain unverified", Parsers.validate(p).ok)
 
         val appStyleStatement = """
             CSB Edge+ Credit Card Statement
@@ -448,7 +448,7 @@ class ParserTest {
         assertEquals("Shopping", p2.lines[0].categoryHint)
         assertEquals(50_000L, p2.lines[1].amountPaise)
         assertEquals("Shopping", p2.lines[1].categoryHint)
-        assertTrue(Parsers.validate(p2).note, Parsers.validate(p2).ok)
+        assertFalse("A statement with no opening balance must remain unverified", Parsers.validate(p2).ok)
 
         val mccStatement = """
             Credit Card Statement

@@ -294,6 +294,10 @@ class MainActivity : FragmentActivity() {
                             if (fromUnlockScreen) nav.popBackStack()
                             android.widget.Toast.makeText(this@MainActivity, o.message, android.widget.Toast.LENGTH_LONG).show()
                         }
+                        o.code == "duplicate_reprocess" -> {
+                            if (fromUnlockScreen) nav.popBackStack()
+                            importPrompt = o
+                        }
                         o.code == "confirm_card_match" || o.code == "card_not_in_app" || o.code == "confirm_old_statement" -> {
                             if (fromUnlockScreen) nav.popBackStack()
                             if (o.prefill != null) {
@@ -671,6 +675,31 @@ class MainActivity : FragmentActivity() {
                     }
                     importPrompt?.takeIf { !locked && !showSplash }?.let { prompt ->
                         when (prompt.code) {
+                            "duplicate_reprocess" -> {
+                                ConfirmDialog(
+                                    title = "Reprocess this statement?",
+                                    body = "The exact PDF is already saved. Reprocessing will replace its extracted summary and transactions; manual edits to this statement's transactions will be lost.",
+                                    confirmLabel = "Reprocess",
+                                    destructive = true,
+                                    onDismiss = {
+                                        importPrompt = null
+                                        scope.launch { StatementSync.discardPending(this@MainActivity, prompt.key) }
+                                    },
+                                    onConfirm = {
+                                        importPrompt = null
+                                        scope.launch {
+                                            statementLoading.begin(scope, "statement.pdf")
+                                            var result: StatementSync.Outcome? = null
+                                            try {
+                                                result = StatementSync.reprocessDuplicate(this@MainActivity, prompt.key)
+                                            } finally {
+                                                statementLoading.end(scope, success = result?.statementId != null)
+                                            }
+                                            result?.let { handleImportOutcome(it, it.matchedCardId, false) }
+                                        }
+                                    },
+                                )
+                            }
                             "confirm_card_match" -> {
                                 val detectedSummary = listOfNotNull(
                                     prompt.detectedIssuer?.takeIf { it != "Other" },
