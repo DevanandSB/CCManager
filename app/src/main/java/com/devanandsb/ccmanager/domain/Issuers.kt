@@ -94,6 +94,11 @@ object Issuers {
         "ONECARD (FPL)" to "OneCard",
     )
 
+    private val EQUIVALENT_FAMILIES: List<Set<String>> = listOf(
+        setOf("SBI Card", "State Bank of India"),
+        setOf("BOB Card", "Bank of Baroda"),
+    )
+
     fun canonical(name: String?): String? {
         val trimmed = name?.trim()?.takeIf { it.isNotEmpty() } ?: return null
         all.firstOrNull { it.name.equals(trimmed, ignoreCase = true) }?.let { return it.name }
@@ -103,7 +108,40 @@ object Issuers {
     fun sameIssuer(a: String?, b: String?): Boolean {
         val ca = canonical(a) ?: return false
         val cb = canonical(b) ?: return false
-        return ca.equals(cb, ignoreCase = true)
+        if (ca.equals(cb, ignoreCase = true)) return true
+        return EQUIVALENT_FAMILIES.any { fam ->
+            fam.any { it.equals(ca, ignoreCase = true) } && fam.any { it.equals(cb, ignoreCase = true) }
+        }
+    }
+
+    /**
+     * Checks whether [pdfIssuer] and [cardIssuer] belong to the same bank, allowing co-branded pairs
+     * (e.g. OneCard + Federal/CSB/BOB, Paytm + HDFC/SBI/AU, Jupiter + Federal/CSB) ONLY when the
+     * statement text itself explicitly names both the co-brand and the bank.
+     */
+    fun matchesWithCobrand(cardIssuer: String?, pdfIssuer: String?, text: String): Boolean {
+        if (sameIssuer(cardIssuer, pdfIssuer)) return true
+        val cCard = canonical(cardIssuer) ?: return false
+        val cPdf = canonical(pdfIssuer) ?: return false
+        val low = collapseDoubledTokens(text.lines().take(50).joinToString(" ")).lowercase()
+        val cobrandGroups = listOf(
+            setOf("OneCard", "Federal Bank", "CSB Bank", "BOB Card", "Bank of Baroda", "South Indian Bank", "Indian Bank"),
+            setOf("Paytm", "HDFC Bank", "SBI Card", "State Bank of India", "AU Bank"),
+            setOf("CSB Bank", "Federal Bank"),
+        )
+        val partnerMatch = cobrandGroups.any { group ->
+            cCard in group && cPdf in group
+        }
+        if (!partnerMatch) return false
+        val cardMentioned = ALIASES[cCard].orEmpty().any { alias ->
+            Regex("\\b${Regex.escape(alias.lowercase())}\\b").containsMatchIn(low)
+        }
+        val pdfMentioned = ALIASES[cPdf].orEmpty().any { alias ->
+            Regex("\\b${Regex.escape(alias.lowercase())}\\b").containsMatchIn(low)
+        }
+        // Only bridge Federal <-> CSB when "jupiter" appears in the header.
+        if (setOf(cCard, cPdf) == setOf("CSB Bank", "Federal Bank") && !low.contains("jupiter")) return false
+        return cardMentioned && pdfMentioned
     }
 
     fun byName(name: String): Issuer {
@@ -115,6 +153,24 @@ object Issuers {
         return all.last()
     }
 
+    private fun collapseDoubledTokens(s: String): String {
+        if (s.length < 4) return s
+        val words = s.split(' ')
+        var anyChanged = false
+        val out = words.map { tok ->
+            val len = tok.length
+            val canBeDoubled = len >= 4 && len % 2 == 0 &&
+                tok.count(Char::isLetter) >= 4 &&
+                tok.filter(Char::isLetter).toSet().size >= 2 &&
+                (0 until len step 2).all { i -> tok[i] == tok[i + 1] }
+            if (canBeDoubled) {
+                anyChanged = true
+                buildString(len / 2) { for (i in 0 until len step 2) append(tok[i]) }
+            } else tok
+        }
+        return if (!anyChanged) s else out.joinToString(" ").replace(Regex("[ \t]+"), " ").trim()
+    }
+
     private val TXN_START_RX = Regex(
         "^\\s*(?:\\d{1,3}\\s+)?(?:\\d{4}[/\\-]\\d{1,2}[/\\-]\\d{1,2}|\\d{1,2}[/\\-.]\\d{1,2}[/\\-.]\\d{2,4}|\\d{1,2}\\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\\b)",
         RegexOption.IGNORE_CASE,
@@ -122,13 +178,21 @@ object Issuers {
     private val FOOTER_PROSE_CUES = listOf(
         "illustrative example", "illustration", "sample calculation", "key fact statement",
         "most important terms", "important information", "terms and conditions", "terms & conditions",
-        "ways to pay", "payment options", "payment modes", "pay via", "other bank", "neft", "ifsc",
+        "ways to pay", "payment options", "payment modes", "pay via", "other bank", "neft", "rtgs", "imps", "ifsc",
         "billdesk", "glossary",
     )
     private val HEADER_CUES = listOf(
         "statement", "e-statement", "credit card", "card number", "card no", "imobile",
         "amazon pay icici", "monthly statement", "billing period", "statement period",
+        "bill date", "payment due date", "total amount due", "minimum amount due",
     )
+    private val SENDER_DOMAIN_RX: Map<String, List<Regex>> by lazy {
+        all.associate { iss ->
+            iss.name to iss.senders.map { d ->
+                Regex("(?<![a-z0-9])${Regex.escape(d.lowercase())}(?![a-z0-9])")
+            }
+        }
+    }
 
     /**
      * Which bank a piece of card text or PDF statement names.
@@ -141,7 +205,7 @@ object Issuers {
     fun detect(text: String?): String? {
         if (text.isNullOrBlank()) return null
         val lines = text.lines()
-            .map { it.replace('\u00A0', ' ').replace(Regex("[ \t]+"), " ").trim() }
+            .map { collapseDoubledTokens(it.replace('\u00A0', ' ').replace(Regex("[ \t]+"), " ").trim()) }
             .filter { it.isNotEmpty() }
         if (lines.isEmpty()) return null
 
@@ -181,17 +245,21 @@ object Issuers {
                     }
                 }
 
-                // Also inspect bank email/web domains printed in statement headers/footers.
-                val domainHits = all.filter { iss ->
-                    iss.senders.any { d -> lowLine.contains(d) }
-                }.map { it.name }
+                // Also inspect bank email/web domains printed in statement headers/footers with strict boundaries.
+                val domainHits = SENDER_DOMAIN_RX.entries
+                    .filter { (_, rxs) -> rxs.any { it.containsMatchIn(lowLine) } }
+                    .map { it.key }
 
                 val distinctBanksOnLine = (rawHits.map { it.bank } + domainHits).distinct()
                 if (distinctBanksOnLine.isEmpty()) continue
 
                 val inFooterOrProse = idx >= illustrationIdx || FOOTER_PROSE_CUES.any { lowLine.contains(it) }
                 val hasHeaderCue = HEADER_CUES.any { lowLine.contains(it) }
-                val multiBankPenalty = if (distinctBanksOnLine.size >= 3) 45 else 0
+                val multiBankPenalty = when {
+                    distinctBanksOnLine.size >= 3 -> 45
+                    distinctBanksOnLine.size == 2 && inFooterOrProse -> 25
+                    else -> 0
+                }
                 val posBonus = when {
                     idx <= 4 -> 65
                     idx <= 14 -> 40
@@ -224,8 +292,16 @@ object Issuers {
     }
 
     private val ALIASES: Map<String, List<String>> = mapOf(
-        "HDFC Bank" to listOf("HDFC BANK CREDIT CARD", "HDFC BANK", "HDFCBANK", "HDFC"),
-        "SBI Card" to listOf("SBI CARD MONTHLY STATEMENT", "SBI CREDIT CARD", "SBI CARD", "SBICARD"),
+        "HDFC Bank" to listOf(
+            "PAYTM HDFC BANK CREDIT CARD", "PAYTM HDFC BANK", "PAYTM HDFC",
+            "TATA NEU HDFC BANK", "TATA NEU HDFC", "SWIGGY HDFC BANK", "SWIGGY HDFC",
+            "HDFC BANK CREDIT CARD", "HDFC BANK", "HDFCBANK", "HDFC",
+        ),
+        "SBI Card" to listOf(
+            "SBI CARD MONTHLY STATEMENT", "SBI CREDIT CARD", "SBI CARD", "SBICARD", "SBI CREDIT",
+            "PAYTM SBI CARD", "PAYTM SBI", "SBI CASHBACK", "SBI SIMPLYCLICK", "SBI SIMPLYSAVE",
+            "SBI ELITE", "SBI PRIME", "SBI OCTANE", "SBI BPCL", "SBI IRCTC", "SBI AURUM", "SBI PULSE",
+        ),
         "State Bank of India" to listOf("STATE BANK OF INDIA", "STATE BANK", "SBI"),
         "ICICI Bank" to listOf(
             "AMAZON PAY ICICI BANK CREDIT CARD",

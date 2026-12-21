@@ -249,9 +249,86 @@ fun EditScreen(
 
     var started by rememberSaveable { mutableStateOf(false) }
     var invalidCardError by rememberSaveable { mutableStateOf<String?>(null) }
+    var mismatchedPrefill by remember { mutableStateOf<StatementSync.CardPrefillData?>(null) }
+    var consumedInitialPrefill by remember { mutableStateOf(activePrefill) }
 
-    LaunchedEffect(prefill) {
-        val p = prefill ?: return@LaunchedEffect
+    fun applyStatementPrefillData(p: StatementSync.CardPrefillData, forceOverwrite: Boolean) {
+        error = null
+        mismatchedPrefill = null
+        val canSetIssuer = forceOverwrite || !issuerManual || issuer.isBlank() || issuer == "Other"
+        p.issuer.takeIf { it.isNotBlank() && (it != "Other" || forceOverwrite) }?.let {
+            if (canSetIssuer) {
+                val can = Issuers.canonical(it) ?: it
+                issuer = can
+                cardIssuer = can
+                issuerManual = can != "Other"
+            }
+        }
+        val currentUserLast4 = if (!manualLast4Mode && number.filter(Char::isDigit).length >= 12) {
+            number.filter(Char::isDigit).takeLast(4)
+        } else {
+            last4.trim()
+        }
+        val isLast4Set = currentUserLast4.length == 4
+        p.cardNumber?.let {
+            if (forceOverwrite || number.isBlank()) {
+                number = it
+                last4 = it.takeLast(4)
+                manualLast4Mode = false
+                numberAutoFilledLast4 = true
+            }
+        } ?: p.last4?.let {
+            if (forceOverwrite || !isLast4Set) {
+                if (forceOverwrite) number = ""
+                last4 = it
+                manualLast4Mode = true
+                numberAutoFilledLast4 = false
+            }
+        }
+        p.expiry?.let { if (forceOverwrite || expiry.isBlank()) expiry = it }
+        p.cvv?.let { if (forceOverwrite || cvv.isBlank()) cvv = it }
+        p.network?.let {
+            if (forceOverwrite || !networkManual) {
+                network = it
+                networkManual = true
+            }
+        }
+        p.nickname?.let {
+            if (forceOverwrite || nickname.isBlank()) {
+                nickname = it
+            }
+        }
+        p.statementEpochDay?.let { statementDay = LocalDate.ofEpochDay(it).dayOfMonth.toString() }
+        p.dueEpochDay?.let { loadedDue = it }
+        p.dueOffsetDays?.let {
+            dueOffset = it.toString()
+            dueOffsetManual = true
+        }
+        p.limitPaise?.let { limit = Money.toInput(it) }
+        p.totalDuePaise?.let {
+            if (it > 0L) {
+                hasPending = true
+                pendingPaymentStatus = "NOT_PAID"
+                pendingAmount = Money.toInput(it)
+            } else {
+                hasPending = false
+                pendingPaymentStatus = "FULLY_PAID"
+                pendingAmount = ""
+            }
+        }
+        if (p.statementEpochDay != null || p.dueEpochDay != null || (p.limitPaise ?: 0L) > 0L || (p.totalDuePaise ?: 0L) > 0L) {
+            knowBillingDetails = true
+        }
+        if (p.statementEpochDay != null || p.dueEpochDay != null) {
+            billingSet = true
+        }
+    }
+
+    fun handleIncomingPrefill(
+        p: StatementSync.CardPrefillData?,
+        detectedIssuer: String? = p?.issuer,
+        detectedLast4: String? = p?.cardNumber?.takeLast(4) ?: p?.last4,
+    ) {
         val userIssuer = issuer.trim()
         val userLast4 = if (!manualLast4Mode && number.filter(Char::isDigit).length >= 12) {
             number.filter(Char::isDigit).takeLast(4)
@@ -262,68 +339,39 @@ fun EditScreen(
         val isUserIssuerSet = userIssuer.isNotBlank() && userIssuer != "Other" && issuerManual
         val isUserLast4Set = userLast4.length == 4
 
-        val pdfIssuer = p.issuer
-        val pdfLast4 = p.cardNumber?.takeLast(4) ?: p.last4
+        val pdfIssuer = (p?.issuer?.takeIf { it.isNotBlank() && it != "Other" } ?: detectedIssuer)
+            ?.let { Issuers.canonical(it) ?: it }
+        val pdfLast4 = (p?.cardNumber?.takeLast(4) ?: p?.last4 ?: detectedLast4)?.takeIf { it.length == 4 }
 
-        val bankMatches = pdfIssuer.isNullOrBlank() || pdfIssuer == "Other" || 
-            Issuers.sameIssuer(pdfIssuer, userIssuer) || pdfIssuer.equals(userIssuer, ignoreCase = true)
+        val bankMatches = pdfIssuer.isNullOrBlank() || pdfIssuer == "Other" ||
+            Issuers.sameIssuer(pdfIssuer, userIssuer) ||
+            pdfIssuer.equals(userIssuer, ignoreCase = true) ||
+            Issuers.matchesWithCobrand(userIssuer, pdfIssuer, listOfNotNull(p?.nickname, userIssuer, pdfIssuer).joinToString(" "))
         val last4Matches = pdfLast4.isNullOrBlank() || pdfLast4 == userLast4
 
         if ((isUserIssuerSet && !bankMatches) || (isUserLast4Set && !last4Matches)) {
-            error = "This statement doesn't belong to this card"
-        } else {
-            error = null
-            p.issuer?.let { 
-                if (!isUserIssuerSet || issuer == "Other" || issuer.isBlank()) {
-                    issuer = it
-                    val can = Issuers.canonical(it) ?: it
-                    cardIssuer = can
-                    issuerManual = true
-                }
-            }
-            p.cardNumber?.let { 
-                if (number.isBlank()) {
-                    number = it
-                    last4 = it.takeLast(4)
-                    manualLast4Mode = false
-                    numberAutoFilledLast4 = true
-                }
-            } ?: p.last4?.let { 
-                if (!isUserLast4Set) {
-                    last4 = it
-                    manualLast4Mode = true
-                }
-            }
-            p.expiry?.let { if (expiry.isBlank()) expiry = it }
-            p.cvv?.let { if (cvv.isBlank()) cvv = it }
-            p.network?.let { 
-                if (!networkManual) {
-                    network = it
-                    networkManual = true
-                }
-            }
-            p.nickname?.let { 
-                if (nickname.isBlank()) {
-                    nickname = it
-                }
-            }
-            p.statementEpochDay?.let { statementDay = LocalDate.ofEpochDay(it).dayOfMonth.toString() }
-            p.dueOffsetDays?.let { dueOffset = it.toString() }
-            p.limitPaise?.let { limit = Money.toInput(it) }
-            p.totalDuePaise?.let { 
-                if (it > 0L) {
-                    hasPending = true
-                    pendingPaymentStatus = "NOT_PAID"
-                    pendingAmount = Money.toInput(it)
-                } else {
-                    hasPending = false
-                    pendingPaymentStatus = "FULLY_PAID"
-                    pendingAmount = ""
-                }
-            }
-            knowBillingDetails = true
-            billingSet = true
+            val detectedDesc = listOfNotNull(
+                pdfIssuer?.takeIf { it.isNotBlank() && it != "Other" },
+                pdfLast4?.let { "•• $it" },
+            ).joinToString(" ").ifBlank { "another card" }
+            val currentDesc = listOfNotNull(
+                userIssuer.takeIf { it.isNotBlank() && it != "Other" },
+                userLast4.takeIf { it.length == 4 }?.let { "•• $it" },
+            ).joinToString(" ").ifBlank { "this card" }
+            error = "This statement is for $detectedDesc, which doesn't match $currentDesc."
+            mismatchedPrefill = if (isNew) p else null
+        } else if (p != null) {
+            applyStatementPrefillData(p, forceOverwrite = false)
         }
+    }
+
+    LaunchedEffect(prefill) {
+        val p = prefill ?: return@LaunchedEffect
+        if (p === consumedInitialPrefill) {
+            consumedInitialPrefill = null
+            return@LaunchedEffect
+        }
+        handleIncomingPrefill(p)
     }
     LaunchedEffect(locked) {
         if (locked) {
@@ -941,12 +989,24 @@ fun EditScreen(
                         shape = MaterialTheme.shapes.medium,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text(
-                            it,
-                            color = MaterialTheme.colorScheme.onErrorContainer,
-                            style = MaterialTheme.typography.bodyMedium,
-                            modifier = Modifier.padding(14.dp),
-                        )
+                        Column(
+                            Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                it,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            mismatchedPrefill?.let { mp ->
+                                TextButton(
+                                    onClick = { applyStatementPrefillData(mp, forceOverwrite = true) },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                ) {
+                                    Text("Use statement details instead")
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -1282,79 +1342,11 @@ fun EditScreen(
                         VaultCardContainer {
                             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                                 val localImporter = rememberPdfImporterForCard(onOutcome = { outcome, _ ->
-                                    val p = outcome.prefill
-                                    val userIssuer = issuer.trim()
-                                    val userLast4 = if (!manualLast4Mode && number.filter(Char::isDigit).length >= 12) {
-                                        number.filter(Char::isDigit).takeLast(4)
-                                    } else {
-                                        last4.trim()
-                                    }
-
-                                    val isUserIssuerSet = userIssuer.isNotBlank() && userIssuer != "Other" && issuerManual
-                                    val isUserLast4Set = userLast4.length == 4
-
-                                    val pdfIssuer = p?.issuer ?: outcome.detectedIssuer
-                                    val pdfLast4 = p?.cardNumber?.takeLast(4) ?: p?.last4 ?: outcome.detectedLast4
-
-                                    val bankMatches = pdfIssuer.isNullOrBlank() || pdfIssuer == "Other" || 
-                                        Issuers.sameIssuer(pdfIssuer, userIssuer) || pdfIssuer.equals(userIssuer, ignoreCase = true)
-                                    val last4Matches = pdfLast4.isNullOrBlank() || pdfLast4 == userLast4
-
-                                    if ((isUserIssuerSet && !bankMatches) || (isUserLast4Set && !last4Matches)) {
-                                        error = "This statement doesn't belong to this card"
-                                    } else if (p != null) {
-                                        error = null
-                                        p.issuer?.let { 
-                                            if (!isUserIssuerSet || issuer == "Other" || issuer.isBlank()) {
-                                                issuer = it
-                                                val can = com.devanandsb.ccmanager.domain.Issuers.canonical(it) ?: it
-                                                cardIssuer = can
-                                                issuerManual = true
-                                            }
-                                        }
-                                        p.cardNumber?.let { 
-                                            if (number.isBlank()) {
-                                                number = it
-                                                last4 = it.takeLast(4)
-                                                manualLast4Mode = false
-                                                numberAutoFilledLast4 = true
-                                            }
-                                        } ?: p.last4?.let { 
-                                            if (!isUserLast4Set) {
-                                                last4 = it
-                                                manualLast4Mode = true
-                                            }
-                                        }
-                                        p.expiry?.let { if (expiry.isBlank()) expiry = it }
-                                        p.cvv?.let { if (cvv.isBlank()) cvv = it }
-                                        p.network?.let { 
-                                            if (!networkManual) {
-                                                network = it
-                                                networkManual = true
-                                            }
-                                        }
-                                        p.nickname?.let { 
-                                            if (nickname.isBlank()) {
-                                                nickname = it
-                                            }
-                                        }
-                                        p.statementEpochDay?.let { statementDay = java.time.LocalDate.ofEpochDay(it).dayOfMonth.toString() }
-                                        p.dueOffsetDays?.let { dueOffset = it.toString() }
-                                        p.limitPaise?.let { limit = com.devanandsb.ccmanager.domain.Money.toInput(it) }
-                                        p.totalDuePaise?.let { 
-                                            if (it > 0L) {
-                                                hasPending = true
-                                                pendingPaymentStatus = "NOT_PAID"
-                                                pendingAmount = com.devanandsb.ccmanager.domain.Money.toInput(it)
-                                            } else {
-                                                hasPending = false
-                                                pendingPaymentStatus = "FULLY_PAID"
-                                                pendingAmount = ""
-                                            }
-                                        }
-                                        knowBillingDetails = true
-                                        billingSet = true
-                                    }
+                                    handleIncomingPrefill(
+                                        p = outcome.prefill,
+                                        detectedIssuer = outcome.detectedIssuer,
+                                        detectedLast4 = outcome.detectedLast4,
+                                    )
                                 })
                                 
                                 val dashColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
@@ -1365,6 +1357,7 @@ fun EditScreen(
                                     color = MaterialTheme.colorScheme.primary.copy(alpha = 0.04f),
                                     onClick = { 
                                         error = null
+                                        mismatchedPrefill = null
                                         if (onImportRequest != null) {
                                             onImportRequest(if (isNew) null else cardId)
                                         } else {

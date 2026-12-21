@@ -1406,23 +1406,125 @@ object Text {
     }
 
     /**
-     * All masked card endings found in document order (e.g. "XXXX XXXX XXXX 4321", "4375XXXXXXXX4321",
-     * "4375 82XX XXXX 5678", Amex "XXXX-XXXXXX-81001", or "Card No: XX4321").
+     * All masked card endings found in document order, prioritizing explicit card-number header lines
+     * and non-illustration sections while skipping phone/mobile, savings account, IFSC, loan, CKYC,
+     * GSTIN, customer ID, and ARN/UTR lines. Supports:
+     * - Standard masked: `XXXX XXXX XXXX 4321`, `**** **** **** 4321`, `•••• •••• •••• 4321`, `●●●● 4321`
+     * - Spaced digits (Slice/modern apps): `X X X X  X X X X  X X X X  4 0 4 7`
+     * - BIN-visible masked: `4375 82XX XXXX 5678`, `451457******1234`, `4514 57 XX XXXX 1234`, `4315XXXXXXXX4321`
+     * - Amex 15-digit: `XXXX-XXXXXX-81001`, `3769 81XXXX X1001`, `Account Ending - 81001`
+     * - Short masked / labeled: `Card No: XX4321`, `Card Ending 4321`, `Card Number:\nXXXX XXXX XXXX 4321`
+     * - Unmasked Luhn-valid 14–16 digit card numbers on explicitly labeled card lines
      */
     fun allLast4s(text: String): List<String> {
-        val norm = text.replace('\u00A0', ' ').replace(Regex("[ \t]+"), " ")
-        val patterns = listOf(
-            Regex("(?:[Xx*•]{4}[ -]?){2,3}(\\d{4})\\b"),
-            Regex("\\b\\d{4}[ -]?(?:\\d{2}[Xx*•]{2}|[Xx*•]{2,4})[ -]?[Xx*•]{4}[ -]?(\\d{4})\\b"),
-            Regex("(?:[Xx*•]{4}|\\d{4})[ -]?[Xx*•]{5,6}[ -]?(\\d{5})\\b"),
-            Regex("\\b\\d{4,8}[Xx*•]{4,8}(\\d{4})\\b"),
-            Regex("(?:card\\s*(?:no\\.?|number|#)?\\s*[:\\-]?\\s*|ending(?:\\s*with|\\s*in)?\\s*)(?:\\d{4}[ -]?)?(?:[Xx*•]{2,}\\s*[- ]?\\s*)+(\\d{4,5})\\b", RegexOption.IGNORE_CASE),
-            Regex("\\bcard\\s+(?:ending(?:\\s*with|\\s*in)?|no\\.?\\s*ending)\\s*[:\\-]?\\s*(\\d{4,5})\\b", RegexOption.IGNORE_CASE),
-            Regex("\\b\\d{4}[ -]?[Xx*•]{4,8}[ -]?(\\d{4,5})\\b"),
+        if (text.isBlank()) return emptyList()
+        val rawLines = text.lines()
+            .map { collapseFauxBold(it.replace('\u00A0', ' ').replace(Regex("[ \t]+"), " ").trim()) }
+            .filter { it.isNotEmpty() }
+        if (rawLines.isEmpty()) return emptyList()
+
+        val illusIdx = rawLines.indices.drop(8).firstOrNull { idx ->
+            val low = rawLines[idx].lowercase()
+            low.contains("illustrative example") || low.contains("sample calculation") ||
+                low.contains("terms and conditions") || low.contains("terms & conditions") ||
+                low.contains("most important terms") || low.contains("key fact statement")
+        } ?: rawLines.size
+
+        val cardLabelRx = Regex(
+            "\\b(?:primary\\s+card|credit\\s*card|card\\s*(?:no\\.?|number|#|ending|num)|add[- ]?on\\s+card|account\\s+ending)\\b",
+            RegexOption.IGNORE_CASE,
         )
-        return patterns.flatMap { rx ->
-            rx.findAll(norm).map { m -> m.range.first to m.groupValues[1].takeLast(4) }.toList()
-        }.sortedBy { it.first }.map { it.second }.distinct()
+        val nonCardLineRx = Regex(
+            "\\b(?:mobile|mob\\.?|phone|tel\\.?|contact\\s*no|helpline|toll[- ]?free|customer\\s*id|cif|crn|ckyc|pan\\s*(?:no|number)?|gstin|gst\\s*no|aadha?ar|ifsc|micr|neft|rtgs|imps|savings\\s*(?:a/c|account)|bank\\s*a/c|virtual\\s*(?:a/c|account)|loan\\s*(?:a/c|no|account)|folio|policy|arn|utr|order\\s*id|invoice\\s*no|ref(?:erence)?\\s*no)\\b",
+            RegexOption.IGNORE_CASE,
+        )
+
+        val maskPatterns = listOf(
+            // Standard 8-12+ mask chars followed by 4 digits
+            Regex("(?:[Xx*•●]{4}[ -]?){2,3}(\\d{4})(?!\\d)"),
+            // BIN + masked middle + 4 digits (e.g. 4375 82XX XXXX 5678, 4514 57 XX XXXX 1234, 4315 XXXX XXXX 1234)
+            Regex("\\b\\d{4}[ -]?(?:\\d{2}[ -]?[Xx*•●]{2}|[Xx*•●]{2,4})[ -]?[Xx*•●]{4}[ -]?(\\d{4})(?!\\d)"),
+            // Amex 15-digit masked (e.g. XXXX-XXXXXX-81001, 3769 81XXXX X1001)
+            Regex("(?:[Xx*•●]{4}|\\d{4})[ -]?(?:\\d{2}[Xx*•●]{4}|[Xx*•●]{5,6})[ -]?[Xx*•●]?(\\d{4,5})(?!\\d)"),
+            // Unspaced BIN + mask + 4 digits (e.g. 4315XXXXXXXX4321, 451457******1234)
+            Regex("\\b\\d{4,8}[Xx*•●]{4,10}(\\d{4,5})(?!\\d)"),
+            // Spaced single-char masks & digits (e.g. Slice "X X X X  X X X X  X X X X  4 0 4 7")
+            Regex("(?:[Xx*•●]\\s+){4,14}(\\d\\s+\\d\\s+\\d\\s+\\d)(?!\\d)"),
+            // Short mask with 4-5 digits when clearly labeled (handled with label check below)
+            Regex("(?:card\\s*(?:no\\.?|number|#)?\\s*[:\\-]?\\s*|ending(?:\\s*with|\\s*in)?\\s*|account\\s+ending\\s*[:\\-]?\\s*)(?:\\d{4}[ -]?)?(?:[Xx*•●]{2,}\\s*[- ]?\\s*)+(\\d{4,5})(?!\\d)", RegexOption.IGNORE_CASE),
+            Regex("\\b(?:card|account)\\s+(?:ending(?:\\s*with|\\s*in)?|no\\.?\\s*ending)\\s*[:\\-]?\\s*(\\d{4,5})(?!\\d)", RegexOption.IGNORE_CASE),
+            // 4 digits + mask + 4-5 digits (guarded against phone numbers by nonCardLineRx)
+            Regex("\\b\\d{4}[ -]?[Xx*•●]{4,8}[ -]?(\\d{4,5})(?!\\d)"),
+        )
+        val labeledShortMaskRx = Regex("(?:[Xx*•●]{2,}|\\.{4})[ -]?(\\d{4,5})(?!\\d)")
+        val labeledFullPanRx = Regex("\\b(\\d{4}[ -]?\\d{4}[ -]?\\d{4}[ -]?\\d{2,7})\\b")
+
+        data class Hit(val tier: Int, val lineIdx: Int, val pos: Int, val last4: String)
+        val hits = mutableListOf<Hit>()
+
+        fun extractFromLine(line: String, lineIdx: Int, prevLabeledCard: Boolean, inIllus: Boolean) {
+            val hasCardLabel = cardLabelRx.containsMatchIn(line)
+            val isNonCard = nonCardLineRx.containsMatchIn(line) && !hasCardLabel
+            if (isNonCard) return
+
+            val baseTier = when {
+                inIllus -> 3
+                hasCardLabel || prevLabeledCard -> 0
+                lineIdx < 40 -> 1
+                else -> 2
+            }
+
+            // 1. Masked patterns
+            for (rx in maskPatterns) {
+                for (m in rx.findAll(line)) {
+                    val l4 = m.groupValues[1].filter(Char::isDigit).takeLast(4)
+                    if (l4.length == 4) {
+                        hits += Hit(baseTier, lineIdx, m.range.first, l4)
+                    }
+                }
+            }
+            // 2. Short mask (e.g. "XX4321" or "•••• 4321") when line (or previous line) is a card label
+            if (hasCardLabel || prevLabeledCard) {
+                for (m in labeledShortMaskRx.findAll(line)) {
+                    val l4 = m.groupValues[1].takeLast(4)
+                    if (l4.length == 4) hits += Hit(baseTier, lineIdx, m.range.first, l4)
+                }
+                // 3. Unmasked Luhn-valid full PAN on an explicitly labeled card line
+                for (m in labeledFullPanRx.findAll(line)) {
+                    val digits = m.groupValues[1].filter(Char::isDigit)
+                    if (digits.length in 14..16 && com.devanandsb.ccmanager.domain.CardNumbers.luhnValid(digits)) {
+                        hits += Hit(baseTier, lineIdx, m.range.first, digits.takeLast(4))
+                    }
+                }
+            }
+        }
+
+        for ((idx, line) in rawLines.withIndex()) {
+            val prevLine = rawLines.getOrNull(idx - 1).orEmpty()
+            val prevLabeledCard = cardLabelRx.containsMatchIn(prevLine) &&
+                !Regex("\\d{4}").containsMatchIn(prevLine) &&
+                !nonCardLineRx.containsMatchIn(prevLine)
+            extractFromLine(line, idx, prevLabeledCard, inIllus = idx >= illusIdx)
+        }
+
+        // Also handle label on line i and masked number split across line i+1 (e.g. "Card Number:" / "XXXX 4321")
+        if (hits.isEmpty()) {
+            val joined = text.replace('\u00A0', ' ').replace(Regex("\\s+"), " ")
+            for (rx in maskPatterns) {
+                for (m in rx.findAll(joined)) {
+                    val l4 = m.groupValues[1].filter(Char::isDigit).takeLast(4)
+                    if (l4.length == 4) hits += Hit(2, 0, m.range.first, l4)
+                }
+            }
+        }
+
+        val bestTier = hits.minOfOrNull { it.tier } ?: return emptyList()
+        // Return all non-illustration hits ordered by tier then document order (fallback to illustration only if nothing else exists).
+        val filtered = if (bestTier < 3) hits.filter { it.tier < 3 } else hits
+        return filtered
+            .sortedWith(compareBy<Hit> { it.tier }.thenBy { it.lineIdx }.thenBy { it.pos })
+            .map { it.last4 }
+            .distinct()
     }
 
     fun last4(text: String): String? = allLast4s(text).firstOrNull()

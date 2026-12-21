@@ -300,12 +300,13 @@ class MainActivity : FragmentActivity() {
                         }
                         o.code == "confirm_card_match" || o.code == "card_not_in_app" || o.code == "confirm_old_statement" -> {
                             if (fromUnlockScreen) nav.popBackStack()
-                            if (o.prefill != null) {
+                            val currentRoute = nav.currentBackStackEntry?.destination?.route
+                            val onEditScreen = currentRoute?.startsWith("edit") == true
+                            if (o.prefill != null && (onEditScreen || o.code == "card_not_in_app")) {
                                 pendingCardPrefill = o.prefill
                                 pendingImportKeyAfterAdd = o.key
                             }
-                            val currentRoute = nav.currentBackStackEntry?.destination?.route
-                            if (currentRoute?.startsWith("edit") != true && o.prefill == null) {
+                            if (!onEditScreen || o.code != "card_not_in_app" || o.prefill == null) {
                                 importPrompt = o
                             }
                         }
@@ -501,6 +502,15 @@ class MainActivity : FragmentActivity() {
                             val eid = entry.arguments?.getLong("id") ?: 0L
                             val activePrefill = if (eid == 0L) pendingCardPrefill else null
                             val activePendingKey = if (eid == 0L) pendingImportKeyAfterAdd else null
+                            // Clear any stale prefill/pending key when leaving Add Card (including system Back).
+                            androidx.compose.runtime.DisposableEffect(eid) {
+                                onDispose {
+                                    if (eid == 0L && nav.currentBackStackEntry?.destination?.route?.startsWith("edit") != true) {
+                                        pendingCardPrefill = null
+                                        pendingImportKeyAfterAdd = null
+                                    }
+                                }
+                            }
                             EditScreen(
                                 cardId = eid,
                                 repo = app.repo,

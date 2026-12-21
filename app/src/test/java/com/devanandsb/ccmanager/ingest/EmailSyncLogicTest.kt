@@ -498,4 +498,73 @@ class EmailSyncLogicTest {
         assertEquals(20, prefill.dueOffsetDays)
         assertEquals(1_845_000L, prefill.totalDuePaise)
     }
+
+    @Test
+    fun `allLast4s handles spaced Slice, Axis BIN mask, Amex, and ignores phone savings and illustration`() {
+        val sliceText = """
+            slice statement summary
+            X X X X  X X X X  X X X X  4 0 4 7
+            Mobile: 98XX XXXX 3210
+            Savings A/c: XXXX XXXX 9999
+        """.trimIndent()
+        assertEquals(listOf("4047"), Text.allLast4s(sliceText))
+
+        val axisText = """
+            Axis Bank Credit Card Statement
+            Card No: 4514 57** **** 8123
+            Ref No: 4123456789012345
+            CID: 4829
+            12/10/2026 AMAZON PAY 1,200.00
+            13/10/2026 SWIGGY 500.00
+            14/10/2026 UBER 300.00
+            15/10/2026 ZOMATO 400.00
+            16/10/2026 BIGBASKET 600.00
+            17/10/2026 FLIPKART 900.00
+            Illustrative Example
+            Sample Card No: 4111 XXXX XXXX 1111
+        """.trimIndent()
+        assertEquals(listOf("8123"), Text.allLast4s(axisText))
+        assertNull(StatementSync.extractCardNumberFromText(axisText))
+        assertNull(StatementSync.extractCvvFromText(axisText))
+
+        val amexText = """
+            American Express Membership Rewards Credit Card
+            Account Ending - 81001
+        """.trimIndent()
+        assertEquals(listOf("1001"), Text.allLast4s(amexText))
+    }
+
+    @Test
+    fun `extractCardPrefill ignores ARN reference numbers and payment footer networks`() {
+        val pdfText = """
+            HDFC Bank Regalia Gold Credit Card Statement
+            Card No: 4375 82XX XXXX 7742
+            Visa Signature
+            Statement Date: 15 Oct 2026
+            Payment Due Date: 04 Nov 2026
+            Credit Limit: Rs. 3,50,000.00
+            Total Dues: Rs. 1,500.00
+            Minimum Amount Due: Rs. 100.00
+            10/10/2026 AMAZON INDIA REF 4532015112830366 1,500.00
+            Pay via RuPay, American Express, Mastercard or NEFT from misc.com
+        """.trimIndent()
+        val prefill = StatementSync.extractCardPrefill(pdfText)
+        assertEquals("HDFC Bank", prefill.issuer)
+        assertEquals("7742", prefill.last4)
+        assertNull(prefill.cardNumber)
+        assertEquals("Visa", prefill.network)
+    }
+
+    @Test
+    fun `issuer families and cobrands match accurately without cross-bank false positives`() {
+        assertTrue(Issuers.sameIssuer("SBI Card", "State Bank of India"))
+        assertTrue(Issuers.sameIssuer("BOB Card", "Bank of Baroda"))
+        assertEquals("SBI Card", Issuers.detect("SBI Cashback Credit Card Statement\nCard No: XXXX XXXX XXXX 1234"))
+        assertFalse(Issuers.detect("Welcome to misc.com statement\ndisc.com invoice") == "Standard Chartered")
+
+        val oneCardFederal = "OneCard Credit Card Statement\nIssued by Federal Bank\nCard No: XXXX XXXX XXXX 5544"
+        assertTrue(Issuers.matchesWithCobrand("OneCard", "Federal Bank", oneCardFederal))
+        assertTrue(Issuers.matchesWithCobrand("Federal Bank", "OneCard", oneCardFederal))
+        assertFalse(Issuers.matchesWithCobrand("HDFC Bank", "ICICI Bank", "HDFC Bank Credit Card Statement"))
+    }
 }

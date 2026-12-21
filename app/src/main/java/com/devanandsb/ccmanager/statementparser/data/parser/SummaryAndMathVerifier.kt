@@ -804,21 +804,15 @@ class SummaryAndMathVerifier {
             low == "& other charges :" ||
             low == "reversals)"
 
-    private fun extractLast4(text: String): String? {
-        val spacedMask = text.replace(" ", "")
-        Regex("[Xx*•]{8,15}(\\d{4})\\b").find(spacedMask)?.let { return it.groupValues[1] }
-        val masked = Regex("(?:XXXX|xxxx|\\*{4}|•{4}|xx)[\\s-]?(\\d{4})\\b").find(text)
-        if (masked != null) return masked.groupValues[1]
-        val ending = Regex("(?:ending\\s+(?:in|with)|card\\s+no\\.?\\s*[:#-]?)[^\\d\\n]{0,24}(\\d{4})\\b", RegexOption.IGNORE_CASE).find(text)
-        return ending?.groupValues?.get(1)
-    }
+    private fun extractLast4(text: String): String? =
+        com.devanandsb.ccmanager.ingest.Text.last4(text)
 
-    private fun detectBankName(rawText: String): String? {
-        val low = rawText.lowercase()
-        return BANK_SIGNATURES.firstOrNull { (_, keywords) ->
-            keywords.any { low.contains(it) }
-        }?.first
-    }
+    private fun detectBankName(rawText: String): String? =
+        com.devanandsb.ccmanager.domain.Issuers.detect(rawText)
+            ?: BANK_SIGNATURES.firstOrNull { (_, keywords) ->
+                val header = rawText.lines().take(35).joinToString(" ").lowercase()
+                keywords.any { header.contains(it) }
+            }?.first
 
     companion object {
         private val TOLERANCE = BigDecimal("2.00")
