@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
@@ -34,6 +35,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -60,6 +62,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
@@ -73,6 +76,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -226,6 +230,7 @@ fun EditScreen(
     }
     var baselineArt by rememberSaveable { mutableStateOf<String?>(null) }
 
+    var currentStep by rememberSaveable { mutableIntStateOf(1) }
     var openExtras by rememberSaveable { mutableStateOf(false) }
     var showDesign by rememberSaveable { mutableStateOf(false) }
     var showBank by rememberSaveable { mutableStateOf(false) }
@@ -829,24 +834,94 @@ fun EditScreen(
             topBar = {
                 VaultTopAppBar(
                     title = if (isNew) "Add credit card" else "Edit credit card",
-                    subtitle = if (issuer == "Other") "Credit Card" else "$issuer · Credit Card",
+                    subtitle = when (currentStep) {
+                        1 -> "Step 1 of 3 · Card identity"
+                        2 -> "Step 2 of 3 · Billing cycle"
+                        else -> "Step 3 of 3 · Reminders & notes"
+                    },
                     onBack = ::close,
                     backIcon = Icons.Filled.Close,
                     backDescription = "Cancel",
                     actions = {
                         if (loaded) {
-                            Button(
-                                onClick = ::save,
-                                enabled = !saving,
+                            Surface(
                                 shape = CircleShape,
-                                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 0.dp),
-                                modifier = Modifier.height(38.dp),
+                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.15f),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
                             ) {
-                                Text(if (isNew) "Save card" else "Save", style = MaterialTheme.typography.labelMedium)
+                                Text(
+                                    "$currentStep / 3",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                                )
                             }
                         }
                     },
                 )
+            },
+            bottomBar = {
+                if (loaded) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.95f),
+                        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .navigationBarsPadding()
+                                .imePadding()
+                                .padding(horizontal = Gutter, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (currentStep > 1) {
+                                OutlinedButton(
+                                    onClick = { currentStep = (currentStep - 1).coerceAtLeast(1) },
+                                    shape = CircleShape,
+                                    modifier = Modifier.height(48.dp),
+                                ) {
+                                    Text("Back", style = MaterialTheme.typography.labelLarge)
+                                }
+                            }
+                            Button(
+                                onClick = {
+                                    if (currentStep < 3) {
+                                        currentStep++
+                                    } else {
+                                        save()
+                                    }
+                                },
+                                enabled = !saving,
+                                shape = CircleShape,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center,
+                                ) {
+                                    Icon(
+                                        if (currentStep == 3) Icons.Filled.Check else Icons.AutoMirrored.Filled.ArrowForward,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        when (currentStep) {
+                                            1 -> "Next: Billing"
+                                            2 -> "Next: Alerts"
+                                            else -> if (isNew) "Save card" else "Save"
+                                        },
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             },
         ) { pad ->
             if (!loaded) return@Scaffold
@@ -854,11 +929,10 @@ fun EditScreen(
                 Modifier
                     .fillMaxSize()
                     .padding(pad)
-                    .navigationBarsPadding()
                     .imePadding()
                     .verticalScroll(scroll)
                     .padding(horizontal = Gutter)
-                    .padding(top = 14.dp, bottom = 36.dp),
+                    .padding(top = 14.dp, bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
                 error?.let {
@@ -876,509 +950,473 @@ fun EditScreen(
                     }
                 }
 
-
-
-                // Live Interactive CRED / Stitch-style Credit Card Preview
-                LiveCardPreviewHero(
-                    issuer = issuer,
-                    nickname = nickname,
-                    network = network,
-                    digits = if (manualLast4Mode) "" else digits,
-                    last4 = previewL4,
-                    expiry = if (manualLast4Mode) "" else expiry,
-                    cvv = if (manualLast4Mode) "" else cvv,
-                    last4Only = manualLast4Mode,
-                    stored = stored,
-                    shownArt = shownArt,
-                    previewColor = previewColor,
-                    previewInk = previewInk,
-                    onClickDesign = { showDesign = true },
-                )
-
-                // Quick-capture strip
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    CaptureActionTile(Icons.Outlined.PhotoCamera, "Scan card", Modifier.weight(1f)) {
-                        val lockdown = runCatching { com.devanandsb.ccmanager.CardsApp.from(appContext).prefs.completeDataLockdown }.getOrDefault(false)
-                        if (false) {
-                            android.widget.Toast.makeText(context, "Camera scan is blocked by Complete Data Lockdown.", android.widget.Toast.LENGTH_LONG).show()
-                        } else {
-                            scanning = true
-                        }
-                    }
-                    if (canTap) CaptureActionTile(Icons.Outlined.Contactless, "Tap card (NFC)", Modifier.weight(1f)) {
-                        val lockdown = runCatching { com.devanandsb.ccmanager.CardsApp.from(appContext).prefs.completeDataLockdown }.getOrDefault(false)
-                        if (false) {
-                            android.widget.Toast.makeText(context, "NFC tap is blocked by Complete Data Lockdown.", android.widget.Toast.LENGTH_LONG).show()
-                        } else {
-                            tapping = true
-                        }
-                    }
-                }
-
-                // Section 1: Card Details (2-way choice: Full number OR Last 4 only -> Nickname -> Bank & Network)
-                VaultCardContainer {
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Row(
-                            Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            SectionEyebrow("1. Card details")
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                Icon(
-                                    if (manualLast4Mode) Icons.Outlined.Shield else Icons.Outlined.Lock,
-                                    null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(13.dp),
-                                )
-                                Text(
-                                    if (manualLast4Mode) "Privacy only" else "Locked on your phone",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary,
-                                )
-                            }
-                        }
-
-                        CardEntryModeSelector(
+                // Card Preview + 3-Shortcut Dock
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+                    shadowElevation = 4.dp,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        LiveCardPreviewHero(
+                            issuer = issuer,
+                            nickname = nickname,
+                            network = network,
+                            digits = if (manualLast4Mode) "" else digits,
+                            last4 = previewL4,
+                            expiry = if (manualLast4Mode) "" else expiry,
+                            cvv = if (manualLast4Mode) "" else cvv,
                             last4Only = manualLast4Mode,
-                            onSelect = { wantLast4Only ->
-                                if (wantLast4Only == manualLast4Mode) return@CardEntryModeSelector
-                                if (wantLast4Only) {
-                                    if (digits.length >= 4 && last4.isBlank()) {
-                                        last4 = digits.takeLast(4)
-                                    }
-                                    number = ""
-                                    expiry = ""
-                                    cvv = ""
-                                    numberAutoFilledLast4 = false
-                                    manualLast4Mode = true
-                                    errors = errors - "number" - "expiry" - "cvv"
-                                } else {
-                                    manualLast4Mode = false
-                                    errors = errors - "last4"
-                                }
-                            },
+                            stored = stored,
+                            shownArt = shownArt,
+                            previewColor = previewColor,
+                            previewInk = previewInk,
+                            onClickDesign = { showDesign = true },
                         )
 
-                        val maxNumDigits = if (isAmex) 15 else 16
-                        if (!manualLast4Mode) {
-                            OutlinedTextField(
-                                value = number,
-                                onValueChange = { v ->
-                                    val clean = v.filter(Char::isDigit).take(maxNumDigits)
-                                    if (clean.take(6) != digits.take(6)) {
-                                        issuerFromCard = false
-                                    }
-                                    number = clean
-                                    val detectedNet = CardNumbers.detectNetwork(clean)
-                                    if (detectedNet != null) {
-                                        if (!networkManual) network = detectedNet
-                                    }
-                                    if (clean.length >= 12) {
-                                        last4 = clean.takeLast(4)
-                                        numberAutoFilledLast4 = true
-                                    } else if (clean.isEmpty()) {
-                                        issuer = baselineIssuer
-                                        network = baselineNetwork
-                                        art = baselineArt
-                                        issuerManual = isNew && baselineIssuer != "Other"
-                                        networkManual = isNew && activePrefill?.network != null
-                                        issuerFromCard = false
-                                        last4 = if (isNew) activePrefill?.last4.orEmpty() else ""
-                                        numberAutoFilledLast4 = false
-                                    }
-                                    clear("number"); clear("last4")
-                                },
-                                label = { Text("Card number") },
-                                placeholder = { Text(if (stored[0]) "Stored (•••• ${last4.ifBlank { "••••" }}). Type to replace." else if (isAmex) "0000 000000 00000" else "0000 0000 0000 0000") },
-                                singleLine = true,
-                                shape = MaterialTheme.shapes.small,
-                                colors = fieldColors,
-                                textStyle = MonoMedium,
-                                isError = errors["number"] != null || numberWarning != null,
-                                supportingText = (errors["number"] ?: numberWarning)?.let { { Text(it) } },
-                                visualTransformation = AmexOrStandardCardSpacing(isAmex),
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, autoCorrectEnabled = false),
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        } else {
-                            OutlinedTextField(
-                                value = last4,
-                                onValueChange = { v ->
-                                    val clean = v.filter(Char::isDigit).take(4)
-                                    last4 = clean
-                                    numberAutoFilledLast4 = false
-                                    clear("last4"); clear("number")
-                                },
-                                label = { Text("Last 4 digits") },
-                                placeholder = { Text("1234") },
-                                prefix = { Text("••••  ", style = MonoMedium) },
-                                singleLine = true,
-                                shape = MaterialTheme.shapes.small,
-                                colors = fieldColors,
-                                textStyle = MonoMedium,
-                                isError = errors["last4"] != null,
-                                supportingText = (errors["last4"] ?: "Enough to track bills, statements & reminders")
-                                    .let { msg -> { Text(msg) } },
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, autoCorrectEnabled = false),
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        }
-
-                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.Top) {
-                            val expiryErr = if (!manualLast4Mode) (errors["expiry"] ?: validateExpiry(expiry, isSaveCheck = false)) else null
-                            OutlinedTextField(
-                                value = if (manualLast4Mode) "" else expiry.filter(Char::isDigit),
-                                onValueChange = { v ->
-                                    val d = v.filter(Char::isDigit).take(4)
-                                    expiry = if (d.length > 2) d.take(2) + "/" + d.drop(2) else d
-                                    clear("expiry")
-                                },
-                                enabled = !manualLast4Mode,
-                                label = { Text("Expiry") },
-                                placeholder = {
-                                    Text(
-                                        when {
-                                            manualLast4Mode -> "Disabled"
-                                            stored[1] -> "••/••"
-                                            else -> "MM/YY"
-                                        },
-                                    )
-                                },
-                                singleLine = true,
-                                shape = MaterialTheme.shapes.small,
-                                colors = fieldColors,
-                                textStyle = MonoMedium,
-                                isError = !manualLast4Mode && expiryErr != null,
-                                supportingText = if (!manualLast4Mode) expiryErr?.let { { Text(it) } } else null,
-                                visualTransformation = ExpirySlash,
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, autoCorrectEnabled = false),
-                                modifier = Modifier.weight(1f),
-                            )
-                            val cvvErr = if (!manualLast4Mode) (errors["cvv"] ?: validateCvv(cvv, network, isSaveCheck = false)) else null
-                            val maxCvvDigits = if (isAmex) 4 else 3
-                            OutlinedTextField(
-                                value = if (manualLast4Mode) "" else cvv,
-                                onValueChange = { cvv = it.filter(Char::isDigit).take(maxCvvDigits); clear("cvv") },
-                                enabled = !manualLast4Mode,
-                                label = { Text(if (isAmex) "CID" else "CVV") },
-                                placeholder = {
-                                    Text(
-                                        when {
-                                            manualLast4Mode -> "Disabled"
-                                            stored[2] -> if (isAmex) "••••" else "•••"
-                                            else -> if (isAmex) "1234" else "123"
-                                        },
-                                    )
-                                },
-                                singleLine = true,
-                                shape = MaterialTheme.shapes.small,
-                                colors = fieldColors,
-                                textStyle = MonoMedium,
-                                isError = !manualLast4Mode && cvvErr != null,
-                                supportingText = if (!manualLast4Mode) cvvErr?.let { { Text(it) } } else null,
-                                visualTransformation = PasswordVisualTransformation(),
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword, autoCorrectEnabled = false),
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-
-                        AnimatedVisibility(visible = manualLast4Mode) {
-                            Surface(
-                                shape = MaterialTheme.shapes.small,
-                                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .border(0.6.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f), MaterialTheme.shapes.small),
-                            ) {
-                                Row(
-                                    Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    Icon(
-                                        Icons.Outlined.Lock,
-                                        null,
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(15.dp),
-                                    )
-                                    Text(
-                                        "MM/YY, CVV & checkout suggestions in other apps are disabled.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            CaptureActionTile(Icons.Outlined.PhotoCamera, "Scan", Modifier.weight(1f)) {
+                                val lockdown = runCatching { com.devanandsb.ccmanager.CardsApp.from(appContext).prefs.completeDataLockdown }.getOrDefault(false)
+                                if (false) {
+                                    android.widget.Toast.makeText(context, "Camera scan is blocked by Complete Data Lockdown.", android.widget.Toast.LENGTH_LONG).show()
+                                } else {
+                                    scanning = true
                                 }
                             }
-                        }
-
-                        Field(
-                            nickname, { nickname = it; clear("nickname") },
-                            "Card nickname",
-                            hint = "e.g. $issuer Credit Card",
-                            caps = KeyboardCapitalization.Words,
-                            colors = fieldColors,
-                        )
-
-                        // Restored clean two-column select bar for Bank & Card Network
-                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            SelectField(
-                                "Bank", issuer, open = showBank, onClick = { showBank = true; clear("issuer") }, modifier = Modifier.weight(1.4f),
-                                leadingIcon = { BankBadge(issuer, size = 24.dp) },
-                                isError = errors["issuer"] != null,
-                                supportingText = errors["issuer"],
-                                colors = fieldColors,
-                            )
-                            SelectField(
-                                "Network", network, open = netOpen, onClick = { netOpen = true }, modifier = Modifier.weight(1f),
-                                inline = { NetworkMark(network) },
-                                colors = fieldColors,
-                            ) {
-                                DropdownMenu(expanded = netOpen, onDismissRequest = { netOpen = false }) {
-                                    Issuers.networks.forEach { n ->
-                                        DropdownMenuItem(
-                                            text = { Text(n) },
-                                            leadingIcon = { Box(Modifier.width(44.dp), contentAlignment = Alignment.Center) { NetworkMark(n) } },
-                                            trailingIcon = if (n == network) { { Icon(Icons.Filled.Check, null) } } else null,
-                                            onClick = { network = n; networkManual = true; netOpen = false },
-                                        )
-                                    }
+                            if (canTap) CaptureActionTile(Icons.Outlined.Contactless, "NFC Tap", Modifier.weight(1f)) {
+                                val lockdown = runCatching { com.devanandsb.ccmanager.CardsApp.from(appContext).prefs.completeDataLockdown }.getOrDefault(false)
+                                if (false) {
+                                    android.widget.Toast.makeText(context, "NFC tap is blocked by Complete Data Lockdown.", android.widget.Toast.LENGTH_LONG).show()
+                                } else {
+                                    tapping = true
                                 }
+                            }
+                            CaptureActionTile(Icons.Outlined.Palette, "Design", Modifier.weight(1f)) {
+                                showDesign = true
                             }
                         }
                     }
                 }
 
-                // Section 2: Optional Billing Details On-Off Switch + Luxury Statement-Sync Copy
-                VaultCardContainer {
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    val next = !knowBillingDetails
-                                    knowBillingDetails = next
-                                    if (!next) {
-                                        billingSet = false
-                                        loadedDue = null
-                                        errors = errors - "statementDay" - "dueOffset" - "limit" - "pendingAmount" - "postSpendAmount"
-                                    }
-                                },
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                SectionEyebrow("2. Billing profile")
-                                Text(
-                                    "Do you know your billing date?",
-                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                )
-                                Text(
-                                    "Add your billing date, payment due date, and credit limit now—or leave this off and we’ll effortlessly extract every detail from the statement you upload.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            Switch(
-                                checked = knowBillingDetails,
-                                onCheckedChange = { checked ->
-                                    knowBillingDetails = checked
-                                    if (!checked) {
-                                        billingSet = false
-                                        loadedDue = null
-                                        errors = errors - "statementDay" - "dueOffset" - "limit" - "pendingAmount" - "postSpendAmount"
-                                    }
-                                },
-                            )
-                        }
-
-                        AnimatedVisibility(visible = !knowBillingDetails) {
-                            val localImporter = rememberPdfImporterForCard(onOutcome = { outcome, _ ->
-                                val p = outcome.prefill
-                                val userIssuer = issuer.trim()
-                                val userLast4 = if (!manualLast4Mode && number.filter(Char::isDigit).length >= 12) {
-                                    number.filter(Char::isDigit).takeLast(4)
-                                } else {
-                                    last4.trim()
-                                }
-
-                                val isUserIssuerSet = userIssuer.isNotBlank() && userIssuer != "Other" && issuerManual
-                                val isUserLast4Set = userLast4.length == 4
-
-                                val pdfIssuer = p?.issuer ?: outcome.detectedIssuer
-                                val pdfLast4 = p?.cardNumber?.takeLast(4) ?: p?.last4 ?: outcome.detectedLast4
-
-                                val bankMatches = pdfIssuer.isNullOrBlank() || pdfIssuer == "Other" || 
-                                    Issuers.sameIssuer(pdfIssuer, userIssuer) || pdfIssuer.equals(userIssuer, ignoreCase = true)
-                                val last4Matches = pdfLast4.isNullOrBlank() || pdfLast4 == userLast4
-
-                                if ((isUserIssuerSet && !bankMatches) || (isUserLast4Set && !last4Matches)) {
-                                    error = "This statement doesn't belong to this card"
-                                } else if (p != null) {
-                                    error = null
-                                    p.issuer?.let { 
-                                        if (!isUserIssuerSet || issuer == "Other" || issuer.isBlank()) {
-                                            issuer = it
-                                            val can = com.devanandsb.ccmanager.domain.Issuers.canonical(it) ?: it
-                                            cardIssuer = can
-                                            issuerManual = true
-                                        }
-                                    }
-                                    p.cardNumber?.let { 
-                                        if (number.isBlank()) {
-                                            number = it
-                                            last4 = it.takeLast(4)
-                                            manualLast4Mode = false
-                                            numberAutoFilledLast4 = true
-                                        }
-                                    } ?: p.last4?.let { 
-                                        if (!isUserLast4Set) {
-                                            last4 = it
-                                            manualLast4Mode = true
-                                        }
-                                    }
-                                    p.expiry?.let { if (expiry.isBlank()) expiry = it }
-                                    p.cvv?.let { if (cvv.isBlank()) cvv = it }
-                                    p.network?.let { 
-                                        if (!networkManual) {
-                                            network = it
-                                            networkManual = true
-                                        }
-                                    }
-                                    p.nickname?.let { 
-                                        if (nickname.isBlank()) {
-                                            nickname = it
-                                        }
-                                    }
-                                    p.statementEpochDay?.let { statementDay = java.time.LocalDate.ofEpochDay(it).dayOfMonth.toString() }
-                                    p.dueOffsetDays?.let { dueOffset = it.toString() }
-                                    p.limitPaise?.let { limit = com.devanandsb.ccmanager.domain.Money.toInput(it) }
-                                    p.totalDuePaise?.let { 
-                                        if (it > 0L) {
-                                            hasPending = true
-                                            pendingPaymentStatus = "NOT_PAID"
-                                            pendingAmount = com.devanandsb.ccmanager.domain.Money.toInput(it)
-                                        } else {
-                                            hasPending = false
-                                            pendingPaymentStatus = "FULLY_PAID"
-                                            pendingAmount = ""
-                                        }
-                                    }
-                                    knowBillingDetails = true
-                                    billingSet = true
-                                }
-                            })
-                            
-                            val dashColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
-                            val dashEffect = remember { androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(20f, 10f), 0f) }
-                            
+                // 3-Step Studio Switcher (Step Tabs)
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        Modifier.padding(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        val steps = listOf(1 to "1. Card", 2 to "2. Billing", 3 to "3. Alerts")
+                        steps.forEach { (stepNum, stepLabel) ->
+                            val selected = currentStep == stepNum
                             Surface(
-                                shape = MaterialTheme.shapes.medium,
-                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.04f),
-                                onClick = { 
-                                    error = null
-                                    if (onImportRequest != null) {
-                                        onImportRequest(if (isNew) null else cardId)
-                                    } else {
-                                        localImporter(if (isNew) null else cardId)
-                                    }
-                                },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 4.dp)
-                                    .drawBehind {
-                                        drawRoundRect(
-                                            color = dashColor,
-                                            style = androidx.compose.ui.graphics.drawscope.Stroke(
-                                                width = 1.2f.dp.toPx(),
-                                                pathEffect = dashEffect
-                                            ),
-                                            cornerRadius = androidx.compose.ui.geometry.CornerRadius(12.dp.toPx())
-                                        )
-                                    }
+                                shape = CircleShape,
+                                color = if (selected) MaterialTheme.colorScheme.primary else Color.Transparent,
+                                contentColor = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                onClick = { currentStep = stepNum },
+                                modifier = Modifier.weight(1f),
                             ) {
                                 Box(
-                                    modifier = Modifier.padding(16.dp),
-                                    contentAlignment = Alignment.Center
+                                    Modifier.padding(vertical = 8.dp),
+                                    contentAlignment = Alignment.Center,
                                 ) {
+                                    Text(
+                                        stepLabel,
+                                        style = MaterialTheme.typography.labelMedium.copy(
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                        ),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Step Panels: Active Step Panel Only
+                when (currentStep) {
+                    1 -> {
+                        // Section 1: Card Details
+                        VaultCardContainer {
+                            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                Row(
+                                    Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    SectionEyebrow("Card identity")
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                                     ) {
                                         Icon(
-                                            Icons.Outlined.UploadFile,
-                                            contentDescription = "Upload",
+                                            if (manualLast4Mode) Icons.Outlined.Shield else Icons.Outlined.Lock,
+                                            null,
                                             tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(24.dp),
+                                            modifier = Modifier.size(13.dp),
                                         )
-                                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(
+                                            if (manualLast4Mode) "Privacy only" else "Locked on your phone",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary,
+                                        )
+                                    }
+                                }
+
+                                CardEntryModeSelector(
+                                    last4Only = manualLast4Mode,
+                                    onSelect = { wantLast4Only ->
+                                        if (wantLast4Only == manualLast4Mode) return@CardEntryModeSelector
+                                        if (wantLast4Only) {
+                                            if (digits.length >= 4 && last4.isBlank()) {
+                                                last4 = digits.takeLast(4)
+                                            }
+                                            number = ""
+                                            expiry = ""
+                                            cvv = ""
+                                            numberAutoFilledLast4 = false
+                                            manualLast4Mode = true
+                                            errors = errors - "number" - "expiry" - "cvv"
+                                        } else {
+                                            manualLast4Mode = false
+                                            errors = errors - "last4"
+                                        }
+                                    },
+                                )
+
+                                val maxNumDigits = if (isAmex) 15 else 16
+                                if (!manualLast4Mode) {
+                                    OutlinedTextField(
+                                        value = number,
+                                        onValueChange = { v ->
+                                            val clean = v.filter(Char::isDigit).take(maxNumDigits)
+                                            if (clean.take(6) != digits.take(6)) {
+                                                issuerFromCard = false
+                                            }
+                                            number = clean
+                                            val detectedNet = CardNumbers.detectNetwork(clean)
+                                            if (detectedNet != null) {
+                                                if (!networkManual) network = detectedNet
+                                            }
+                                            if (clean.length >= 12) {
+                                                last4 = clean.takeLast(4)
+                                                numberAutoFilledLast4 = true
+                                            } else if (clean.isEmpty()) {
+                                                issuer = baselineIssuer
+                                                network = baselineNetwork
+                                                art = baselineArt
+                                                issuerManual = isNew && baselineIssuer != "Other"
+                                                networkManual = isNew && activePrefill?.network != null
+                                                issuerFromCard = false
+                                                last4 = if (isNew) activePrefill?.last4.orEmpty() else ""
+                                                numberAutoFilledLast4 = false
+                                            }
+                                            clear("number"); clear("last4")
+                                        },
+                                        label = { Text("Card number") },
+                                        placeholder = { Text(if (stored[0]) "Stored (•••• ${last4.ifBlank { "••••" }}). Type to replace." else if (isAmex) "0000 000000 00000" else "0000 0000 0000 0000") },
+                                        singleLine = true,
+                                        shape = MaterialTheme.shapes.small,
+                                        colors = fieldColors,
+                                        textStyle = MonoMedium,
+                                        isError = errors["number"] != null || numberWarning != null,
+                                        supportingText = (errors["number"] ?: numberWarning)?.let { { Text(it) } },
+                                        visualTransformation = AmexOrStandardCardSpacing(isAmex),
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, autoCorrectEnabled = false),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                } else {
+                                    OutlinedTextField(
+                                        value = last4,
+                                        onValueChange = { v ->
+                                            val clean = v.filter(Char::isDigit).take(4)
+                                            last4 = clean
+                                            numberAutoFilledLast4 = false
+                                            clear("last4"); clear("number")
+                                        },
+                                        label = { Text("Last 4 digits") },
+                                        placeholder = { Text("1234") },
+                                        prefix = { Text("••••  ", style = MonoMedium) },
+                                        singleLine = true,
+                                        shape = MaterialTheme.shapes.small,
+                                        colors = fieldColors,
+                                        textStyle = MonoMedium,
+                                        isError = errors["last4"] != null,
+                                        supportingText = (errors["last4"] ?: "Enough to track bills, statements & reminders")
+                                            .let { msg -> { Text(msg) } },
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, autoCorrectEnabled = false),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                }
+
+                                Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.Top) {
+                                    val expiryErr = if (!manualLast4Mode) (errors["expiry"] ?: validateExpiry(expiry, isSaveCheck = false)) else null
+                                    OutlinedTextField(
+                                        value = if (manualLast4Mode) "" else expiry.filter(Char::isDigit),
+                                        onValueChange = { v ->
+                                            val d = v.filter(Char::isDigit).take(4)
+                                            expiry = if (d.length > 2) d.take(2) + "/" + d.drop(2) else d
+                                            clear("expiry")
+                                        },
+                                        enabled = !manualLast4Mode,
+                                        label = { Text("Expiry") },
+                                        placeholder = {
                                             Text(
-                                                "Upload Statement PDF",
-                                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                                                color = MaterialTheme.colorScheme.primary,
+                                                when {
+                                                    manualLast4Mode -> "Disabled"
+                                                    stored[1] -> "••/••"
+                                                    else -> "MM/YY"
+                                                },
+                                            )
+                                        },
+                                        singleLine = true,
+                                        shape = MaterialTheme.shapes.small,
+                                        colors = fieldColors,
+                                        textStyle = MonoMedium,
+                                        isError = !manualLast4Mode && expiryErr != null,
+                                        supportingText = if (!manualLast4Mode) expiryErr?.let { { Text(it) } } else null,
+                                        visualTransformation = ExpirySlash,
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, autoCorrectEnabled = false),
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    val cvvErr = if (!manualLast4Mode) (errors["cvv"] ?: validateCvv(cvv, network, isSaveCheck = false)) else null
+                                    val maxCvvDigits = if (isAmex) 4 else 3
+                                    OutlinedTextField(
+                                        value = if (manualLast4Mode) "" else cvv,
+                                        onValueChange = { cvv = it.filter(Char::isDigit).take(maxCvvDigits); clear("cvv") },
+                                        enabled = !manualLast4Mode,
+                                        label = { Text(if (isAmex) "CID" else "CVV") },
+                                        placeholder = {
+                                            Text(
+                                                when {
+                                                    manualLast4Mode -> "Disabled"
+                                                    stored[2] -> if (isAmex) "••••" else "•••"
+                                                    else -> if (isAmex) "1234" else "123"
+                                                },
+                                            )
+                                        },
+                                        singleLine = true,
+                                        shape = MaterialTheme.shapes.small,
+                                        colors = fieldColors,
+                                        textStyle = MonoMedium,
+                                        isError = !manualLast4Mode && cvvErr != null,
+                                        supportingText = if (!manualLast4Mode) cvvErr?.let { { Text(it) } } else null,
+                                        visualTransformation = PasswordVisualTransformation(),
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword, autoCorrectEnabled = false),
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+
+                                AnimatedVisibility(visible = manualLast4Mode) {
+                                    Surface(
+                                        shape = MaterialTheme.shapes.small,
+                                        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .border(0.6.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f), MaterialTheme.shapes.small),
+                                    ) {
+                                        Row(
+                                            Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            Icon(
+                                                Icons.Outlined.Lock,
+                                                null,
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(15.dp),
                                             )
                                             Text(
-                                                "Auto-fill card & billing details",
+                                                "MM/YY, CVV & checkout suggestions in other apps are disabled.",
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             )
                                         }
                                     }
                                 }
+
+                                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    SelectField(
+                                        "Bank", issuer, open = showBank, onClick = { showBank = true; clear("issuer") }, modifier = Modifier.weight(1.4f),
+                                        leadingIcon = { BankBadge(issuer, size = 24.dp) },
+                                        isError = errors["issuer"] != null,
+                                        supportingText = errors["issuer"],
+                                        colors = fieldColors,
+                                    )
+                                    SelectField(
+                                        "Network", network, open = netOpen, onClick = { netOpen = true }, modifier = Modifier.weight(1f),
+                                        inline = { NetworkMark(network) },
+                                        colors = fieldColors,
+                                    ) {
+                                        DropdownMenu(expanded = netOpen, onDismissRequest = { netOpen = false }) {
+                                            Issuers.networks.forEach { n ->
+                                                DropdownMenuItem(
+                                                    text = { Text(n) },
+                                                    leadingIcon = { Box(Modifier.width(44.dp), contentAlignment = Alignment.Center) { NetworkMark(n) } },
+                                                    trailingIcon = if (n == network) { { Icon(Icons.Filled.Check, null) } } else null,
+                                                    onClick = { network = n; networkManual = true; netOpen = false },
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                Field(
+                                    nickname, { nickname = it; clear("nickname") },
+                                    "Card nickname",
+                                    hint = "e.g. $issuer Credit Card",
+                                    caps = KeyboardCapitalization.Words,
+                                    colors = fieldColors,
+                                )
                             }
                         }
-
-                        AnimatedVisibility(visible = knowBillingDetails) {
+                    }
+                    2 -> {
+                        // Section 2: Billing Cycle
+                        VaultCardContainer {
                             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                HorizontalDivider(thickness = 0.6.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                                val localImporter = rememberPdfImporterForCard(onOutcome = { outcome, _ ->
+                                    val p = outcome.prefill
+                                    val userIssuer = issuer.trim()
+                                    val userLast4 = if (!manualLast4Mode && number.filter(Char::isDigit).length >= 12) {
+                                        number.filter(Char::isDigit).takeLast(4)
+                                    } else {
+                                        last4.trim()
+                                    }
+
+                                    val isUserIssuerSet = userIssuer.isNotBlank() && userIssuer != "Other" && issuerManual
+                                    val isUserLast4Set = userLast4.length == 4
+
+                                    val pdfIssuer = p?.issuer ?: outcome.detectedIssuer
+                                    val pdfLast4 = p?.cardNumber?.takeLast(4) ?: p?.last4 ?: outcome.detectedLast4
+
+                                    val bankMatches = pdfIssuer.isNullOrBlank() || pdfIssuer == "Other" || 
+                                        Issuers.sameIssuer(pdfIssuer, userIssuer) || pdfIssuer.equals(userIssuer, ignoreCase = true)
+                                    val last4Matches = pdfLast4.isNullOrBlank() || pdfLast4 == userLast4
+
+                                    if ((isUserIssuerSet && !bankMatches) || (isUserLast4Set && !last4Matches)) {
+                                        error = "This statement doesn't belong to this card"
+                                    } else if (p != null) {
+                                        error = null
+                                        p.issuer?.let { 
+                                            if (!isUserIssuerSet || issuer == "Other" || issuer.isBlank()) {
+                                                issuer = it
+                                                val can = com.devanandsb.ccmanager.domain.Issuers.canonical(it) ?: it
+                                                cardIssuer = can
+                                                issuerManual = true
+                                            }
+                                        }
+                                        p.cardNumber?.let { 
+                                            if (number.isBlank()) {
+                                                number = it
+                                                last4 = it.takeLast(4)
+                                                manualLast4Mode = false
+                                                numberAutoFilledLast4 = true
+                                            }
+                                        } ?: p.last4?.let { 
+                                            if (!isUserLast4Set) {
+                                                last4 = it
+                                                manualLast4Mode = true
+                                            }
+                                        }
+                                        p.expiry?.let { if (expiry.isBlank()) expiry = it }
+                                        p.cvv?.let { if (cvv.isBlank()) cvv = it }
+                                        p.network?.let { 
+                                            if (!networkManual) {
+                                                network = it
+                                                networkManual = true
+                                            }
+                                        }
+                                        p.nickname?.let { 
+                                            if (nickname.isBlank()) {
+                                                nickname = it
+                                            }
+                                        }
+                                        p.statementEpochDay?.let { statementDay = java.time.LocalDate.ofEpochDay(it).dayOfMonth.toString() }
+                                        p.dueOffsetDays?.let { dueOffset = it.toString() }
+                                        p.limitPaise?.let { limit = com.devanandsb.ccmanager.domain.Money.toInput(it) }
+                                        p.totalDuePaise?.let { 
+                                            if (it > 0L) {
+                                                hasPending = true
+                                                pendingPaymentStatus = "NOT_PAID"
+                                                pendingAmount = com.devanandsb.ccmanager.domain.Money.toInput(it)
+                                            } else {
+                                                hasPending = false
+                                                pendingPaymentStatus = "FULLY_PAID"
+                                                pendingAmount = ""
+                                            }
+                                        }
+                                        knowBillingDetails = true
+                                        billingSet = true
+                                    }
+                                })
+                                
+                                val dashColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
+                                val dashEffect = remember { androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(20f, 10f), 0f) }
+                                
+                                Surface(
+                                    shape = MaterialTheme.shapes.medium,
+                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.04f),
+                                    onClick = { 
+                                        error = null
+                                        if (onImportRequest != null) {
+                                            onImportRequest(if (isNew) null else cardId)
+                                        } else {
+                                            localImporter(if (isNew) null else cardId)
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 4.dp)
+                                        .drawBehind {
+                                            drawRoundRect(
+                                                color = dashColor,
+                                                style = androidx.compose.ui.graphics.drawscope.Stroke(
+                                                    width = 1.2f.dp.toPx(),
+                                                    pathEffect = dashEffect
+                                                ),
+                                                cornerRadius = androidx.compose.ui.geometry.CornerRadius(12.dp.toPx())
+                                            )
+                                        }
+                                ) {
+                                    Box(
+                                        modifier = Modifier.padding(16.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(16.dp),
+                                        ) {
+                                            Icon(
+                                                Icons.Outlined.UploadFile,
+                                                contentDescription = "Upload",
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(24.dp),
+                                            )
+                                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                Text(
+                                                    "Auto-fill from Statement PDF",
+                                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                )
+                                                Text(
+                                                    "Skip typing dates and limits manually",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
 
                                 val sd = statementDay.toIntOrNull()?.takeIf { it in 1..31 }
                                 val off = dueOffset.toIntOrNull()
-
-                                Surface(
-                                    shape = MaterialTheme.shapes.medium,
-                                    color = if (billingSet) MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)
-                                    else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.65f),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .border(
-                                            0.75.dp,
-                                            if (billingSet) MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)
-                                            else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
-                                            MaterialTheme.shapes.medium,
-                                        ),
-                                ) {
-                                    Row(
-                                        Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    ) {
-                                        Icon(
-                                            Icons.Outlined.Schedule,
-                                            null,
-                                            tint = if (billingSet) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(18.dp),
-                                        )
-                                        val cycleSummary = when {
-                                            shownDue != null && sd != null ->
-                                                "Bills on ${ordinal(sd)} · Pay by ${Dates.weekday(shownDue)}" + (off?.let { " (+${it}d)" } ?: "")
-                                            shownDue != null ->
-                                                "Pay by ${Dates.weekday(shownDue)}" + (off?.let { " · $it days after bill" } ?: "")
-                                            billingSet && sd != null && off != null ->
-                                                "Bills on ${ordinal(sd)} · Due $off days later"
-                                            else ->
-                                                "Select your statement day and due date to activate cycle & upload reminders"
-                                        }
-                                        Text(
-                                            cycleSummary,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = if (billingSet) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                    }
-                                }
 
                                 Row(
                                     Modifier.fillMaxWidth(),
@@ -1479,44 +1517,31 @@ fun EditScreen(
                             }
                         }
                     }
-                }
-
-                // Expandable Reminders & Notes
-                Panel(padded = false) {
-                    ExpandRow(
-                        Icons.Outlined.Tune,
-                        "More options",
-                        "Reminders · ${reminderLeadsSummary(Billing.parseLeads(leads))}",
-                        openExtras,
-                        { openExtras = !openExtras },
-                    ) {
-                        val chosenLeads = Billing.parseLeads(leads).toSet()
-                        Text("Reminder days before due", style = MaterialTheme.typography.labelLarge)
-                        val opts = (listOf(7, 5, 3, 2, 1, 0) + chosenLeads).distinct().sortedDescending()
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            opts.forEach { dDay ->
-                                val on = dDay in chosenLeads
-                                VaultFilterChip(
-                                    label = reminderLeadLabel(dDay),
-                                    selected = on,
-                                    onClick = {
-                                        val next = if (on) chosenLeads - dDay else chosenLeads + dDay
-                                        leads = next.sortedDescending().joinToString(",")
-                                    },
-                                )
+                    else -> {
+                        // Section 3: Alerts & Notes
+                        VaultCardContainer {
+                            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                val chosenLeads = Billing.parseLeads(leads).toSet()
+                                Text("Due date reminders", style = MaterialTheme.typography.labelLarge)
+                                val opts = (listOf(7, 5, 3, 2, 0) + chosenLeads).distinct().sortedDescending()
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    opts.forEach { dDay ->
+                                        val on = dDay in chosenLeads
+                                        VaultFilterChip(
+                                            label = reminderLeadLabel(dDay),
+                                            selected = on,
+                                            onClick = {
+                                                val next = if (on) chosenLeads - dDay else chosenLeads + dDay
+                                                leads = next.sortedDescending().joinToString(",")
+                                            },
+                                        )
+                                    }
+                                }
+                                Field(notes, { notes = it }, "Notes", single = false, colors = fieldColors)
                             }
                         }
-                        Field(notes, { notes = it }, "Notes", single = false, colors = fieldColors)
                     }
                 }
-
-                VaultPrimaryButton(
-                    text = if (saving) "Saving…" else if (isNew) "Save card" else "Save changes",
-                    onClick = ::save,
-                    enabled = !saving,
-                    icon = Icons.Filled.Check,
-                    modifier = Modifier.fillMaxWidth(),
-                )
             }
         }
     }
@@ -1682,22 +1707,22 @@ private fun LiveCardPreviewHero(
     previewInk: Color,
     onClickDesign: () -> Unit,
 ) {
-    val cardShape = RoundedCornerShape(24.dp)
+    val cardShape = RoundedCornerShape(16.dp)
     val dim = previewInk.copy(alpha = if (previewInk == Color.White) 0.75f else 0.68f)
     val rim = remember(previewInk) {
         Brush.linearGradient(
             listOf(
-                Color.White.copy(alpha = if (previewInk == Color.White) 0.36f else 0.62f),
-                Color.White.copy(alpha = 0.06f),
-                Color.White.copy(alpha = 0.18f),
+                Color.White.copy(alpha = if (previewInk == Color.White) 0.28f else 0.50f),
+                Color.White.copy(alpha = 0.05f),
+                Color.White.copy(alpha = 0.15f),
             ),
         )
     }
     val gloss = remember {
         Brush.linearGradient(
-            0f to Color.White.copy(alpha = 0.15f),
-            0.42f to Color.White.copy(alpha = 0.02f),
-            1f to Color.Black.copy(alpha = 0.14f),
+            0f to Color.White.copy(alpha = 0.16f),
+            0.45f to Color.White.copy(alpha = 0.02f),
+            1f to Color.Black.copy(alpha = 0.18f),
         )
     }
     val formattedPan = remember(digits, last4) {
@@ -1731,8 +1756,8 @@ private fun LiveCardPreviewHero(
     Box(
         Modifier
             .fillMaxWidth()
-            .height(194.dp)
-            .shadow(16.dp, cardShape, ambientColor = Color.Black.copy(alpha = 0.36f), spotColor = Color.Black.copy(alpha = 0.48f))
+            .height(172.dp)
+            .shadow(12.dp, cardShape, ambientColor = Color.Black.copy(alpha = 0.35f), spotColor = Color.Black.copy(alpha = 0.45f))
             .clip(cardShape)
             .border(1.dp, rim, cardShape)
             .clickable(role = Role.Button, onClickLabel = "Customise card design", onClick = onClickDesign),
@@ -1741,104 +1766,100 @@ private fun LiveCardPreviewHero(
         Box(Modifier.matchParentSize().background(gloss))
         CappedFontScale {
             Column(
-                Modifier.fillMaxSize().padding(horizontal = 20.dp, vertical = 16.dp),
+                Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 18.dp, vertical = 16.dp),
                 verticalArrangement = Arrangement.SpaceBetween,
             ) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    BankBadge(issuer, size = 34.dp)
-                    Column(Modifier.weight(1f).padding(start = 12.dp, end = 8.dp)) {
-                        Text(
-                            nickname.ifBlank { "$issuer Credit Card" },
-                            color = previewInk,
-                            style = TextStyle(fontFamily = Mulish, fontSize = 16.sp, fontWeight = FontWeight.Bold),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            "$issuer · Credit Card",
-                            color = dim,
-                            style = TextStyle(fontFamily = InstrumentSans, fontSize = 12.sp, fontWeight = FontWeight.Medium),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    Surface(
-                        shape = CircleShape,
-                        color = previewInk.copy(alpha = 0.15f),
-                        modifier = Modifier.border(0.6.dp, previewInk.copy(alpha = 0.25f), CircleShape),
+                // Top Row: Bank Badge + Card Title + Network Text Mark
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f, fill = false),
                     ) {
-                        Row(
-                            Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        ) {
-                            Icon(Icons.Outlined.Palette, null, tint = previewInk, modifier = Modifier.size(13.dp))
+                        BankBadge(issuer, size = 32.dp)
+                        Spacer(Modifier.width(10.dp))
+                        Column {
                             Text(
-                                "Design",
+                                nickname.ifBlank { if (issuer == "Other") "New Credit Card" else "$issuer Credit Card" },
                                 color = previewInk,
-                                style = TextStyle(fontFamily = InstrumentSans, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold),
+                                style = TextStyle(fontFamily = Mulish, fontSize = 15.sp, fontWeight = FontWeight.Bold),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                "$issuer · Credit",
+                                color = dim,
+                                style = TextStyle(fontFamily = InstrumentSans, fontSize = 12.sp, fontWeight = FontWeight.Medium),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
-                }
 
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Chip()
                     Spacer(Modifier.width(8.dp))
-                    Icon(
-                        Icons.Outlined.Contactless,
-                        contentDescription = null,
-                        tint = dim.copy(alpha = 0.72f),
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(Modifier.width(10.dp))
                     Text(
-                        formattedPan,
+                        network.uppercase(),
                         color = previewInk,
                         style = TextStyle(
-                            fontFamily = SourceCodePro,
-                            fontSize = 15.sp,
-                            letterSpacing = 1.2.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        ).tabular,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                            fontFamily = Mulish,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 1.5.sp,
+                        ),
                     )
                 }
 
+                // Center Row: Clean PAN Line
+                Text(
+                    formattedPan,
+                    color = previewInk,
+                    style = TextStyle(
+                        fontFamily = SourceCodePro,
+                        fontSize = 16.sp,
+                        letterSpacing = 1.8.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    ).tabular,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(vertical = 4.dp),
+                )
+
+                // Bottom Row: Expiry & CVV
                 Row(
                     Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.Bottom,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
                         Column {
                             Text(
-                                "VALID THRU",
+                                "EXPIRY",
                                 color = dim,
-                                style = TextStyle(fontFamily = InstrumentSans, fontSize = 9.sp, letterSpacing = 1.1.sp, fontWeight = FontWeight.SemiBold),
+                                style = TextStyle(fontFamily = InstrumentSans, fontSize = 9.sp, letterSpacing = 1.sp, fontWeight = FontWeight.SemiBold),
                             )
                             Text(
                                 expiryShown,
                                 color = previewInk,
-                                style = TextStyle(fontFamily = SourceCodePro, fontSize = 13.sp, fontWeight = FontWeight.SemiBold).tabular,
+                                style = TextStyle(fontFamily = SourceCodePro, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold).tabular,
                             )
                         }
                         Column {
                             Text(
                                 "CVV",
                                 color = dim,
-                                style = TextStyle(fontFamily = InstrumentSans, fontSize = 9.sp, letterSpacing = 1.1.sp, fontWeight = FontWeight.SemiBold),
+                                style = TextStyle(fontFamily = InstrumentSans, fontSize = 9.sp, letterSpacing = 1.sp, fontWeight = FontWeight.SemiBold),
                             )
                             Text(
                                 cvvShown,
                                 color = previewInk,
-                                style = TextStyle(fontFamily = SourceCodePro, fontSize = 13.sp, fontWeight = FontWeight.SemiBold).tabular,
+                                style = TextStyle(fontFamily = SourceCodePro, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold).tabular,
                             )
                         }
-                    }
-                    if (!(issuer == "Amex" && network == "Amex")) {
-                        NetworkMark(network, onDark = true, cardInk = previewInk)
                     }
                 }
             }
