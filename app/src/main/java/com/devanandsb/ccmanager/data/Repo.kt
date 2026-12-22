@@ -461,6 +461,11 @@ class Repo(private val dao: CardDao, private val ledgerDao: LedgerDao, private v
         reschedule(cardId)
     }
 
+    suspend fun applyReminderTimeToAll(hour: Int, minute: Int) {
+        dao.setReminderTimeForAll(hour.coerceIn(0, 23), minute.coerceIn(0, 59))
+        Reminders.rescheduleAll(context)
+    }
+
     private suspend fun reschedule(id: Long) {
         val cw = cardWithDue(id) ?: return
         if (cw.card.archivedAt != null || !cw.card.hasDues) Reminders.cancel(context, id) else Reminders.schedule(context, cw)

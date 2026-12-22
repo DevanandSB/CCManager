@@ -542,6 +542,7 @@ class MainActivity : FragmentActivity() {
                                 cardId = eid,
                                 repo = app.repo,
                                 defaultLeads = app.prefs.defaultLeads,
+                                prefs = app.prefs,
                                 onDone = {
                                     if (activePendingKey != null) {
                                         pendingCardPrefill = null

@@ -53,7 +53,13 @@ class ActionReceiver : BroadcastReceiver() {
                     val c = app.repo.cardOnce(cardId) ?: return@runAsync
                     app.repo.markPaid(cardId, dueEpoch, c.outstandingPaise)
                 }
-                ACTION_SNOOZE -> Reminders.snooze(context, cardId, dueEpoch)
+                ACTION_SNOOZE -> {
+                    val c = app.repo.cardOnce(cardId)
+                    val preferred = c?.let {
+                        java.time.LocalTime.of(it.reminderHour.coerceIn(0, 23), it.reminderMinute.coerceIn(0, 59))
+                    }
+                    Reminders.snooze(context, cardId, dueEpoch, preferred)
+                }
             }
         }
     }

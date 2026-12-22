@@ -45,6 +45,26 @@ class Prefs(context: Context) {
         get() = sp.getString("default_leads", "5,2,0") ?: "5,2,0"
         set(v) = sp.edit { putString("default_leads", v) }
 
+    /** Default reminder hour (0..23) chosen by the user. */
+    var defaultReminderHour: Int
+        get() = sp.getInt("default_reminder_hour", 9).coerceIn(0, 23)
+        set(v) = sp.edit { putInt("default_reminder_hour", v.coerceIn(0, 23)) }
+
+    /** Default reminder minute (0..59) chosen by the user. */
+    var defaultReminderMinute: Int
+        get() = sp.getInt("default_reminder_minute", 0).coerceIn(0, 59)
+        set(v) = sp.edit { putInt("default_reminder_minute", v.coerceIn(0, 59)) }
+
+    /** True once the user explicitly selected their own notification time. */
+    var reminderTimeConfigured: Boolean
+        get() = sp.getBoolean("reminder_time_configured", false)
+        set(v) = sp.edit { putBoolean("reminder_time_configured", v) }
+
+    /** When true, the global reminder time applies to all cards. */
+    var sameReminderTimeForAll: Boolean
+        get() = sp.getBoolean("same_reminder_time_all", false)
+        set(v) = sp.edit { putBoolean("same_reminder_time_all", v) }
+
     /** Parser generation the stored statements were last refreshed with (see Ledger.PARSER_VERSION). */
     var parserVersion: Int
         get() = sp.getInt("parser_version", 1)

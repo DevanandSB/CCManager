@@ -112,9 +112,11 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.fragment.app.FragmentActivity
+import com.devanandsb.ccmanager.CardsApp
 import com.devanandsb.ccmanager.data.Card
 import com.devanandsb.ccmanager.data.CardKind
 import com.devanandsb.ccmanager.data.CardSecret
+import com.devanandsb.ccmanager.data.Prefs
 import com.devanandsb.ccmanager.data.Repo
 import com.devanandsb.ccmanager.data.isCredit
 import com.devanandsb.ccmanager.domain.Billing
@@ -151,9 +153,11 @@ fun EditScreen(
     onCardSaved: ((Long) -> Unit)? = null,
     onOpenCard: (Long) -> Unit = {},
     onImportRequest: ((Long?) -> Unit)? = null,
+    prefs: Prefs? = null,
 ) {
     val context = LocalContext.current
     val appContext = context.applicationContext
+    val resolvedPrefs = prefs ?: remember(appContext) { (appContext as? CardsApp)?.prefs }
     val scope = rememberCoroutineScope()
     val scroll = rememberScrollState()
     val isNew = cardId == 0L
@@ -207,6 +211,16 @@ fun EditScreen(
     var loadedDue by rememberSaveable { mutableStateOf(activePrefill?.dueEpochDay) }
 
     var leads by rememberSaveable { mutableStateOf(defaultLeads) }
+    var reminderHour by rememberSaveable { mutableIntStateOf(resolvedPrefs?.defaultReminderHour ?: 9) }
+    var reminderMinute by rememberSaveable { mutableIntStateOf(resolvedPrefs?.defaultReminderMinute ?: 0) }
+    var reminderTimeSelected by rememberSaveable {
+        mutableStateOf(
+            !isNew || (resolvedPrefs?.sameReminderTimeForAll == true && resolvedPrefs.reminderTimeConfigured),
+        )
+    }
+    var applyTimeToAll by rememberSaveable {
+        mutableStateOf(resolvedPrefs?.sameReminderTimeForAll == true)
+    }
     var notes by rememberEncryptedSaveable("edit_notes", cardId) { "" }
     var art by rememberSaveable { mutableStateOf<String?>(null) }
 
@@ -475,7 +489,11 @@ fun EditScreen(
         knowBillingDetails = c.billingSet || c.limitPaise > 0L || c.outstandingPaise > 0L
         dueOffsetManual = c.billingSet
         loadedDue = cw.due.dueDate.toEpochDay().takeIf { c.billingSet }
-        leads = c.reminderLeads; notes = c.notes; original = c.createdAt; art = c.art
+        leads = c.reminderLeads
+        reminderHour = c.reminderHour.coerceIn(0, 23)
+        reminderMinute = c.reminderMinute.coerceIn(0, 59)
+        reminderTimeSelected = true
+        notes = c.notes; original = c.createdAt; art = c.art
         baselineIssuer = c.issuer
         baselineNetwork = c.network
         baselineArt = c.art
@@ -581,6 +599,17 @@ fun EditScreen(
             if (draft.isEmpty || manualLast4Only) null
             else Vault.encrypt(resolvedId, draft, requireAuth = requireAuth)
         }
+        resolvedPrefs?.let { p ->
+            p.reminderTimeConfigured = true
+            if (applyTimeToAll) {
+                p.defaultReminderHour = card.reminderHour
+                p.defaultReminderMinute = card.reminderMinute
+                p.sameReminderTimeForAll = true
+                repo.applyReminderTimeToAll(card.reminderHour, card.reminderMinute)
+            } else {
+                p.sameReminderTimeForAll = false
+            }
+        }
         setPostSpendPaise(appContext, savedId, savedPostSpendP)
         number = ""
         expiry = ""
@@ -666,10 +695,14 @@ fun EditScreen(
             if (offset == null || offset !in 0..60) put("dueOffset", "Invalid due date offset")
             if (limitP == null) put("limit", "Not a valid amount")
             if (knowBillingDetails && hasPending && pendingAmount.isNotBlank() && pendingP == null) put("pendingAmount", "Not a valid amount")
+            if (Billing.parseLeads(leads).isNotEmpty() && !reminderTimeSelected) {
+                put("reminderTime", "Select your notification time")
+            }
         }
         if (errors.isNotEmpty()) {
             val top = errors.keys.any { it in TOP_FIELDS }
-            val bottom = errors.keys.any { it == "pendingAmount" }
+            val bottom = errors.keys.any { it == "pendingAmount" || it == "reminderTime" }
+            if ("reminderTime" in errors) currentStep = 3
             scope.launch {
                 val target = when {
                     top -> 0
@@ -694,6 +727,8 @@ fun EditScreen(
             dueOffsetDays = offset!!,
             color = Issuers.byName(issuer).color,
             reminderLeads = Billing.parseLeads(leads).joinToString(","),
+            reminderHour = reminderHour.coerceIn(0, 23),
+            reminderMinute = reminderMinute.coerceIn(0, 59),
             notes = notes.trim(),
             createdAt = original ?: System.currentTimeMillis(),
             kind = CardKind.CREDIT,
@@ -763,7 +798,7 @@ fun EditScreen(
 
     fun snapshot() = listOf(
         manualLast4Mode, nickname, issuer, network, last4, limit, knowBillingDetails, hasPending, pendingAmount, pendingPaymentStatus,
-        statementDay, dueOffset, billingSet, leads, notes, art.orEmpty(),
+        statementDay, dueOffset, billingSet, leads, reminderHour, reminderMinute, reminderTimeSelected, applyTimeToAll, notes, art.orEmpty(),
     ).joinToString("\u0000")
     var baselineSealed by rememberEncryptedSaveable("edit_baseline", cardId) { "" }
     val baseline = baselineSealed.takeIf { it.isNotEmpty() }
@@ -913,7 +948,7 @@ fun EditScreen(
                     subtitle = when (currentStep) {
                         1 -> "Step 1 of 3 · Card identity"
                         2 -> "Step 2 of 3 · Billing cycle"
-                        else -> "Step 3 of 3 · Reminders & notes"
+                        else -> "Step 3 of 3 · Bill reminders"
                     },
                     onBack = ::close,
                     backIcon = Icons.Filled.Close,
@@ -1557,9 +1592,9 @@ fun EditScreen(
                         }
                     }
                     else -> {
-                        // Section 3: Alerts & Notes
+                        // Section 3: Bill Reminders & Notification Time Clock
                         VaultCardContainer {
-                            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                                 val chosenLeads = Billing.parseLeads(leads).toSet()
                                 Text("Due date reminders", style = MaterialTheme.typography.labelLarge)
                                 val opts = (listOf(7, 5, 3, 2, 0) + chosenLeads).distinct().sortedDescending()
@@ -1572,13 +1607,45 @@ fun EditScreen(
                                             onClick = {
                                                 val next = if (on) chosenLeads - dDay else chosenLeads + dDay
                                                 leads = next.sortedDescending().joinToString(",")
+                                                if (next.isEmpty()) clear("reminderTime")
                                             },
                                         )
                                     }
                                 }
-                                Field(notes, { notes = it }, "Notes", single = false, colors = fieldColors)
                             }
                         }
+
+                        ReminderTimeModeToggle(
+                            applyToAll = applyTimeToAll,
+                            onSelectApplyToAll = { sameAll ->
+                                applyTimeToAll = sameAll
+                                if (sameAll && resolvedPrefs != null && resolvedPrefs.reminderTimeConfigured) {
+                                    reminderHour = resolvedPrefs.defaultReminderHour
+                                    reminderMinute = resolvedPrefs.defaultReminderMinute
+                                    reminderTimeSelected = true
+                                    clear("reminderTime")
+                                }
+                            },
+                        )
+
+                        VaultReminderClock(
+                            hour24 = reminderHour,
+                            minute = reminderMinute,
+                            isSelected = reminderTimeSelected,
+                            onTimeChange = { h, m ->
+                                reminderHour = h
+                                reminderMinute = m
+                                reminderTimeSelected = true
+                                clear("reminderTime")
+                            },
+                            title = if (applyTimeToAll) "Time for all cards" else "Time for this card",
+                            subtitle = when {
+                                Billing.parseLeads(leads).isEmpty() -> "Select a reminder day above to enable alerts"
+                                applyTimeToAll -> "Applies to every card on save"
+                                else -> "Custom schedule just for this card"
+                            },
+                            errorText = errors["reminderTime"],
+                        )
                     }
                 }
             }

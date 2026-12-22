@@ -554,7 +554,7 @@ private fun DueRadarVisual() {
                     Text("Amazon Pay due in 3 days", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold))
                     Text("₹1,400 · ICICI Bank •• 4821", style = MaterialTheme.typography.bodySmall.tabular, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                UrgencyBadge("9:00 AM", UrgencyLevel.Good)
+                UrgencyBadge("Custom time", UrgencyLevel.Good)
             }
         }
     }
@@ -573,7 +573,7 @@ private fun RemindersPage(prefs: Prefs) {
         visual = { DueRadarVisual() },
         kicker = "Due Reminders",
         headline = "Never pay a\nlate fee again.",
-        caption = "We will remind you at 9:00 AM on the reminder day.",
+        caption = "We will remind you at the exact time you choose.",
     ) {
         PermissionCapsule(
             icon = Icons.Outlined.NotificationsNone,
@@ -623,7 +623,7 @@ private fun PermissionCapsule(
             }
             Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                 Text("Bill notifications", style = MaterialTheme.typography.titleSmall)
-                Text("We will remind you at 9:00 AM on the reminder day", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("Pick your own reminder time per card or for all cards", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             if (allowed) {
                 UrgencyBadge("Ready", UrgencyLevel.Good)

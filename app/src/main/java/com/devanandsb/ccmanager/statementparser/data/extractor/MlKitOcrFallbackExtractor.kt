@@ -61,9 +61,16 @@ class MlKitOcrFallbackExtractor(
 
     private fun resolveOcrBudget(): OcrBudget {
         val am = runCatching { context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager }.getOrNull()
-        val isLowRam = am?.isLowRamDevice == true || Runtime.getRuntime().maxMemory() <= 256L * 1024L * 1024L
-        return if (isLowRam) {
-            OcrBudget(
+        val memInfo = ActivityManager.MemoryInfo()
+        val totalRamBytes = runCatching {
+            am?.getMemoryInfo(memInfo)
+            memInfo.totalMem
+        }.getOrDefault(0L)
+        val maxHeap = Runtime.getRuntime().maxMemory()
+        val isLowRam = am?.isLowRamDevice == true || maxHeap <= 256L * 1024L * 1024L || totalRamBytes in 1L..(2_600L * 1024L * 1024L)
+        val isMidRam3Gb = !isLowRam && (maxHeap <= 384L * 1024L * 1024L || totalRamBytes in 1L..(4_200L * 1024L * 1024L))
+        return when {
+            isLowRam -> OcrBudget(
                 targetLongEdgePx = 1550f,
                 minScale = 1.5f,
                 maxScale = 2.2f,
@@ -72,15 +79,23 @@ class MlKitOcrFallbackExtractor(
                 reOcrUpscale = 1.5f,
                 maxReOcrBoxes = 4,
             )
-        } else {
-            OcrBudget(
-                targetLongEdgePx = 2000f,
+            isMidRam3Gb -> OcrBudget(
+                targetLongEdgePx = 1800f,
+                minScale = 1.65f,
+                maxScale = 2.4f,
+                cvMaxDim = 960,
+                deskewMaxDim = 600,
+                reOcrUpscale = 1.75f,
+                maxReOcrBoxes = 6,
+            )
+            else -> OcrBudget(
+                targetLongEdgePx = 2050f,
                 minScale = 1.8f,
                 maxScale = 2.6f,
                 cvMaxDim = 1050,
                 deskewMaxDim = 650,
                 reOcrUpscale = 2.0f,
-                maxReOcrBoxes = 8,
+                maxReOcrBoxes = 10,
             )
         }
     }
@@ -168,17 +183,19 @@ class MlKitOcrFallbackExtractor(
                                     )
                                     var taggedBlocks = TinyCvTableDetector.assignBlocksToBoxes(initialBlocks, geo.boxes)
 
-                                    // Targeted contrast-enhanced re-OCR on Page 1 summary boxes that dropped digits/dates.
-                                    if (pageNo == 1 && geo.boxes.isNotEmpty()) {
-                                        val recovered = reOcrSparseSummaryBoxes(
-                                            recognizer = recognizer,
-                                            bitmap = deskewed,
-                                            scale = scale,
-                                            boxes = geo.boxes,
-                                            existingBlocks = taggedBlocks,
-                                            upscaleFactor = budget.reOcrUpscale,
-                                            maxBoxes = budget.maxReOcrBoxes,
-                                        )
+                                    // Targeted color-agnostic + polarity-inverted re-OCR on Page 1 summary boxes / top banner.
+                                    if (pageNo == 1) {
+                                        val recovered = if (geo.boxes.isNotEmpty()) {
+                                            reOcrSparseSummaryBoxes(
+                                                recognizer = recognizer,
+                                                bitmap = deskewed,
+                                                scale = scale,
+                                                boxes = geo.boxes,
+                                                existingBlocks = taggedBlocks,
+                                                upscaleFactor = budget.reOcrUpscale,
+                                                maxBoxes = budget.maxReOcrBoxes,
+                                            )
+                                        } else emptyList()
                                         if (recovered.isNotEmpty()) {
                                             taggedBlocks = TinyCvTableDetector.assignBlocksToBoxes(
                                                 PdfBoxCoordinateExtractor.deduplicateOverlappingBlocks(
@@ -186,6 +203,26 @@ class MlKitOcrFallbackExtractor(
                                                 ),
                                                 geo.boxes,
                                             )
+                                        }
+                                        // Fallback: if colored top summary banner dropped Credit Limit/Due/Bill Date, run one polarity-normalized pass on top 38%.
+                                        val topText = taggedBlocks.filter { it.y <= 340 }.joinToString(" ") { it.text }.lowercase()
+                                        val missingTopSummary = (!topText.contains("limit") && !topText.contains("total")) ||
+                                            taggedBlocks.none { it.y <= 340 && Regex("\\d+(?:,\\d+)*\\.\\d{2}").containsMatchIn(it.text) }
+                                        if (missingTopSummary) {
+                                            val bannerHits = reOcrTopSummaryBanner(
+                                                recognizer = recognizer,
+                                                bitmap = deskewed,
+                                                scale = scale,
+                                                upscaleFactor = budget.reOcrUpscale.coerceAtMost(1.5f),
+                                            )
+                                            if (bannerHits.isNotEmpty()) {
+                                                taggedBlocks = TinyCvTableDetector.assignBlocksToBoxes(
+                                                    PdfBoxCoordinateExtractor.deduplicateOverlappingBlocks(
+                                                        taggedBlocks + bannerHits,
+                                                    ),
+                                                    geo.boxes,
+                                                )
+                                            }
                                         }
                                     }
 
@@ -306,6 +343,70 @@ class MlKitOcrFallbackExtractor(
             }
         }
         return extra
+    }
+
+    /**
+     * Runs ONE lightweight color-stripped & polarity-normalized ML Kit OCR pass over the top 38%
+     * of Page 1 when colored summary banners (e.g. white text on dark blue/burgundy/purple card)
+     * caused full-page OCR to drop Credit Limit, Total Due, Minimum Due, or Bill Date.
+     */
+    private suspend fun reOcrTopSummaryBanner(
+        recognizer: TextRecognizer,
+        bitmap: Bitmap,
+        scale: Float,
+        upscaleFactor: Float,
+    ): List<TextBlock> {
+        val cropH = (bitmap.height * 0.38f).roundToInt().coerceIn(2, bitmap.height)
+        val cropW = bitmap.width.coerceAtLeast(2)
+        var rawCrop: Bitmap? = null
+        var upscaled: Bitmap? = null
+        var enhanced: Bitmap? = null
+        return try {
+            rawCrop = Bitmap.createBitmap(bitmap, 0, 0, cropW, cropH)
+            val targetBmp = if (upscaleFactor > 1.05f && cropW * upscaleFactor <= 2600f) {
+                upscaled = Bitmap.createScaledBitmap(
+                    rawCrop,
+                    (cropW * upscaleFactor).roundToInt().coerceAtLeast(2),
+                    (cropH * upscaleFactor).roundToInt().coerceAtLeast(2),
+                    true,
+                )
+                rawCrop.recycle()
+                rawCrop = null
+                upscaled
+            } else rawCrop
+            enhanced = TinyCvTableDetector.enhanceCropContrast(targetBmp)
+            if (targetBmp !== rawCrop) {
+                targetBmp.recycle()
+                upscaled = null
+            } else {
+                targetBmp.recycle()
+                rawCrop = null
+            }
+            val vision = recognizer.process(InputImage.fromBitmap(enhanced, 0)).await()
+            val cropScale = (enhanced.width.toFloat() / cropW.toFloat()) * scale
+            val out = mutableListOf<TextBlock>()
+            for (tb in vision.textBlocks) {
+                for (line in tb.lines) {
+                    val rect = line.boundingBox ?: continue
+                    val clean = normalizeOcrChunk(line.text)
+                    if (clean.isEmpty()) continue
+                    out += TextBlock(
+                        text = clean,
+                        x = (rect.left / cropScale).roundToInt(),
+                        y = (rect.top / cropScale).roundToInt(),
+                        width = (rect.width() / cropScale).roundToInt().coerceAtLeast(1),
+                        page = 1,
+                    )
+                }
+            }
+            out
+        } catch (_: OutOfMemoryError) {
+            emptyList()
+        } finally {
+            enhanced?.let { if (!it.isRecycled) it.recycle() }
+            upscaled?.let { if (!it.isRecycled) it.recycle() }
+            rawCrop?.let { if (!it.isRecycled) it.recycle() }
+        }
     }
 
     private fun extractBlocksFromVisionText(

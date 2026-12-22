@@ -662,7 +662,47 @@ object StatementSync {
         }
 
         if (prefillOnly) {
-            val prefill = extractCardPrefill(text, pages, effIssuer, candidateLast4s, received, emailSummary)
+            var prefill = extractCardPrefill(text, pages, effIssuer, candidateLast4s, received, emailSummary)
+            val missingCriticalPrefill = prefill.limitPaise == null ||
+                prefill.totalDuePaise == null ||
+                prefill.dueEpochDay == null ||
+                prefill.statementEpochDay == null
+            val p1HasImage = pages.any { it.page == 1 && it.hasEmbeddedImages }
+            if (missingCriticalPrefill && p1HasImage) {
+                val recovered = Pdf.recoverImagePagesWithOcr(
+                    context = context,
+                    bytes = mail.bytes,
+                    candidates = candidates,
+                    baseText = text,
+                    basePages = pages,
+                    pagesToOcr = setOf(1),
+                    hasExplicitAttempt = extraPasswords.isNotEmpty(),
+                )
+                if (recovered != null) {
+                    val ocrPrefill = extractCardPrefill(
+                        recovered.text,
+                        recovered.pages,
+                        Issuers.detect(recovered.text) ?: effIssuer,
+                        Text.allLast4s(recovered.text).ifEmpty { candidateLast4s },
+                        received,
+                        emailSummary,
+                    )
+                    prefill = prefill.copy(
+                        issuer = if (prefill.issuer == "Other") ocrPrefill.issuer else prefill.issuer,
+                        last4 = prefill.last4 ?: ocrPrefill.last4,
+                        cardNumber = prefill.cardNumber ?: ocrPrefill.cardNumber,
+                        expiry = prefill.expiry ?: ocrPrefill.expiry,
+                        cvv = prefill.cvv ?: ocrPrefill.cvv,
+                        network = prefill.network ?: ocrPrefill.network,
+                        nickname = prefill.nickname ?: ocrPrefill.nickname,
+                        limitPaise = prefill.limitPaise ?: ocrPrefill.limitPaise,
+                        statementEpochDay = prefill.statementEpochDay ?: ocrPrefill.statementEpochDay,
+                        dueEpochDay = prefill.dueEpochDay ?: ocrPrefill.dueEpochDay,
+                        dueOffsetDays = prefill.dueOffsetDays ?: ocrPrefill.dueOffsetDays,
+                        totalDuePaise = prefill.totalDuePaise ?: ocrPrefill.totalDuePaise,
+                    )
+                }
+            }
             val hasAnyData = prefill.issuer != "Other" ||
                 prefill.last4 != null ||
                 prefill.cardNumber != null ||
@@ -809,15 +849,21 @@ object StatementSync {
         // (or failed accounting math) and later/image pages contain embedded images, run targeted
         // offline OCR on ONLY those image pages and pick the higher-scoring ensemble result.
         val imagePages = pages.filter { it.hasEmbeddedImages }.map { it.page }.toSet()
-        val needsTargetedOcr = !StatementEnsemble.isAccountingVerified(parsed) &&
-            imagePages.isNotEmpty() &&
-            ((parsed.lines.isEmpty() && (parsed.totalDuePaise ?: 0L) > 0L) ||
-                (parsed.totalDuePaise == null && parsed.dueDate == null))
+        val missingCriticalSummary = parsed.totalDuePaise == null ||
+            parsed.minDuePaise == null ||
+            parsed.dueDate == null ||
+            parsed.statementDate == null ||
+            parsed.creditLimitPaise == null
+        val needsTargetedOcr = imagePages.isNotEmpty() && (
+            (!StatementEnsemble.isAccountingVerified(parsed) && parsed.lines.isEmpty() && (parsed.totalDuePaise ?: 0L) > 0L) ||
+                missingCriticalSummary
+            )
         if (needsTargetedOcr) {
-            val targetPages = if (parsed.totalDuePaise != null && parsed.dueDate != null && imagePages.any { it > 1 }) {
-                imagePages.filter { it > 1 }.toSet()
-            } else {
-                imagePages
+            val targetPages = when {
+                missingCriticalSummary && 1 in imagePages && parsed.lines.isNotEmpty() -> setOf(1)
+                parsed.totalDuePaise != null && parsed.dueDate != null && !missingCriticalSummary && imagePages.any { it > 1 } ->
+                    imagePages.filter { it > 1 }.toSet()
+                else -> imagePages
             }
             val recovered = Pdf.recoverImagePagesWithOcr(
                 context = context,

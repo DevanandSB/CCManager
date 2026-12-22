@@ -795,11 +795,10 @@ private class HeaderFields(rawLines: List<String>) {
     private val lower = lines.map { it.lowercase() }
     val illustrationStartIdx: Int = lines.indices.drop(8).firstOrNull { i ->
         val l = lower[i]
-        l.contains("illustrative example") || l.contains("illustration") || l.contains("sample calculation") ||
-            l.contains("how minimum amount due is calculated") || l.contains("key fact statement") ||
-            l.contains("most important terms") || l.contains("important information") ||
-            l.contains("understanding your statement") || l.contains("terms and conditions") ||
-            l.contains("terms & conditions") || l.contains("interest calculation") || l == "glossary"
+        val unambiguous = GlobalStatementOntology.ILLUSTRATION_MARKERS.any { l.contains(it) } || l.contains("illustration")
+        val secondary = i >= (lines.size * 0.55).toInt().coerceAtLeast(25) &&
+            GlobalStatementOntology.SECONDARY_STOP_MARKERS.any { l.contains(it) }
+        unambiguous || secondary
     } ?: lines.size
 
     data class AmountHit(
@@ -1231,7 +1230,7 @@ object Text {
         RegexOption.IGNORE_CASE,
     )
 
-    private val MONEY_TOKEN = Regex("^(?:C|₹|`|[\uE000-\uF8FF]|Rs\\.?|INR)?\\s?(\\d{1,3}(?:,\\d{2,3})*(?:\\.\\d{2})?)$")
+    private val MONEY_TOKEN = Regex("^(?:C|₹|r|\\$|€|£|`|[\uE000-\uF8FF]|Rs\\.?|INR|USD|EUR|GBP)?\\s?(\\d{1,3}(?:,\\d{2,3})*(?:\\.\\d{1,2})?)$")
     private val GROUPED_WHOLE_INR = Regex("(?<![\\d,.])(\\d{1,3}(?:,\\d{2})*,\\d{3})(?!\\d)")
 
     /**
@@ -1262,8 +1261,12 @@ object Text {
                 low.contains("spend limit")
 
         for (i in 0 until illustrationIdx) {
-            val l = lines[i]
+            val l = GlobalStatementOntology.normalizeCurrencyGlyphQuirks(lines[i])
             val low = l.lowercase()
+            if (GlobalStatementOntology.isCreditLimitTrapText(low) && !low.contains("available credit") && !low.contains("available limit")) {
+                // Skip pure utilization/promo/limit-increase sentences so they don't poison singleOrNull().
+                if (Regex("\\b(?:utili[sz]ed|used|increase|enhanced|temporary|eligible|%)\\b").containsMatchIn(low)) continue
+            }
             val kwMatch = creditLimitKwRx.find(low) ?: continue
             if (low.substring(0, kwMatch.range.first).trimEnd().endsWith("available")) continue
             val after = l.substring(kwMatch.range.last + 1)
@@ -1296,11 +1299,11 @@ object Text {
             // Multi-column horizontal row or stacked vertical limit block (up to 4 header lines followed by values)
             val headerSkip = (1..4).takeWhile { off ->
                 val nl = lines.getOrNull(i + off)?.lowercase() ?: return@takeWhile false
-                isLimitHeaderLine(nl) || nl in setOf("(in rs.)", "(in ₹)", "(including cash)")
+                isLimitHeaderLine(nl) || nl in setOf("(in rs.)", "(in ₹)", "(including cash)", "(incl. cash)", "(inr)")
             }.size
             val valueStart = i + 1 + headerSkip
             for (rowIdx in valueStart until minOf(valueStart + 4, illustrationIdx)) {
-                val row = lines[rowIdx]
+                val row = GlobalStatementOntology.normalizeCurrencyGlyphQuirks(lines[rowIdx])
                 val toks = mergeCurrencyPrefixes(row.split(' ').filter { it.isNotBlank() })
                 val vals = toks.mapNotNull { MONEY_TOKEN.matchEntire(it)?.groupValues?.get(1) }
                 if (vals.size >= 2 && vals.size == toks.size) {
@@ -1324,7 +1327,7 @@ object Text {
         var idx = 0
         while (idx < toks.size) {
             val t = toks[idx]
-            if ((t == "C" || t == "₹" || t == "`" || t.equals("Rs.", true) || t.equals("Rs", true) || t.equals("INR", true)) && idx + 1 < toks.size) {
+            if ((t == "C" || t == "₹" || t == "$" || t == "€" || t == "£" || t == "`" || t.equals("Rs.", true) || t.equals("Rs", true) || t.equals("INR", true)) && idx + 1 < toks.size) {
                 out += "$t${toks[idx + 1]}"
                 idx += 2
             } else {
@@ -1592,9 +1595,11 @@ class IciciParser : LabelParser(
             .map { Text.collapseFauxBold(it.replace('\u00A0', ' ').replace(Regex("[ \t]+"), " ").trim()) }
             .filter { it.isNotEmpty() }
         val fields = HeaderFields(lines)
-        val limit = spatialBase.creditLimitPaise ?: findIciciCreditLimit(lines, fields)
-        val avail = findIciciAvailableCredit(lines, fields)
         val spatialSummary = SpatialSummaryExtractor.extract(pages, total, min, due, stmtDate, opening, received)
+        val avail = findIciciAvailableCredit(lines, fields) ?: spatialSummary.availableCreditPaise
+        val limit = spatialBase.creditLimitPaise
+            ?: spatialSummary.creditLimitPaise
+            ?: findIciciCreditLimit(lines, fields, avail, spatialBase.totalDuePaise ?: spatialSummary.totalDuePaise)
         return StatementReconciler.reconcile(
             spatialBase.copy(creditLimitPaise = limit),
             StatementReconciler.Context(
@@ -1602,7 +1607,7 @@ class IciciParser : LabelParser(
                 labeledMinCandidates = (listOfNotNull(spatialBase.minDuePaise) + spatialSummary.labeledMinCandidates).distinct(),
                 page1NumericCandidates = spatialSummary.page1NumericCandidates,
                 limitPaise = limit,
-                availableCreditPaise = avail ?: spatialSummary.availableCreditPaise,
+                availableCreditPaise = avail,
                 cashLimitPaise = spatialSummary.cashLimitPaise,
                 availableCashPaise = spatialSummary.availableCashPaise,
                 equationTotalPaise = Text.summaryEquation(lines)?.second,
@@ -1727,32 +1732,46 @@ class IciciParser : LabelParser(
         )
     }
 
-    private fun findIciciCreditLimit(lines: List<String>, fields: HeaderFields): Long? {
+    private fun findIciciCreditLimit(
+        lines: List<String>,
+        fields: HeaderFields,
+        availableCredit: Long? = null,
+        totalDue: Long? = null,
+    ): Long? {
         Text.creditLimit(lines)?.let { return it }
-        val fieldCandidates = fields.amountHits(listOf("total credit limit", "credit limit (including cash)", "credit limit"))
+        val fieldCandidates = fields.amountHits(GlobalStatementOntology.CREDIT_LIMIT_LABELS)
             .filter { !it.inIllustration && it.paise >= 100_000L }
             .map { it.paise }
             .distinct()
         if (fieldCandidates.size == 1) return fieldCandidates.single()
-        if (fieldCandidates.size > 1) return null
+        if (fieldCandidates.size > 1 && availableCredit != null && totalDue != null && totalDue >= 0L) {
+            fieldCandidates.firstOrNull { abs(it - (availableCredit + totalDue)) <= 500L }?.let { return it }
+        }
         val limitStopIdx = lines.indices.drop(8).firstOrNull { idx ->
             val ll = lines[idx].lowercase()
-            ll.contains("illustrative example") || ll.contains("sample calculation") ||
-                ll.contains("how minimum amount due is calculated") || ll.contains("key fact statement")
+            GlobalStatementOntology.ILLUSTRATION_MARKERS.any { ll.contains(it) }
         } ?: lines.size
         val candidates = linkedSetOf<Long>()
         for (i in 0 until limitStopIdx) {
-            val l = lines[i]
+            val l = GlobalStatementOntology.normalizeCurrencyGlyphQuirks(lines[i])
             val low = l.lowercase()
+            if (GlobalStatementOntology.isCreditLimitTrapText(low) &&
+                Regex("\\b(?:utili[sz]ed|used|increase|enhanced|temporary|eligible|%)\\b").containsMatchIn(low)
+            ) continue
             if ((low.contains("credit limit") && !low.contains("available credit limit")) || low.contains("cr_limit")) {
-                val inline = Text.signedHeaderAmounts(l).firstNotNullOfOrNull { Text.paise(it) }
+                val after = l.substringAfter("credit limit", l.substringAfter("cr_limit", l))
+                    .substringBefore("available credit", "")
+                    .ifBlank { l }
+                val inline = Text.signedHeaderAmounts(after).firstNotNullOfOrNull { Text.paise(it) }
                 if (inline != null && inline >= 100_000L) {
                     candidates += inline
                     continue
                 }
                 for (off in 1..3) {
                     if (i + off >= limitStopIdx) continue
-                    val next = lines.getOrNull(i + off) ?: continue
+                    val next = GlobalStatementOntology.normalizeCurrencyGlyphQuirks(lines.getOrNull(i + off) ?: continue)
+                    val nl = next.lowercase()
+                    if (nl.contains("available") || nl.contains("cash limit") || nl.contains("utili")) continue
                     val v = Text.signedHeaderAmounts(next).firstNotNullOfOrNull { Text.paise(it) }
                     if (v != null && v >= 100_000L) {
                         candidates += v
@@ -1761,7 +1780,11 @@ class IciciParser : LabelParser(
                 }
             }
         }
-        return candidates.singleOrNull()
+        if (candidates.size == 1) return candidates.single()
+        if (candidates.size > 1 && availableCredit != null && totalDue != null && totalDue >= 0L) {
+            candidates.firstOrNull { abs(it - (availableCredit + totalDue)) <= 500L }?.let { return it }
+        }
+        return null
     }
 
     private fun findIciciAvailableCredit(lines: List<String>, fields: HeaderFields): Long? {

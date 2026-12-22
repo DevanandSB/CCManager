@@ -205,28 +205,33 @@ object SpatialSummaryExtractor {
                 base.map { if (it.isBefore(resolvedStmtDate)) it.plusYears(1) else it }
             } else base
         }
-        val resolvedDueDate = if (resolvedStmtDate != null) {
-            dueDates.firstOrNull { !it.isBefore(resolvedStmtDate) && it <= resolvedStmtDate.plusDays(60) } ?: dueDates.firstOrNull()
-        } else dueDates.firstOrNull()
 
         // Limits across Page 1 and non-illustration Limit Summary pages (e.g. Slice Page 10)
         val nonIllusSpans = pages.flatMap { it.spans }.filter(::isBeforeIllustration)
         val nonIllusByPage = nonIllusSpans.groupBy { it.page }.values.map { fuseWrappedHeaderRows(groupRows(it)) }
-        val limitLabels = listOf(
-            "total credit limit", "sanctioned credit limit", "sanctioned limit",
-            "maximum credit limit", "total card limit", "assigned credit limit",
-            "credit limit (including cash)", "credit limit (inr)", "credit limit (rs.)",
-            "credit limit", "cr. limit", "card limit",
-        )
+        val limitLabels = GlobalStatementOntology.CREDIT_LIMIT_LABELS
         val availCreditLabels = listOf("available credit (including cash)", "available credit limit", "available credit", "available limit")
         val cashLimitLabels = listOf("cash limit (including cash)", "total cash limit", "cash limit")
         val availCashLabels = listOf("available cash (including cash)", "available cash limit", "available cash")
 
-        val creditLimitCandidates = nonIllusByPage
-            .flatMap { rows -> extractFieldAmounts(rows.flatten(), rows, limitLabels, allowLimitLabels = true) }
+        // 2D Table-Driven Summary Extraction (color-agnostic: matches cells by table row/column geometry)
+        val p1Tables = p1.tables
+        val tableSummary = extractFromSummaryTables(
+            spans = p1Spans,
+            tables = p1Tables,
+            totalLabels = totalLabels,
+            minLabels = minLabels,
+            dueLabels = dueLabels,
+            stmtDateLabels = stmtDateLabels,
+            openingLabels = openingLabels,
+            limitLabels = limitLabels,
+            fallbackYear = explicitYearHint,
+        )
+
+        val spatialLimitCandidates = nonIllusByPage
+            .flatMap { rows -> extractFieldAmounts(rows.flatten(), rows, limitLabels, allowLimitLabels = true, rejectCreditLimitTraps = true) }
             .filter { it >= 100_000L }
-            .distinct()
-        val creditLimit = creditLimitCandidates.singleOrNull()
+        val creditLimitCandidates = (tableSummary.limitCandidates + spatialLimitCandidates).distinct()
         val availCredit = extractFieldAmounts(p1Spans, p1Rows, availCreditLabels, allowLimitLabels = true).firstOrNull()
         val cashLimit = extractFieldAmounts(p1Spans, p1Rows, cashLimitLabels, allowLimitLabels = true).firstOrNull()
         val availCash = extractFieldAmounts(p1Spans, p1Rows, availCashLabels, allowLimitLabels = true).firstOrNull()
@@ -234,7 +239,7 @@ object SpatialSummaryExtractor {
         // Equation / summary breakdown row on Page 1 (e.g. Axis "Previous Balance - Payments - Credits + Purchase ... =Total Payment Due")
         val eq = extractFormulaRow(p1Rows)
 
-        val openingCands = extractFieldAmounts(p1Spans, p1Rows, openingLabels)
+        val openingCands = (tableSummary.openings + extractFieldAmounts(p1Spans, p1Rows, openingLabels)).distinct()
         val purchasesCands = extractFieldAmounts(
             p1Spans, p1Rows,
             listOf(
@@ -256,21 +261,38 @@ object SpatialSummaryExtractor {
             ),
         )
 
-        val labeledTotals = extractFieldAmounts(p1Spans, p1Rows, totalLabels)
+        val labeledTotals = (tableSummary.totals + extractFieldAmounts(p1Spans, p1Rows, totalLabels))
             .ifEmpty { listOfNotNull(eq?.totalPaise) }
             .distinct()
-        val labeledMins = extractFieldAmounts(p1Spans, p1Rows, minLabels)
+        val labeledMins = (tableSummary.mins + extractFieldAmounts(p1Spans, p1Rows, minLabels))
             .filter { it >= 0L }
             .distinct()
+
+        // Disambiguate credit limit using balance-sheet proof (limit - available ~= totalDue) or structured table hits.
+        val resolvedCreditLimit = resolveCreditLimit(
+            candidates = creditLimitCandidates,
+            tableCandidates = tableSummary.limitCandidates,
+            availCredit = availCredit,
+            cashLimit = cashLimit,
+            totalDue = labeledTotals.firstOrNull(),
+        )
+
+        val finalStmtDate = tableSummary.stmtDates.firstOrNull() ?: resolvedStmtDate
+        val finalDueDate = run {
+            val allDues = (tableSummary.dueDates + dueDates).distinct()
+            if (finalStmtDate != null) {
+                allDues.firstOrNull { !it.isBefore(finalStmtDate) && it <= finalStmtDate.plusDays(60) } ?: allDues.firstOrNull()
+            } else allDues.firstOrNull()
+        }
 
         // Rewards on non-illustration pages (e.g. AU Page 3, ICICI Page 1 EARNINGS, Slice Page 9 monies)
         val (ptsEarned, ptsBalance) = extractRewardsSpatial(nonIllusByPage)
 
         return SpatialSummary(
-            statementDate = resolvedStmtDate,
+            statementDate = finalStmtDate,
             periodStart = periodStart,
             periodEnd = periodEnd,
-            dueDate = resolvedDueDate,
+            dueDate = finalDueDate,
             totalDuePaise = labeledTotals.firstOrNull(),
             labeledTotalCandidates = labeledTotals,
             minDuePaise = labeledMins.firstOrNull(),
@@ -280,7 +302,7 @@ object SpatialSummaryExtractor {
             cashAdvancesPaise = cashAdvCands.firstOrNull()?.let(::abs) ?: eq?.cashAdvPaise,
             chargesPaise = chargesCands.firstOrNull()?.let(::abs) ?: eq?.chargesPaise,
             paymentsPaise = paymentsCands.firstOrNull()?.let(::abs) ?: eq?.paymentsPaise,
-            creditLimitPaise = creditLimit,
+            creditLimitPaise = resolvedCreditLimit,
             creditLimitCandidatesPaise = creditLimitCandidates,
             availableCreditPaise = availCredit,
             cashLimitPaise = cashLimit,
@@ -341,6 +363,182 @@ object SpatialSummaryExtractor {
         return null
     }
 
+    private data class TableSummary(
+        val totals: List<Long> = emptyList(),
+        val mins: List<Long> = emptyList(),
+        val dueDates: List<LocalDate> = emptyList(),
+        val stmtDates: List<LocalDate> = emptyList(),
+        val openings: List<Long> = emptyList(),
+        val limitCandidates: List<Long> = emptyList(),
+    )
+
+    /**
+     * Color-agnostic 2D table-driven summary extractor.
+     * Reads summary fields directly from ruled or borderless table cells (CvTableGrid rowBands & columnBounds),
+     * handling both:
+     *   - Multi-column header-over-value tables (e.g. ICICI / HDFC / Axis / SBI / Kotak Credit Summary)
+     *   - 2-column key-value summary tables (label in col 0, value in col 1)
+     */
+    private fun extractFromSummaryTables(
+        spans: List<TextSpan>,
+        tables: List<CvTableGrid>,
+        totalLabels: List<String>,
+        minLabels: List<String>,
+        dueLabels: List<String>,
+        stmtDateLabels: List<String>,
+        openingLabels: List<String>,
+        limitLabels: List<String>,
+        fallbackYear: Int?,
+    ): TableSummary {
+        if (spans.isEmpty() || tables.isEmpty()) return TableSummary()
+        val totals = mutableListOf<Long>()
+        val mins = mutableListOf<Long>()
+        val dues = mutableListOf<LocalDate>()
+        val stmts = mutableListOf<LocalDate>()
+        val openings = mutableListOf<Long>()
+        val limits = mutableListOf<Long>()
+
+        fun parseAmt(text: String): Long? {
+            val amts = Text.signedHeaderAmounts(text)
+            if (amts.isNotEmpty()) return amts.firstNotNullOfOrNull { Text.paise(it) }
+            return smallWholeAmount(text)?.let { Text.paise(it) }
+        }
+
+        fun parseDt(text: String): LocalDate? {
+            val tok = Text.dateTokens(text).firstOrNull() ?: return null
+            return Text.date(tok, fallbackYear)
+        }
+
+        fun matchesLabel(low: String, labels: List<String>, rejectLimitTrap: Boolean = false): Boolean {
+            if (isProse(low)) return false
+            if (rejectLimitTrap && GlobalStatementOntology.isCreditLimitTrapText(low)) return false
+            val norm = GlobalStatementOntology.normalizeLabel(low)
+            return labels.any { lab ->
+                val idx = norm.indexOf(lab)
+                if (idx < 0) return@any false
+                val longerOther = ALL_KNOWN_LABELS.any { known ->
+                    known.length > lab.length &&
+                        norm.contains(known) &&
+                        norm.indexOf(known) <= idx &&
+                        norm.indexOf(known) + known.length >= idx + lab.length &&
+                        known !in labels
+                }
+                !longerOther
+            }
+        }
+
+        for (table in tables) {
+            if (table.rowBands.isEmpty()) continue
+            val inTable = spans.filter { s ->
+                val cx = (s.x + s.endX) / 2f
+                cx >= table.xStart - 8 && cx <= table.xEnd + 8 &&
+                    s.y >= table.yStart - 8 && s.y <= table.yEnd + 8
+            }
+            if (inTable.size < 2) continue
+
+            // Build 2D cell grid: rows -> cols -> merged cell text
+            val cols = table.columnBounds
+            if (cols.size >= 2) {
+                val rowCells: List<List<String>> = table.rowBands.map { band ->
+                    cols.map { col ->
+                        inTable.filter { s ->
+                            val cx = (s.x + s.endX) / 2f
+                            s.y >= band.first - 3 && s.y <= band.last + 3 &&
+                                cx >= col.first - 6 && cx <= col.last + 6
+                        }.sortedBy { it.x }.joinToString(" ") { it.text }.trim()
+                    }
+                }
+
+                // Pattern A: 2-column key-value summary table
+                if (cols.size == 2) {
+                    for (row in rowCells) {
+                        val k = row[0].lowercase()
+                        val v = row[1]
+                        if (k.isEmpty() || v.isEmpty()) continue
+                        when {
+                            matchesLabel(k, limitLabels, rejectLimitTrap = true) ->
+                                parseAmt(v)?.takeIf { it >= 100_000L }?.let(limits::add)
+                            !isBlacklistedText(k) && matchesLabel(k, totalLabels) ->
+                                parseAmt(v)?.let(totals::add)
+                            !isBlacklistedText(k) && matchesLabel(k, minLabels) ->
+                                parseAmt(v)?.takeIf { it >= 0L }?.let(mins::add)
+                            !isBlacklistedText(k) && matchesLabel(k, openingLabels) ->
+                                parseAmt(v)?.let(openings::add)
+                            matchesLabel(k, dueLabels) -> parseDt(v)?.let(dues::add)
+                            matchesLabel(k, stmtDateLabels) -> parseDt(v)?.let(stmts::add)
+                        }
+                    }
+                }
+
+                // Pattern B: Header-over-value multi-column summary table (skipping unit rows like "(in ₹)" / "(Including cash)")
+                for (rIdx in rowCells.indices) {
+                    val headerRow = rowCells[rIdx]
+                    val nextValueRow = ((rIdx + 1)..minOf(rIdx + 2, rowCells.lastIndex)).firstOrNull { vr ->
+                        val cells = rowCells[vr]
+                        cells.any { c -> parseAmt(c) != null || parseDt(c) != null }
+                    } ?: continue
+                    val valRow = rowCells[nextValueRow]
+                    for (cIdx in headerRow.indices) {
+                        val hl = headerRow[cIdx].lowercase()
+                        val vt = valRow.getOrNull(cIdx).orEmpty()
+                        if (hl.isEmpty() || vt.isEmpty()) continue
+                        when {
+                            matchesLabel(hl, limitLabels, rejectLimitTrap = true) ->
+                                parseAmt(vt)?.takeIf { it >= 100_000L }?.let(limits::add)
+                            !isBlacklistedText(hl) && matchesLabel(hl, totalLabels) ->
+                                parseAmt(vt)?.let(totals::add)
+                            !isBlacklistedText(hl) && matchesLabel(hl, minLabels) ->
+                                parseAmt(vt)?.takeIf { it >= 0L }?.let(mins::add)
+                            !isBlacklistedText(hl) && matchesLabel(hl, openingLabels) ->
+                                parseAmt(vt)?.let(openings::add)
+                            matchesLabel(hl, dueLabels) -> parseDt(vt)?.let(dues::add)
+                            matchesLabel(hl, stmtDateLabels) -> parseDt(vt)?.let(stmts::add)
+                        }
+                    }
+                }
+            }
+        }
+
+        return TableSummary(
+            totals = totals.distinct(),
+            mins = mins.distinct(),
+            dueDates = dues.distinct(),
+            stmtDates = stmts.distinct(),
+            openings = openings.distinct(),
+            limitCandidates = limits.distinct(),
+        )
+    }
+
+    /**
+     * Resolves Credit Limit cleanly without letting promo/utilization noise drop valid limits.
+     * Prefers balance-sheet proof (`limit - available ≈ totalDue`), then structured table extraction,
+     * then sanity bounds (`>= totalDue`, `>= cashLimit`, `>= availableCredit`).
+     */
+    private fun resolveCreditLimit(
+        candidates: List<Long>,
+        tableCandidates: List<Long>,
+        availCredit: Long?,
+        cashLimit: Long?,
+        totalDue: Long?,
+    ): Long? {
+        if (candidates.isEmpty()) return null
+        if (candidates.size == 1) return candidates.single()
+        // 1. Exact accounting proof: CreditLimit - AvailableCredit ≈ TotalDue
+        if (availCredit != null && totalDue != null && totalDue >= 0L) {
+            val expected = availCredit + totalDue
+            candidates.firstOrNull { abs(it - expected) <= 500L }?.let { return it }
+        }
+        // 2. Single structured summary-table candidate wins over stray prose/banner text
+        if (tableCandidates.size == 1) return tableCandidates.single()
+        // 3. Filter candidates that violate hard card-limit invariants
+        val plausible = candidates.filter { cand ->
+            (totalDue == null || totalDue <= 0L || cand >= totalDue) &&
+                (cashLimit == null || cashLimit <= 0L || cand >= cashLimit) &&
+                (availCredit == null || availCredit <= 0L || cand >= availCredit)
+        }
+        return plausible.singleOrNull() ?: tableCandidates.firstOrNull()
+    }
+
     private fun findIllustrationStart(pages: List<PageLayout>): Pair<Int, Float>? {
         for (page in pages.sortedBy { it.page }) {
             for (s in page.spans) {
@@ -348,7 +546,10 @@ object SpatialSummaryExtractor {
                 if (ILLUSTRATION_MARKERS.any { low.contains(it) }) {
                     return page.page to s.y
                 }
-                if (page.page >= 2 && (low.startsWith("important information") || low.startsWith("important safety"))) {
+                val isSecondaryStop = GlobalStatementOntology.SECONDARY_STOP_MARKERS.any { marker ->
+                    low.startsWith(marker) || (page.page >= 2 && low.contains(marker))
+                }
+                if (isSecondaryStop && (page.page >= 2 || s.y >= page.height * 0.68f)) {
                     return page.page to s.y
                 }
             }
@@ -457,8 +658,9 @@ object SpatialSummaryExtractor {
         rows: List<List<TextSpan>>,
         labels: List<String>,
         allowLimitLabels: Boolean = false,
+        rejectCreditLimitTraps: Boolean = false,
     ): List<Long> {
-        val hits = findSpatialMatches(spans, rows, labels, allowLimitLabels) { text ->
+        val hits = findSpatialMatches(spans, rows, labels, allowLimitLabels, rejectCreditLimitTraps) { text ->
             val amts = Text.signedHeaderAmounts(text)
             if (amts.isNotEmpty()) amts.firstNotNullOfOrNull { Text.paise(it) }
             else smallWholeAmount(text)?.let { Text.paise(it) }
@@ -472,7 +674,7 @@ object SpatialSummaryExtractor {
         labels: List<String>,
         fallbackYear: Int?,
     ): List<LocalDate> {
-        return findSpatialMatches(spans, rows, labels, allowLimitLabels = false) { text ->
+        return findSpatialMatches(spans, rows, labels, allowLimitLabels = false, rejectCreditLimitTraps = false) { text ->
             val tok = Text.dateTokens(text).firstOrNull() ?: return@findSpatialMatches null
             Text.date(tok, fallbackYear)
         }.distinct()
@@ -484,7 +686,7 @@ object SpatialSummaryExtractor {
         labels: List<String>,
         defaultYear: Int?,
     ): Pair<LocalDate, LocalDate>? {
-        val hits = findSpatialMatches(spans, rows, labels, allowLimitLabels = false) { text ->
+        val hits = findSpatialMatches(spans, rows, labels, allowLimitLabels = false, rejectCreditLimitTraps = false) { text ->
             val toks = Text.dateTokens(text)
             if (toks.size < 2) return@findSpatialMatches null
             val explicit = toks.mapNotNull { Text.date(it) }
@@ -503,6 +705,7 @@ object SpatialSummaryExtractor {
         rows: List<List<TextSpan>>,
         labels: List<String>,
         allowLimitLabels: Boolean,
+        rejectCreditLimitTraps: Boolean = false,
         parseValue: (String) -> T?,
     ): List<T> {
         val out = mutableListOf<T>()
@@ -510,20 +713,19 @@ object SpatialSummaryExtractor {
 
         for ((rowIdx, row) in rows.withIndex()) {
             val rowLabelsCount = row.count { b ->
-                val l = b.text.lowercase()
+                val l = GlobalStatementOntology.normalizeLabel(b.text)
                 ALL_KNOWN_LABELS.any { l.contains(it) }
             }
             for ((colIdx, span) in row.withIndex()) {
-                val low = span.text.lowercase()
+                val low = GlobalStatementOntology.normalizeLabel(span.text)
                 if (isProse(low)) continue
-                if (!allowLimitLabels && isBlacklistedText(low)) continue
+                if (rejectCreditLimitTraps && GlobalStatementOntology.isCreditLimitTrapText(low)) continue
 
                 val matchedLabel = sortedLabels.firstOrNull { lab ->
                     val idx = low.indexOf(lab)
                     if (idx < 0) return@firstOrNull false
-                    // Avoid matching "Credit Limit" when looking for "Total Credit", or matching "Minimum Amount Due" inside "Total Amount Due"
                     if (!allowLimitLabels && lab == "credit limit" && low.contains("available credit limit")) return@firstOrNull false
-                    // Ensure no longer blacklisted/different known label covers this exact range
+                    // Only block when the matched label itself overlaps a blacklisted/different known label
                     val longerKnown = ALL_KNOWN_LABELS.firstOrNull { known ->
                         known.length > lab.length && low.contains(known) &&
                             low.indexOf(known) <= idx && low.indexOf(known) + known.length >= idx + lab.length &&
@@ -531,6 +733,7 @@ object SpatialSummaryExtractor {
                     }
                     longerKnown == null
                 } ?: continue
+                if (!allowLimitLabels && isBlacklistedText(matchedLabel)) continue
 
                 // 1) Inline inside the same span after the label
                 val labelPos = low.indexOf(matchedLabel)
@@ -624,9 +827,9 @@ object SpatialSummaryExtractor {
         val leftNeighbor = row.getOrNull(colIdx - 1)
         val rightNeighbor = row.getOrNull(colIdx + 1)
         val coneMinX = if (leftNeighbor != null) (leftNeighbor.endX + span.x) / 2f else maxOf(0f, span.x - 40f)
-        val coneMaxX = if (rightNeighbor != null) (span.endX + rightNeighbor.x) / 2f else span.endX + 56f
+        val coneMaxX = if (rightNeighbor != null) (span.endX + rightNeighbor.x) / 2f else span.endX + 115f
 
-        val maxDy = 56f
+        val maxDy = 88f
         for (rIdx in (rowIdx + 1) until rows.size) {
             val candidateRow = rows[rIdx]
             val rowY = candidateRow.first().y

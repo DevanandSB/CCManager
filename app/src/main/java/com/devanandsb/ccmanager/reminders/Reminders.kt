@@ -83,15 +83,18 @@ object Reminders {
             if (at > now) {
                 pending(context, id, slot, dueEpoch, PendingIntent.FLAG_UPDATE_CURRENT, lead)?.let { set(context, at, it) }
             } else if (slot == missed?.index && !cw.due.lastCyclePaid && !fired(context, id, dueEpoch, lead)) {
-                // Phone was off at 9:00, or the card/statement arrived later that day: catch up once, shortly.
+                // Phone was off at the scheduled time, or the card/statement arrived later that day: catch up once, shortly.
                 // The receiver marks it fired, so later reschedules don't repeat it.
                 pending(context, id, slot, dueEpoch, PendingIntent.FLAG_UPDATE_CURRENT, lead)?.let { set(context, now + CATCH_UP_DELAY_MS, it) }
             }
         }
     }
 
+    private fun remindTime(cw: CardWithDue): LocalTime =
+        LocalTime.of(cw.card.reminderHour.coerceIn(0, 23), cw.card.reminderMinute.coerceIn(0, 59))
+
     private fun leadTime(cw: CardWithDue, lead: Int, zone: ZoneId): Long =
-        cw.due.dueDate.minusDays(lead.toLong()).atTime(REMIND_TIME).atZone(zone).toInstant().toEpochMilli()
+        cw.due.dueDate.minusDays(lead.toLong()).atTime(remindTime(cw)).atZone(zone).toInstant().toEpochMilli()
 
     private fun prefs(context: Context) =
         EncryptedStateStore.get(context, "reminders", legacyPrefsName = PREFS)
@@ -132,14 +135,18 @@ object Reminders {
 
     /**
      * Re-fires the reminder at 7 pm today, or in an hour if it is already evening. Never at night:
-     * anything that would land after 9 pm or before 8 am moves to 9 am the next morning.
+     * anything that would land after 9 pm or before 8 am moves to the card's reminder time the next
+     * morning (or 9 am if that preferred time is outside quiet hours).
      */
-    fun snooze(context: Context, cardId: Long, dueEpochDay: Long) {
+    fun snooze(context: Context, cardId: Long, dueEpochDay: Long, preferredTime: LocalTime? = null) {
         val now = LocalDateTime.now()
         val evening = now.toLocalDate().atTime(EVENING)
+        val morningFallback = preferredTime
+            ?.takeIf { !it.isBefore(QUIET_UNTIL) && !it.isAfter(QUIET_FROM) }
+            ?: REMIND_TIME
         var at = if (now.isBefore(evening.minusMinutes(30))) evening else now.plusHours(1)
-        if (at.toLocalTime().isAfter(QUIET_FROM)) at = at.toLocalDate().plusDays(1).atTime(REMIND_TIME)
-        else if (at.toLocalTime().isBefore(QUIET_UNTIL)) at = at.toLocalDate().atTime(REMIND_TIME)
+        if (at.toLocalTime().isAfter(QUIET_FROM)) at = at.toLocalDate().plusDays(1).atTime(morningFallback)
+        else if (at.toLocalTime().isBefore(QUIET_UNTIL)) at = at.toLocalDate().atTime(morningFallback)
         val millis = at.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
         pending(context, cardId, SNOOZE_SLOT, dueEpochDay, PendingIntent.FLAG_UPDATE_CURRENT)?.let { set(context, millis, it) }
     }

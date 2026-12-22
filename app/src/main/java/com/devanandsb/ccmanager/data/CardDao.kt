@@ -27,6 +27,9 @@ interface CardDao {
     @Query("DELETE FROM cards WHERE id = :id")
     suspend fun delete(id: Long)
 
+    @Query("UPDATE cards SET reminderHour = :hour, reminderMinute = :minute")
+    suspend fun setReminderTimeForAll(hour: Int, minute: Int)
+
     @Query("SELECT * FROM card_secrets WHERE cardId = :id")
     suspend fun secret(id: Long): CardSecret?
 

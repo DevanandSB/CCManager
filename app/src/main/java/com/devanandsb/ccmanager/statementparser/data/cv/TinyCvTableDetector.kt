@@ -192,8 +192,12 @@ object TinyCvTableDetector {
     }
 
     /**
-     * Enhances dark-text-on-tinted-card contrast before ML Kit OCR runs. Modifies pixels in a single
-     * buffer to minimize heap allocations on low-RAM (2GB) devices.
+     * Color-invariant, polarity-aware crop enhancement before ML Kit OCR runs.
+     * - Strips hue/tint differences so colored headers/cards (blue, red, purple, orange, green)
+     *   flatten cleanly to neutral grayscale.
+     * - Automatically detects inverted polarity (white text on dark/colored bank banner) and
+     *   flips luminance so ML Kit always sees crisp dark text on a light background.
+     * - Applies percentile contrast stretching in a single pixel buffer (low RAM on 2GB/3GB devices).
      */
     fun enhanceCropContrast(crop: Bitmap): Bitmap {
         val w = crop.width.coerceAtLeast(1)
@@ -201,12 +205,54 @@ object TinyCvTableDetector {
         val pixels = IntArray(w * h)
         crop.getPixels(pixels, 0, w, 0, 0, w, h)
 
+        val lums = IntArray(pixels.size)
         val hist = IntArray(256)
-        for (c in pixels) {
-            val lum = ((77 * ((c ushr 16) and 0xFF) + 150 * ((c ushr 8) and 0xFF) + 29 * (c and 0xFF)) ushr 8)
+        for (i in pixels.indices) {
+            val c = pixels[i]
+            val r = (c ushr 16) and 0xFF
+            val g = (c ushr 8) and 0xFF
+            val b = c and 0xFF
+            val lum = (77 * r + 150 * g + 29 * b) ushr 8
+            lums[i] = lum
             hist[lum]++
         }
+
+        // Estimate dominant background luminance from outer border pixels (ignores text inside the card).
+        var borderDarkCount = 0
+        var borderTotal = 0
+        val borderBand = maxOf(1, minOf(4, minOf(w, h) / 8))
+        for (y in 0 until h) {
+            val isYBorder = y < borderBand || y >= h - borderBand
+            val rowOff = y * w
+            for (x in 0 until w) {
+                if (isYBorder || x < borderBand || x >= w - borderBand) {
+                    if (lums[rowOff + x] < 135) borderDarkCount++
+                    borderTotal++
+                }
+            }
+        }
         val total = pixels.size
+        var medianLum = 255
+        var medAcc = 0
+        val half = total / 2
+        for (i in 0..255) {
+            medAcc += hist[i]
+            if (medAcc >= half) {
+                medianLum = i
+                break
+            }
+        }
+        val invertPolarity = (borderTotal > 0 && borderDarkCount * 100 / borderTotal >= 60) || medianLum < 120
+
+        if (invertPolarity) {
+            hist.fill(0)
+            for (i in lums.indices) {
+                val inv = 255 - lums[i]
+                lums[i] = inv
+                hist[inv]++
+            }
+        }
+
         val lowTarget = (total * 0.02f).roundToInt()
         val highTarget = (total * 0.96f).roundToInt()
         var acc = 0
@@ -219,10 +265,10 @@ object TinyCvTableDetector {
         }
         val span = (pHigh - pLow).coerceAtLeast(24)
 
-        for (i in pixels.indices) {
-            val c = pixels[i]
-            val lum = ((77 * ((c ushr 16) and 0xFF) + 150 * ((c ushr 8) and 0xFF) + 29 * (c and 0xFF)) ushr 8)
-            val stretched = (((lum - pLow) * 255) / span).coerceIn(0, 255)
+        for (i in lums.indices) {
+            val raw = (((lums[i] - pLow) * 255) / span).coerceIn(0, 255)
+            // Gently snap light tinted backgrounds to pure white so ML Kit reads text crisply.
+            val stretched = if (raw >= 224) 255 else raw
             pixels[i] = (0xFF shl 24) or (stretched shl 16) or (stretched shl 8) or stretched
         }
         val out = createBitmap(w, h)
@@ -261,8 +307,11 @@ object TinyCvTableDetector {
 
         val minHLen = maxOf(18, w / 16)
         val minVLen = maxOf(14, h / 32)
-        val hLines = extractHorizontalLines(fg, w, h, minHLen, coordScaleToPdf)
-        val vLines = extractVerticalLines(fg, w, h, minVLen, coordScaleToPdf)
+        // Suppress thick solid colored banners (dark blue/red/purple header fills) so they don't emit fake lines.
+        val thinHMask = filterOutThickSolidBands(fg, w, h, horizontal = true, maxThickness = 7)
+        val thinVMask = filterOutThickSolidBands(fg, w, h, horizontal = false, maxThickness = 7)
+        val hLines = extractHorizontalLines(thinHMask, w, h, minHLen, coordScaleToPdf)
+        val vLines = extractVerticalLines(thinVMask, w, h, minVLen, coordScaleToPdf)
         val shadedRects = extractShadedBoxes(grid, threshold, coordScaleToPdf)
 
         val pageWidthPts = w * coordScaleToPdf
@@ -404,6 +453,53 @@ object TinyCvTableDetector {
             }
         }
         return bestT
+    }
+
+    /**
+     * Removes pixels belonging to thick solid fills (such as dark colored bank banners or zebra bands)
+     * while keeping thin table ruling lines and card borders intact. O(W*H), color-agnostic.
+     */
+    private fun filterOutThickSolidBands(
+        fg: BooleanArray,
+        w: Int,
+        h: Int,
+        horizontal: Boolean,
+        maxThickness: Int,
+    ): BooleanArray {
+        val out = fg.copyOf()
+        if (horizontal) {
+            for (x in 0 until w) {
+                var y = 0
+                while (y < h) {
+                    if (!fg[y * w + x]) {
+                        y++
+                        continue
+                    }
+                    val start = y
+                    while (y < h && fg[y * w + x]) y++
+                    if (y - start > maxThickness) {
+                        for (k in start until y) out[k * w + x] = false
+                    }
+                }
+            }
+        } else {
+            for (y in 0 until h) {
+                val rowOff = y * w
+                var x = 0
+                while (x < w) {
+                    if (!fg[rowOff + x]) {
+                        x++
+                        continue
+                    }
+                    val start = x
+                    while (x < w && fg[rowOff + x]) x++
+                    if (x - start > maxThickness) {
+                        for (k in start until x) out[rowOff + k] = false
+                    }
+                }
+            }
+        }
+        return out
     }
 
     private fun extractHorizontalLines(

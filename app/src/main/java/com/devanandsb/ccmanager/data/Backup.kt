@@ -149,7 +149,10 @@ object Backup {
                     JSONObject().put("id", c.id).put("nickname", c.nickname).put("issuer", c.issuer).put("network", c.network)
                         .put("last4", c.last4).put("limitPaise", c.limitPaise).put("outstandingPaise", c.outstandingPaise)
                         .put("statementDay", c.statementDay).put("dueOffsetDays", c.dueOffsetDays).put("color", c.color)
-                        .put("reminderLeads", c.reminderLeads).put("notes", c.notes)
+                        .put("reminderLeads", c.reminderLeads)
+                        .put("reminderHour", c.reminderHour)
+                        .put("reminderMinute", c.reminderMinute)
+                        .put("notes", c.notes)
                         .put("createdAt", c.createdAt).putOpt("archivedAt", c.archivedAt).put("kind", c.kind).putOpt("art", c.art)
                         .put("billingSet", c.billingSet)
                         .apply {
@@ -200,6 +203,10 @@ object Backup {
                 }))
                 .put("prefs", JSONObject()
                     .put("lockTimeoutSec", prefs.lockTimeoutSec).put("defaultLeads", prefs.defaultLeads)
+                    .put("defaultReminderHour", prefs.defaultReminderHour)
+                    .put("defaultReminderMinute", prefs.defaultReminderMinute)
+                    .put("sameReminderTimeForAll", prefs.sameReminderTimeForAll)
+                    .put("reminderTimeConfigured", prefs.reminderTimeConfigured)
                     .put("palette", prefs.palette).put("themeMode", prefs.themeMode))
             val allMail = d.mailSources()
             val sharedProfile = allMail.firstNotNullOfOrNull { runCatching { ProfileCrypt.dec(it.profileEnc) }.getOrNull() }
@@ -273,11 +280,17 @@ object Backup {
             require(nickname.length <= 120 && issuer.length <= 120 && network.length <= 60 && notes.length <= 10_000) {
                 "Invalid card text field in backup"
             }
+            val reminderHour = c.optInt("reminderHour", 9)
+            val reminderMinute = c.optInt("reminderMinute", 0)
+            require(reminderHour in 0..23) { "Invalid reminderHour in backup" }
+            require(reminderMinute in 0..59) { "Invalid reminderMinute in backup" }
             Card(
                 id = id, nickname = nickname, issuer = issuer, network = network,
                 last4 = last4, limitPaise = limitPaise, outstandingPaise = outstandingPaise,
                 statementDay = statementDay, dueOffsetDays = dueOffsetDays, color = c.getLong("color"),
-                reminderLeads = c.optString("reminderLeads", "5,2,0"), notes = notes,
+                reminderLeads = c.optString("reminderLeads", "5,2,0"),
+                reminderHour = reminderHour, reminderMinute = reminderMinute,
+                notes = notes,
                 createdAt = c.optLong("createdAt", System.currentTimeMillis()), archivedAt = c.lOrNull("archivedAt"),
                 kind = kind,
                 art = c.optString("art").ifBlank { null },
@@ -317,9 +330,13 @@ object Backup {
         j.optJSONObject("prefs")?.let { p ->
             val timeout = p.optInt("lockTimeoutSec", prefs.lockTimeoutSec)
             val leads = p.optString("defaultLeads", prefs.defaultLeads)
+            val rHour = p.optInt("defaultReminderHour", prefs.defaultReminderHour)
+            val rMinute = p.optInt("defaultReminderMinute", prefs.defaultReminderMinute)
             val pal = p.optString("palette", prefs.palette)
             val mode = p.optString("themeMode", prefs.themeMode)
             require(timeout in -1..86_400) { "Invalid lockTimeoutSec in backup" }
+            require(rHour in 0..23) { "Invalid defaultReminderHour in backup" }
+            require(rMinute in 0..59) { "Invalid defaultReminderMinute in backup" }
             require(mode in setOf("system", "light", "dark")) { "Invalid themeMode in backup" }
             require(pal.length in 1..64 && pal.none { it.isISOControl() }) { "Invalid palette in backup" }
             require(leads.length <= 64 && leads.none { it.isISOControl() }) { "Invalid defaultLeads in backup" }
@@ -431,6 +448,10 @@ object Backup {
         j.optJSONObject("prefs")?.let { p ->
             prefs.lockTimeoutSec = p.optInt("lockTimeoutSec", prefs.lockTimeoutSec)
             prefs.defaultLeads = p.optString("defaultLeads", prefs.defaultLeads)
+            prefs.defaultReminderHour = p.optInt("defaultReminderHour", prefs.defaultReminderHour)
+            prefs.defaultReminderMinute = p.optInt("defaultReminderMinute", prefs.defaultReminderMinute)
+            prefs.sameReminderTimeForAll = p.optBoolean("sameReminderTimeForAll", prefs.sameReminderTimeForAll)
+            prefs.reminderTimeConfigured = p.optBoolean("reminderTimeConfigured", prefs.reminderTimeConfigured)
             prefs.palette = p.optString("palette", prefs.palette)
             prefs.themeMode = p.optString("themeMode", prefs.themeMode)
         }

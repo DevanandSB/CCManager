@@ -97,6 +97,7 @@ import com.devanandsb.ccmanager.domain.Billing
 import com.devanandsb.ccmanager.domain.CardWithDue
 import com.devanandsb.ccmanager.domain.Dates
 import com.devanandsb.ccmanager.domain.Money
+import com.devanandsb.ccmanager.domain.ReminderTime
 import com.devanandsb.ccmanager.security.Auth
 import com.devanandsb.ccmanager.security.SecretDraft
 import com.devanandsb.ccmanager.security.SecurityGuard
@@ -521,10 +522,13 @@ fun DetailScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                             val remOn = c.isCredit && c.billingSet && leads.isNotEmpty()
+                            val remTime = ReminderTime.format(c.reminderHour, c.reminderMinute)
                             Text(
-                                if (!c.isCredit) "N/A" else if (remOn) "On (${leads.size})" else "Off",
-                                style = MaterialTheme.typography.titleSmall,
+                                if (!c.isCredit) "N/A" else if (remOn) "On (${leads.size}) · $remTime" else "Off",
+                                style = MaterialTheme.typography.titleSmall.tabular,
                                 color = if (remOn) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }

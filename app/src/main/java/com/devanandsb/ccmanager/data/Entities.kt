@@ -24,6 +24,10 @@ data class Card(
     val pinned: Boolean = false,
     /** Comma-separated days-before-due for reminders, e.g. "5,2,0". */
     val reminderLeads: String = "5,2,0",
+    /** Hour of day (0..23) for due-date reminder notifications. */
+    @ColumnInfo(defaultValue = "9") val reminderHour: Int = 9,
+    /** Minute of hour (0..59) for due-date reminder notifications. */
+    @ColumnInfo(defaultValue = "0") val reminderMinute: Int = 0,
     val notes: String = "",
     val createdAt: Long = System.currentTimeMillis(),
     /**

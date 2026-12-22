@@ -93,6 +93,7 @@ import com.devanandsb.ccmanager.data.Prefs
 import com.devanandsb.ccmanager.data.ProfileCrypt
 import com.devanandsb.ccmanager.domain.Billing
 import com.devanandsb.ccmanager.domain.Dates
+import com.devanandsb.ccmanager.domain.ReminderTime
 import com.devanandsb.ccmanager.ingest.SyncWorker
 import com.devanandsb.ccmanager.reminders.MissingStatementChecker
 import com.devanandsb.ccmanager.reminders.Notifications
@@ -143,6 +144,10 @@ fun SettingsScreen(
     var offlineOnly by remember { mutableStateOf(prefs.offlineOnlyMode) }
     var completeLockdown by remember { mutableStateOf(prefs.completeDataLockdown) }
     var leads by remember { mutableStateOf(prefs.defaultLeads) }
+    var reminderHour by remember { mutableIntStateOf(prefs.defaultReminderHour) }
+    var reminderMinute by remember { mutableIntStateOf(prefs.defaultReminderMinute) }
+    var reminderConfigured by remember { mutableStateOf(prefs.reminderTimeConfigured) }
+    var sameTimeForAll by remember { mutableStateOf(prefs.sameReminderTimeForAll) }
     var lastBackup by remember { mutableLongStateOf(prefs.lastBackupAt) }
     var confirmWipe by remember { mutableStateOf(false) }
     var wiping by remember { mutableStateOf(false) }
@@ -704,7 +709,7 @@ fun SettingsScreen(
                             modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp)
                         )
                         Panel(padded = false) {
-                            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     Text(
                                         "Default reminder days",
@@ -712,7 +717,11 @@ fun SettingsScreen(
                                         color = MaterialTheme.colorScheme.onSurface,
                                     )
                                     Text(
-                                        "Sent at 9:00 AM for new cards",
+                                        when {
+                                            !reminderConfigured -> "Select your notification time below"
+                                            sameTimeForAll -> "All cards notify at ${ReminderTime.format(reminderHour, reminderMinute)}"
+                                            else -> "New cards default to ${ReminderTime.format(reminderHour, reminderMinute)}"
+                                        },
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
@@ -733,6 +742,72 @@ fun SettingsScreen(
                                                 leads = next.sortedDescending().joinToString(",")
                                                 prefs.defaultLeads = leads
                                             },
+                                        )
+                                    }
+                                }
+                            }
+                            RowDivider(inset = false)
+                            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                ReminderTimeModeToggle(
+                                    applyToAll = sameTimeForAll,
+                                    onSelectApplyToAll = { sameAll ->
+                                        sameTimeForAll = sameAll
+                                        prefs.sameReminderTimeForAll = sameAll
+                                        if (sameAll && reminderConfigured && !inspection) {
+                                            scope.launch(Dispatchers.IO) {
+                                                CardsApp.from(context).repo.applyReminderTimeToAll(reminderHour, reminderMinute)
+                                            }
+                                            Toast.makeText(
+                                                context,
+                                                "All cards set to ${ReminderTime.format(reminderHour, reminderMinute)}",
+                                                Toast.LENGTH_SHORT,
+                                            ).show()
+                                        }
+                                    },
+                                )
+                                VaultReminderClock(
+                                    hour24 = reminderHour,
+                                    minute = reminderMinute,
+                                    isSelected = reminderConfigured,
+                                    onTimeChange = { h, m ->
+                                        reminderHour = h
+                                        reminderMinute = m
+                                        reminderConfigured = true
+                                        prefs.defaultReminderHour = h
+                                        prefs.defaultReminderMinute = m
+                                        prefs.reminderTimeConfigured = true
+                                        if (sameTimeForAll && !inspection) {
+                                            scope.launch(Dispatchers.IO) {
+                                                CardsApp.from(context).repo.applyReminderTimeToAll(h, m)
+                                            }
+                                        }
+                                    },
+                                    title = if (sameTimeForAll) "Reminder time (all cards)" else "Default reminder time",
+                                    subtitle = if (sameTimeForAll) {
+                                        "Every card uses this exact time"
+                                    } else {
+                                        "Cards can also keep individual times"
+                                    },
+                                )
+                                if (!sameTimeForAll && reminderConfigured) {
+                                    TextButton(
+                                        onClick = {
+                                            if (!inspection) {
+                                                scope.launch(Dispatchers.IO) {
+                                                    CardsApp.from(context).repo.applyReminderTimeToAll(reminderHour, reminderMinute)
+                                                }
+                                            }
+                                            Toast.makeText(
+                                                context,
+                                                "Applied ${ReminderTime.format(reminderHour, reminderMinute)} to all cards",
+                                                Toast.LENGTH_SHORT,
+                                            ).show()
+                                        },
+                                        modifier = Modifier.align(Alignment.End),
+                                    ) {
+                                        Text(
+                                            "Apply ${ReminderTime.format(reminderHour, reminderMinute)} to all existing cards",
+                                            style = MaterialTheme.typography.labelLarge,
                                         )
                                     }
                                 }

@@ -16,7 +16,7 @@ import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
         HolderName::class,
         BinEntry::class,
     ],
-    version = 21,
+    version = 22,
     exportSchema = true,
     autoMigrations = [AutoMigration(from = 1, to = 2), AutoMigration(from = 2, to = 3), AutoMigration(from = 3, to = 4)],
 )
@@ -44,10 +44,17 @@ abstract class AppDatabase : RoomDatabase() {
                         runCatching { db.execSQL("PRAGMA temp_store = MEMORY") }
                     }
                 })
-                .addMigrations(Repair(4), Repair(5), V6to7, V7to8, V8to9, V9to10, V10to11, V11to12, V12to13, V13to14, V14to15, V15to16, V16to17, V17to18, V18to19, V19to20, V20to21)
+                .addMigrations(Repair(4), Repair(5), V6to7, V7to8, V8to9, V9to10, V10to11, V11to12, V12to13, V13to14, V14to15, V15to16, V16to17, V17to18, V18to19, V19to20, V20to21, V21to22)
                 .fallbackToDestructiveMigration(dropAllTables = true)
                 .fallbackToDestructiveMigrationOnDowngrade(dropAllTables = true)
                 .build()
+        }
+    }
+
+    private object V21to22 : Migration(21, 22) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE `cards` ADD COLUMN `reminderHour` INTEGER NOT NULL DEFAULT 9")
+            db.execSQL("ALTER TABLE `cards` ADD COLUMN `reminderMinute` INTEGER NOT NULL DEFAULT 0")
         }
     }
 

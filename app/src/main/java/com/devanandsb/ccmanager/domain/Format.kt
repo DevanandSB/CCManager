@@ -102,3 +102,24 @@ object CardNumbers {
             "${digits.substring(0, 4)} ${digits.substring(4, 10)} ${digits.substring(10)}"
         else digits.chunked(4).joinToString(" ")
 }
+
+object ReminderTime {
+    private val displayFormatter = DateTimeFormatter.ofPattern("h:mm a", Locale.ENGLISH)
+
+    fun hour12(hour24: Int): Int {
+        val h = hour24.coerceIn(0, 23) % 12
+        return if (h == 0) 12 else h
+    }
+
+    fun isPm(hour24: Int): Boolean = hour24.coerceIn(0, 23) >= 12
+
+    fun to24Hour(hour12: Int, isPm: Boolean): Int {
+        val h = hour12.coerceIn(1, 12) % 12
+        return if (isPm) h + 12 else h
+    }
+
+    fun format(hour24: Int, minute: Int): String =
+        java.time.LocalTime.of(hour24.coerceIn(0, 23), minute.coerceIn(0, 59)).format(displayFormatter)
+
+    fun pad2(value: Int): String = value.coerceIn(0, 59).toString().padStart(2, '0')
+}
