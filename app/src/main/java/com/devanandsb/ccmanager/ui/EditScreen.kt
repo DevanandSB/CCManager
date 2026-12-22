@@ -34,6 +34,14 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.InputTransformation
+import androidx.compose.foundation.text.input.OutputTransformation
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextObfuscationMode
+import androidx.compose.foundation.text.input.delete
+import androidx.compose.foundation.text.input.insert
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
@@ -64,6 +72,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedSecureTextField
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
@@ -98,15 +107,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.OffsetMapping
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.TransformedText
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
@@ -150,9 +154,11 @@ fun EditScreen(
     startWith: String? = null,
     prefill: StatementSync.CardPrefillData? = null,
     prefillVersion: Int = 0,
+    importError: String? = null,
+    importErrorVersion: Int = 0,
     onCardSaved: ((Long) -> Unit)? = null,
     onOpenCard: (Long) -> Unit = {},
-    onImportRequest: ((Long?) -> Unit)? = null,
+    onImportRequest: ((Long?, String?, String?) -> Unit)? = null,
     prefs: Prefs? = null,
 ) {
     val context = LocalContext.current
@@ -265,15 +271,24 @@ fun EditScreen(
 
     var started by rememberSaveable { mutableStateOf(false) }
     var invalidCardError by rememberSaveable { mutableStateOf<String?>(null) }
-    var mismatchedPrefill by remember { mutableStateOf<StatementSync.CardPrefillData?>(null) }
     var autoFillNote by rememberSaveable { mutableStateOf<String?>(null) }
     var consumedPrefillVersion by rememberSaveable {
         mutableIntStateOf(if (activePrefill != null) prefillVersion else -1)
     }
+    var consumedImportErrorVersion by rememberSaveable {
+        mutableIntStateOf(if (importError != null) importErrorVersion else -1)
+    }
+
+    LaunchedEffect(importErrorVersion, importError) {
+        if (importError != null && importErrorVersion != consumedImportErrorVersion) {
+            consumedImportErrorVersion = importErrorVersion
+            autoFillNote = null
+            error = importError
+        }
+    }
 
     fun applyStatementPrefillData(p: StatementSync.CardPrefillData, forceOverwrite: Boolean) {
         error = null
-        mismatchedPrefill = null
         val filledParts = mutableListOf<String>()
         val canSetIssuer = forceOverwrite || !issuerManual || issuer.isBlank() || issuer == "Other"
         p.issuer.takeIf { it.isNotBlank() && (it != "Other" || forceOverwrite) }?.let {
@@ -371,6 +386,7 @@ fun EditScreen(
         p: StatementSync.CardPrefillData?,
         detectedIssuer: String? = p?.issuer,
         detectedLast4: String? = p?.cardNumber?.takeLast(4) ?: p?.last4,
+        pendingKey: String? = null,
     ) {
         val userIssuer = issuer.trim()
         val userLast4 = if (!manualLast4Mode && number.filter(Char::isDigit).length >= 12) {
@@ -379,31 +395,49 @@ fun EditScreen(
             last4.trim()
         }
 
-        val isUserIssuerSet = userIssuer.isNotBlank() && userIssuer != "Other" && issuerManual
+        val isUserIssuerSet = userIssuer.isNotBlank() && userIssuer != "Other" && (!isNew || issuerManual)
         val isUserLast4Set = userLast4.length == 4
 
         val pdfIssuer = (p?.issuer?.takeIf { it.isNotBlank() && it != "Other" } ?: detectedIssuer)
+            ?.takeIf { it.isNotBlank() && it != "Other" }
             ?.let { Issuers.canonical(it) ?: it }
-        val pdfLast4 = (p?.cardNumber?.takeLast(4) ?: p?.last4 ?: detectedLast4)?.takeIf { it.length == 4 }
+        val pdfLast4 = (p?.cardNumber?.takeLast(4) ?: p?.last4 ?: detectedLast4)
+            ?.takeIf { it.length == 4 && it.all(Char::isDigit) }
 
-        val bankMatches = pdfIssuer.isNullOrBlank() || pdfIssuer == "Other" ||
-            Issuers.sameIssuer(pdfIssuer, userIssuer) ||
-            pdfIssuer.equals(userIssuer, ignoreCase = true) ||
-            Issuers.matchesWithCobrand(userIssuer, pdfIssuer, listOfNotNull(p?.nickname, userIssuer, pdfIssuer).joinToString(" "))
-        val last4Matches = pdfLast4.isNullOrBlank() || pdfLast4 == userLast4
+        val bankMatches = if (isUserIssuerSet) {
+            pdfIssuer != null && Issuers.matchesWithCobrand(
+                userIssuer,
+                pdfIssuer,
+                listOfNotNull(p?.nickname, userIssuer, pdfIssuer).joinToString(" "),
+            )
+        } else {
+            pdfIssuer != null
+        }
+        val last4Matches = if (isUserLast4Set) {
+            pdfLast4 != null && pdfLast4 == userLast4
+        } else {
+            pdfLast4 != null
+        }
 
-        if ((isUserIssuerSet && !bankMatches) || (isUserLast4Set && !last4Matches)) {
+        val rejected = !bankMatches || !last4Matches
+        if (rejected) {
             val detectedDesc = listOfNotNull(
-                pdfIssuer?.takeIf { it.isNotBlank() && it != "Other" },
+                pdfIssuer,
                 pdfLast4?.let { "•• $it" },
-            ).joinToString(" ").ifBlank { "another card" }
+            ).joinToString(" ").ifBlank { "unknown card" }
             val currentDesc = listOfNotNull(
                 userIssuer.takeIf { it.isNotBlank() && it != "Other" },
                 userLast4.takeIf { it.length == 4 }?.let { "•• $it" },
             ).joinToString(" ").ifBlank { "this card" }
             autoFillNote = null
-            error = "This statement is for $detectedDesc, which doesn't match $currentDesc."
-            mismatchedPrefill = if (isNew) p else null
+            error = if (isUserIssuerSet || isUserLast4Set) {
+                "This statement doesn't belong to this card. Statement shows $detectedDesc, expected $currentDesc."
+            } else {
+                "This statement doesn't belong to this card — couldn't verify both bank name and last 4 digits."
+            }
+            if (!pendingKey.isNullOrBlank()) {
+                scope.launch { StatementSync.discardPending(context, pendingKey) }
+            }
         } else if (p != null) {
             applyStatementPrefillData(p, forceOverwrite = false)
         }
@@ -1061,14 +1095,6 @@ fun EditScreen(
                                 color = MaterialTheme.colorScheme.onErrorContainer,
                                 style = MaterialTheme.typography.bodyMedium,
                             )
-                            mismatchedPrefill?.let { mp ->
-                                TextButton(
-                                    onClick = { applyStatementPrefillData(mp, forceOverwrite = true) },
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                                ) {
-                                    Text("Use statement details instead")
-                                }
-                            }
                         }
                     }
                 }
@@ -1230,10 +1256,16 @@ fun EditScreen(
 
                                 val maxNumDigits = if (isAmex) 15 else 16
                                 if (!manualLast4Mode) {
-                                    OutlinedTextField(
-                                        value = number,
-                                        onValueChange = { v ->
-                                            val clean = v.filter(Char::isDigit).take(maxNumDigits)
+                                    val numberState = rememberTextFieldState(initialText = number)
+                                    LaunchedEffect(number) {
+                                        if (numberState.text.toString() != number) {
+                                            numberState.setTextAndPlaceCursorAtEnd(number)
+                                        }
+                                    }
+                                    val currentNumberText = numberState.text.toString()
+                                    LaunchedEffect(currentNumberText, maxNumDigits) {
+                                        val clean = currentNumberText.filter(Char::isDigit).take(maxNumDigits)
+                                        if (clean != number) {
                                             if (clean.take(6) != digits.take(6)) {
                                                 issuerFromCard = false
                                             }
@@ -1256,16 +1288,20 @@ fun EditScreen(
                                                 numberAutoFilledLast4 = false
                                             }
                                             clear("number"); clear("last4")
-                                        },
+                                        }
+                                    }
+                                    OutlinedTextField(
+                                        state = numberState,
                                         label = { Text("Card number") },
                                         placeholder = { Text(if (stored[0]) "Stored (•••• ${last4.ifBlank { "••••" }}). Type to replace." else if (isAmex) "0000 000000 00000" else "0000 0000 0000 0000") },
-                                        singleLine = true,
+                                        lineLimits = TextFieldLineLimits.SingleLine,
                                         shape = MaterialTheme.shapes.small,
                                         colors = fieldColors,
                                         textStyle = MonoMedium,
                                         isError = errors["number"] != null || numberWarning != null,
                                         supportingText = (errors["number"] ?: numberWarning)?.let { { Text(it) } },
-                                        visualTransformation = AmexOrStandardCardSpacing(isAmex),
+                                        inputTransformation = remember(maxNumDigits) { digitsOnlyInputTransformation(maxNumDigits) },
+                                        outputTransformation = remember(isAmex) { cardNumberOutputTransformation(isAmex) },
                                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, autoCorrectEnabled = false),
                                         modifier = Modifier.fillMaxWidth(),
                                     )
@@ -1295,13 +1331,26 @@ fun EditScreen(
 
                                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.Top) {
                                     val expiryErr = if (!manualLast4Mode) (errors["expiry"] ?: validateExpiry(expiry, isSaveCheck = false)) else null
+                                    val targetExpiry = if (manualLast4Mode) "" else expiry.filter(Char::isDigit).take(4)
+                                    val expiryState = rememberTextFieldState(initialText = targetExpiry)
+                                    LaunchedEffect(targetExpiry) {
+                                        if (expiryState.text.toString() != targetExpiry) {
+                                            expiryState.setTextAndPlaceCursorAtEnd(targetExpiry)
+                                        }
+                                    }
+                                    val currentExpiryDigits = expiryState.text.toString()
+                                    LaunchedEffect(currentExpiryDigits, manualLast4Mode) {
+                                        if (!manualLast4Mode) {
+                                            val d = currentExpiryDigits.filter(Char::isDigit).take(4)
+                                            val formatted = if (d.length > 2) d.take(2) + "/" + d.drop(2) else d
+                                            if (formatted != expiry) {
+                                                expiry = formatted
+                                                clear("expiry")
+                                            }
+                                        }
+                                    }
                                     OutlinedTextField(
-                                        value = if (manualLast4Mode) "" else expiry.filter(Char::isDigit),
-                                        onValueChange = { v ->
-                                            val d = v.filter(Char::isDigit).take(4)
-                                            expiry = if (d.length > 2) d.take(2) + "/" + d.drop(2) else d
-                                            clear("expiry")
-                                        },
+                                        state = expiryState,
                                         enabled = !manualLast4Mode,
                                         label = { Text("Expiry") },
                                         placeholder = {
@@ -1313,21 +1362,38 @@ fun EditScreen(
                                                 },
                                             )
                                         },
-                                        singleLine = true,
+                                        lineLimits = TextFieldLineLimits.SingleLine,
                                         shape = MaterialTheme.shapes.small,
                                         colors = fieldColors,
                                         textStyle = MonoMedium,
                                         isError = !manualLast4Mode && expiryErr != null,
                                         supportingText = if (!manualLast4Mode) expiryErr?.let { { Text(it) } } else null,
-                                        visualTransformation = ExpirySlash,
+                                        inputTransformation = remember { digitsOnlyInputTransformation(4) },
+                                        outputTransformation = ExpirySlashOutputTransformation,
                                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, autoCorrectEnabled = false),
                                         modifier = Modifier.weight(1f),
                                     )
                                     val cvvErr = if (!manualLast4Mode) (errors["cvv"] ?: validateCvv(cvv, network, isSaveCheck = false)) else null
                                     val maxCvvDigits = if (isAmex) 4 else 3
-                                    OutlinedTextField(
-                                        value = if (manualLast4Mode) "" else cvv,
-                                        onValueChange = { cvv = it.filter(Char::isDigit).take(maxCvvDigits); clear("cvv") },
+                                    val targetCvv = if (manualLast4Mode) "" else cvv
+                                    val cvvState = rememberTextFieldState(initialText = targetCvv)
+                                    LaunchedEffect(targetCvv) {
+                                        if (cvvState.text.toString() != targetCvv) {
+                                            cvvState.setTextAndPlaceCursorAtEnd(targetCvv)
+                                        }
+                                    }
+                                    val currentCvv = cvvState.text.toString()
+                                    LaunchedEffect(currentCvv, manualLast4Mode, maxCvvDigits) {
+                                        if (!manualLast4Mode) {
+                                            val clean = currentCvv.filter(Char::isDigit).take(maxCvvDigits)
+                                            if (clean != cvv) {
+                                                cvv = clean
+                                                clear("cvv")
+                                            }
+                                        }
+                                    }
+                                    OutlinedSecureTextField(
+                                        state = cvvState,
                                         enabled = !manualLast4Mode,
                                         label = { Text(if (isAmex) "CID" else "CVV") },
                                         placeholder = {
@@ -1339,13 +1405,13 @@ fun EditScreen(
                                                 },
                                             )
                                         },
-                                        singleLine = true,
                                         shape = MaterialTheme.shapes.small,
                                         colors = fieldColors,
                                         textStyle = MonoMedium,
                                         isError = !manualLast4Mode && cvvErr != null,
                                         supportingText = if (!manualLast4Mode) cvvErr?.let { { Text(it) } } else null,
-                                        visualTransformation = PasswordVisualTransformation(),
+                                        inputTransformation = remember(maxCvvDigits) { digitsOnlyInputTransformation(maxCvvDigits) },
+                                        textObfuscationMode = TextObfuscationMode.Hidden,
                                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword, autoCorrectEnabled = false),
                                         modifier = Modifier.weight(1f),
                                     )
@@ -1419,14 +1485,22 @@ fun EditScreen(
                         // Section 2: Billing Cycle
                         VaultCardContainer {
                             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                val localImporter = rememberPdfImporterForCard(
+                                val localImporter = rememberPdfImporterWithExpected(
                                     prefillOnly = isNew,
-                                    onOutcome = { outcome, _ ->
-                                        handleIncomingPrefill(
-                                            p = outcome.prefill,
-                                            detectedIssuer = outcome.detectedIssuer,
-                                            detectedLast4 = outcome.detectedLast4,
-                                        )
+                                    onOutcome = { outcome, _, _, _ ->
+                                        if (outcome.code == "statement_mismatch") {
+                                            autoFillNote = null
+                                            error = outcome.message
+                                        } else if (outcome.code == "prefill_ready" && outcome.prefill != null) {
+                                            handleIncomingPrefill(
+                                                p = outcome.prefill,
+                                                detectedIssuer = outcome.detectedIssuer,
+                                                detectedLast4 = outcome.detectedLast4,
+                                                pendingKey = outcome.key,
+                                            )
+                                        } else if (outcome.code != "imported" && outcome.code != "needs_review") {
+                                            error = outcome.message
+                                        }
                                     },
                                 )
                                 
@@ -1438,11 +1512,16 @@ fun EditScreen(
                                     color = MaterialTheme.colorScheme.primary.copy(alpha = 0.04f),
                                     onClick = { 
                                         error = null
-                                        mismatchedPrefill = null
-                                        if (onImportRequest != null) {
-                                            onImportRequest(if (isNew) null else cardId)
+                                        val expIssuer = issuer.trim().takeIf { it.isNotBlank() && it != "Other" && (!isNew || issuerManual) }
+                                        val expLast4 = (if (!manualLast4Mode && number.filter(Char::isDigit).length >= 12) {
+                                            number.filter(Char::isDigit).takeLast(4)
                                         } else {
-                                            localImporter(if (isNew) null else cardId)
+                                            last4.trim()
+                                        }).takeIf { it.length == 4 && it.all(Char::isDigit) }
+                                        if (onImportRequest != null) {
+                                            onImportRequest(if (isNew) null else cardId, expIssuer, expLast4)
+                                        } else {
+                                            localImporter(if (isNew) null else cardId, expIssuer, expLast4)
                                         }
                                     },
                                     modifier = Modifier
@@ -2193,53 +2272,30 @@ private fun ErrorLine(text: String) = Text(
     modifier = Modifier.padding(start = 16.dp, top = 4.dp),
 )
 
-private class AmexOrStandardCardSpacing(private val isAmex: Boolean) : VisualTransformation {
-    override fun filter(text: AnnotatedString): TransformedText {
-        val raw = text.text
-        if (isAmex) {
-            val out = when {
-                raw.length <= 4 -> raw
-                raw.length <= 10 -> raw.substring(0, 4) + " " + raw.substring(4)
-                else -> raw.substring(0, 4) + " " + raw.substring(4, 10) + " " + raw.substring(10)
-            }
-            val map = object : OffsetMapping {
-                override fun originalToTransformed(offset: Int): Int {
-                    return when {
-                        offset <= 4 -> offset
-                        offset <= 10 -> offset + 1
-                        else -> offset + 2
-                    }.coerceAtMost(out.length)
-                }
-                override fun transformedToOriginal(offset: Int): Int {
-                    return when {
-                        offset <= 4 -> offset
-                        offset <= 11 -> (offset - 1).coerceAtLeast(4)
-                        else -> (offset - 2).coerceAtLeast(10)
-                    }.coerceIn(0, raw.length)
-                }
-            }
-            return TransformedText(AnnotatedString(out), map)
-        } else {
-            val out = raw.chunked(4).joinToString(" ")
-            val map = object : OffsetMapping {
-                override fun originalToTransformed(offset: Int) = if (offset == 0) 0 else (offset + (offset - 1) / 4).coerceAtMost(out.length)
-                override fun transformedToOriginal(offset: Int) = (offset - offset / 5).coerceIn(0, raw.length)
-            }
-            return TransformedText(AnnotatedString(out), map)
+private fun digitsOnlyInputTransformation(maxLength: Int) = InputTransformation {
+    var i = length - 1
+    while (i >= 0) {
+        if (!asCharSequence()[i].isDigit()) delete(i, i + 1)
+        i--
+    }
+    if (length > maxLength) delete(maxLength, length)
+}
+
+private fun cardNumberOutputTransformation(isAmex: Boolean) = OutputTransformation {
+    if (isAmex) {
+        if (length > 10) insert(10, " ")
+        if (length > 4) insert(4, " ")
+    } else {
+        var pos = ((length - 1) / 4) * 4
+        while (pos >= 4) {
+            insert(pos, " ")
+            pos -= 4
         }
     }
 }
 
-private object ExpirySlash : VisualTransformation {
-    override fun filter(text: AnnotatedString): TransformedText {
-        val raw = text.text
-        val out = if (raw.length > 2) raw.take(2) + "/" + raw.drop(2) else raw
-        val map = object : OffsetMapping {
-            override fun originalToTransformed(offset: Int) = (if (offset <= 2) offset else offset + 1).coerceAtMost(out.length)
-            override fun transformedToOriginal(offset: Int) = (if (offset <= 2) offset else offset - 1).coerceIn(0, raw.length)
-        }
-        return TransformedText(AnnotatedString(out), map)
-    }
+private val ExpirySlashOutputTransformation = OutputTransformation {
+    if (length > 2) insert(2, "/")
 }
 
 @Composable

@@ -176,8 +176,8 @@ class MainActivity : FragmentActivity() {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                         val am = getSystemService(AudioManager::class.java)
                         val listener = AudioManager.OnModeChangedListener { refreshCallState() }
-                        runCatching { am?.addOnModeChangedListener(mainExecutor, listener) }
-                        onDispose { runCatching { am?.removeOnModeChangedListener(listener) } }
+                        try { am?.addOnModeChangedListener(mainExecutor, listener) } catch (_: Exception) {}
+                        onDispose { try { am?.removeOnModeChangedListener(listener) } catch (_: Exception) {} }
                     } else {
                         onDispose {}
                     }
@@ -288,23 +288,35 @@ class MainActivity : FragmentActivity() {
                 var pendingCardPrefill by androidx.compose.runtime.remember { mutableStateOf<StatementSync.CardPrefillData?>(null) }
                 var pendingCardPrefillVersion by androidx.compose.runtime.remember { androidx.compose.runtime.mutableIntStateOf(0) }
                 var pendingImportKeyAfterAdd by androidx.compose.runtime.remember { mutableStateOf<String?>(null) }
+                var pendingImportError by androidx.compose.runtime.remember { mutableStateOf<String?>(null) }
+                var pendingImportErrorVersion by androidx.compose.runtime.remember { androidx.compose.runtime.mutableIntStateOf(0) }
                 val statementLoading = androidx.compose.runtime.remember { StatementLoadingController() }
 
-                val handleImportOutcome: (StatementSync.Outcome, Long?, Boolean) -> Unit = { o, cid, fromUnlockScreen ->
+                val uploadUnlockBaseRoute = "upload_unlock/{key}?cardId={cardId}&unmatched={unmatched}&prefillOnly={prefillOnly}&expectedIssuer={expectedIssuer}&expectedLast4={expectedLast4}"
+                val navigateToUnlock: (String, Long?, Boolean, Boolean, String?, String?) -> Unit = { key, cid, needPick, prefillOnly, expIssuer, expLast4 ->
+                    val encodedKey = android.net.Uri.encode(key)
+                    val encodedIssuer = android.net.Uri.encode(expIssuer.orEmpty())
+                    val encodedLast4 = android.net.Uri.encode(expLast4.orEmpty())
+                    nav.navigate("upload_unlock/$encodedKey?cardId=${cid ?: 0L}&unmatched=$needPick&prefillOnly=$prefillOnly&expectedIssuer=$encodedIssuer&expectedLast4=$encodedLast4")
+                }
+
+                val handleImportOutcome: (StatementSync.Outcome, Long?, Boolean, String?, String?) -> Unit = { o, cid, fromUnlockScreen, expIssuer, expLast4 ->
                     when {
                         o.code == "prefill_ready" -> {
                             if (fromUnlockScreen) nav.popBackStack()
                             if (o.prefill != null) {
+                                pendingImportError = null
                                 pendingCardPrefill = o.prefill
                                 pendingCardPrefillVersion++
                                 pendingImportKeyAfterAdd = o.key.takeIf { it.isNotBlank() }
                             }
                         }
                         o.statementId != null -> {
+                            pendingImportError = null
                             android.widget.Toast.makeText(this@MainActivity, o.message, android.widget.Toast.LENGTH_LONG).show()
                             if (fromUnlockScreen) {
                                 nav.navigate("statement/${o.statementId}") {
-                                    popUpTo("upload_unlock/{key}?cardId={cardId}&unmatched={unmatched}&prefillOnly={prefillOnly}") { inclusive = true }
+                                    popUpTo(uploadUnlockBaseRoute) { inclusive = true }
                                 }
                             } else {
                                 nav.navigate("statement/${o.statementId}")
@@ -318,25 +330,33 @@ class MainActivity : FragmentActivity() {
                             if (fromUnlockScreen) nav.popBackStack()
                             importPrompt = o
                         }
-                        o.code == "confirm_card_match" || o.code == "card_not_in_app" || o.code == "confirm_old_statement" -> {
-                            if (fromUnlockScreen) nav.popBackStack()
+                        o.code == "statement_mismatch" -> {
+                            pendingCardPrefill = null
+                            pendingImportKeyAfterAdd = null
                             val currentRoute = nav.currentBackStackEntry?.destination?.route
                             val onEditScreen = currentRoute?.startsWith("edit") == true
-                            if (o.prefill != null && (onEditScreen || o.code == "card_not_in_app")) {
+                            if (onEditScreen) {
+                                pendingImportError = o.message
+                                pendingImportErrorVersion++
+                            }
+                            if (!fromUnlockScreen && !onEditScreen) {
+                                android.widget.Toast.makeText(this@MainActivity, o.message, android.widget.Toast.LENGTH_LONG).show()
+                            }
+                        }
+                        o.code == "confirm_card_match" || o.code == "card_not_in_app" || o.code == "confirm_old_statement" -> {
+                            if (fromUnlockScreen) nav.popBackStack()
+                            if (o.prefill != null && o.code == "card_not_in_app") {
                                 pendingCardPrefill = o.prefill
                                 pendingCardPrefillVersion++
                                 pendingImportKeyAfterAdd = o.key.takeIf { it.isNotBlank() }
                             }
-                            if (!onEditScreen || o.code != "card_not_in_app" || o.prefill == null) {
-                                importPrompt = o
-                            }
+                            importPrompt = o
                         }
                         o.code in FIXABLE -> {
-                            val encodedKey = android.net.Uri.encode(o.key)
                             val needPick = o.code == "unmatched"
                             val currentRoute = nav.currentBackStackEntry?.destination?.route
                             val isAddCardPrefill = currentRoute == "edit/0" || currentRoute?.startsWith("edit/0?") == true
-                            nav.navigate("upload_unlock/$encodedKey?cardId=${cid ?: 0L}&unmatched=$needPick&prefillOnly=$isAddCardPrefill")
+                            navigateToUnlock(o.key, cid, needPick, isAddCardPrefill, expIssuer, expLast4)
                         }
                         else -> {
                             android.widget.Toast.makeText(this@MainActivity, o.message, android.widget.Toast.LENGTH_LONG).show()
@@ -346,15 +366,15 @@ class MainActivity : FragmentActivity() {
 
                 // After a manual or shared import: open the statement, prompt confirmation, or open Upload & Unlock.
                 val onImported: (StatementSync.Outcome, Long?) -> Unit = { o, cid ->
-                    handleImportOutcome(o, cid, false)
+                    handleImportOutcome(o, cid, false, null, null)
                 }
-                val onPrefillImported: (StatementSync.Outcome, Long?) -> Unit = { o, _ ->
+                val onImportedWithExpected: (StatementSync.Outcome, Long?, String?, String?) -> Unit = { o, cid, expIssuer, expLast4 ->
+                    handleImportOutcome(o, cid, false, expIssuer, expLast4)
+                }
+                val onPrefillImported: (StatementSync.Outcome, Long?, String?, String?) -> Unit = { o, _, expIssuer, expLast4 ->
                     when (o.code) {
-                        in FIXABLE -> {
-                            val encodedKey = android.net.Uri.encode(o.key)
-                            nav.navigate("upload_unlock/$encodedKey?cardId=0&unmatched=false&prefillOnly=true")
-                        }
-                        else -> handleImportOutcome(o, null, false)
+                        in FIXABLE -> navigateToUnlock(o.key, null, false, true, expIssuer, expLast4)
+                        else -> handleImportOutcome(o, null, false, expIssuer, expLast4)
                     }
                 }
                 val onMailFixImported: (StatementSync.Outcome) -> Unit = { o ->
@@ -364,7 +384,7 @@ class MainActivity : FragmentActivity() {
                             fixKey = o.key
                             nav.navigate("mail") { launchSingleTop = true }
                         }
-                        else -> handleImportOutcome(o, null, false)
+                        else -> handleImportOutcome(o, null, false, null, null)
                     }
                 }
                     androidx.compose.runtime.CompositionLocalProvider(
@@ -375,7 +395,8 @@ class MainActivity : FragmentActivity() {
                     LocalAllowScreenshots provides allowScreenshots,
                 ) {
                 val importPdfForCard = rememberPdfImporterForCard(onOutcome = onImported)
-                val importPdfForNewCardPrefill = rememberPdfImporterForCard(prefillOnly = true, onOutcome = onPrefillImported)
+                val importPdfForCardWithExpected = com.devanandsb.ccmanager.ui.rememberPdfImporterWithExpected(onOutcome = onImportedWithExpected)
+                val importPdfForNewCardPrefill = com.devanandsb.ccmanager.ui.rememberPdfImporterWithExpected(prefillOnly = true, onOutcome = onPrefillImported)
                 LaunchedEffect(locked, pendingImport) {
                     val uri = pendingImport
                     if (!locked && uri != null) {
@@ -480,32 +501,38 @@ class MainActivity : FragmentActivity() {
                             )
                         }
                         composable(
-                            "upload_unlock/{key}?cardId={cardId}&unmatched={unmatched}&prefillOnly={prefillOnly}",
+                            uploadUnlockBaseRoute,
                             arguments = listOf(
                                 navArgument("key") { type = NavType.StringType },
                                 navArgument("cardId") { type = NavType.LongType; defaultValue = 0L },
                                 navArgument("unmatched") { type = NavType.BoolType; defaultValue = false },
                                 navArgument("prefillOnly") { type = NavType.BoolType; defaultValue = false },
+                                navArgument("expectedIssuer") { type = NavType.StringType; defaultValue = "" },
+                                navArgument("expectedLast4") { type = NavType.StringType; defaultValue = "" },
                             ),
                         ) { entry ->
                             val key = entry.arguments?.getString("key").orEmpty()
                             val cid = entry.arguments?.getLong("cardId")?.takeIf { it > 0L }
                             val needPick = entry.arguments?.getBoolean("unmatched") ?: false
                             val prefillOnly = entry.arguments?.getBoolean("prefillOnly") ?: false
+                            val expIssuer = entry.arguments?.getString("expectedIssuer")?.takeIf { it.isNotBlank() }
+                            val expLast4 = entry.arguments?.getString("expectedLast4")?.takeIf { it.isNotBlank() }
                             UploadUnlockStatementScreen(
                                 pendingKey = key,
                                 preferredCardId = cid,
                                 initialNeedsCardPick = needPick,
                                 prefillOnly = prefillOnly,
+                                expectedIssuer = expIssuer,
+                                expectedLast4 = expLast4,
                                 ledger = ledger,
                                 cards = cardModels,
                                 onBack = { nav.popBackStack() },
                                 onAddCard = {
                                     nav.navigate("edit/0") {
-                                        popUpTo("upload_unlock/{key}?cardId={cardId}&unmatched={unmatched}&prefillOnly={prefillOnly}") { inclusive = true }
+                                        popUpTo(uploadUnlockBaseRoute) { inclusive = true }
                                     }
                                 },
-                                onImported = { out -> handleImportOutcome(out, cid, true) },
+                                onImported = { out -> handleImportOutcome(out, cid, true, expIssuer, expLast4) },
                             )
                         }
                         composable("mail") {
@@ -543,6 +570,9 @@ class MainActivity : FragmentActivity() {
                             androidx.compose.runtime.DisposableEffect(eid) {
                                 onDispose {
                                     val route = nav.currentBackStackEntry?.destination?.route
+                                    if (route?.startsWith("edit") != true && route?.startsWith("upload_unlock") != true) {
+                                        pendingImportError = null
+                                    }
                                     if (eid == 0L && route?.startsWith("edit") != true && route?.startsWith("upload_unlock") != true) {
                                         pendingCardPrefill = null
                                         pendingImportKeyAfterAdd = null
@@ -565,6 +595,8 @@ class MainActivity : FragmentActivity() {
                                 startWith = entry.arguments?.getString("start"),
                                 prefill = activePrefill,
                                 prefillVersion = activePrefillVersion,
+                                importError = pendingImportError,
+                                importErrorVersion = pendingImportErrorVersion,
                                 onCardSaved = if (activePendingKey != null) { savedId ->
                                     pendingCardPrefill = null
                                     pendingImportKeyAfterAdd = null
@@ -582,7 +614,7 @@ class MainActivity : FragmentActivity() {
                                         } finally {
                                             statementLoading.end(scope, success = res?.statementId != null)
                                         }
-                                        res.let { handleImportOutcome(it, savedId, false) }
+                                        res.let { handleImportOutcome(it, savedId, false, null, null) }
                                     }
                                 } else null,
                                 // Duplicate found: leave the form and show the card already saved.
@@ -595,9 +627,9 @@ class MainActivity : FragmentActivity() {
                                     nav.popBackStack()
                                     nav.navigate("card/$id") { launchSingleTop = true }
                                 },
-                                onImportRequest = { cid ->
-                                    if (cid == null) importPdfForNewCardPrefill(null)
-                                    else importPdfForCard(cid)
+                                onImportRequest = { cid, expIssuer, expLast4 ->
+                                    if (cid == null) importPdfForNewCardPrefill(null, expIssuer, expLast4)
+                                    else importPdfForCardWithExpected(cid, expIssuer, expLast4)
                                 },
                             )
                         }
@@ -748,7 +780,7 @@ class MainActivity : FragmentActivity() {
                                             } finally {
                                                 statementLoading.end(scope, success = result?.statementId != null)
                                             }
-                                            result?.let { handleImportOutcome(it, it.matchedCardId, false) }
+                                            handleImportOutcome(result, result.matchedCardId, false, null, null)
                                         }
                                     },
                                 )
@@ -793,7 +825,7 @@ class MainActivity : FragmentActivity() {
                                                 } finally {
                                                     statementLoading.end(scope, success = res?.statementId != null)
                                                 }
-                                                res?.let { handleImportOutcome(it, cid, false) }
+                                                handleImportOutcome(res, cid, false, null, null)
                                             }
                                         }
                                     },
@@ -845,7 +877,7 @@ class MainActivity : FragmentActivity() {
                                                 } finally {
                                                     statementLoading.end(scope, success = res?.statementId != null)
                                                 }
-                                                res?.let { handleImportOutcome(it, cid, false) }
+                                                handleImportOutcome(res, cid, false, null, null)
                                             }
                                         }
                                     },

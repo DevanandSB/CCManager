@@ -3,7 +3,7 @@ package com.devanandsb.ccmanager.ingest
 import com.devanandsb.ccmanager.statementparser.data.cv.TinyCvTableDetector
 import com.devanandsb.ccmanager.statementparser.domain.model.CvTableGrid
 import com.devanandsb.ccmanager.statementparser.domain.model.RegionBox
-import org.apache.pdfbox.pdmodel.PDDocument
+import org.apache.pdfbox.Loader
 import org.apache.pdfbox.pdmodel.PDPage
 import org.apache.pdfbox.text.PDFTextStripper
 import org.apache.pdfbox.text.TextPosition
@@ -19,7 +19,7 @@ class StatementParserTest {
 
     private fun extractPdfWithLayout(file: File): Pair<String, List<PageLayout>> {
         val pages = mutableListOf<PageLayout>()
-        val text = PDDocument.load(file).use { doc ->
+        val text = Loader.loadPDF(file).use { doc ->
             val stripper = object : PDFTextStripper() {
                 private val glyphs = mutableListOf<GlyphBox>()
 

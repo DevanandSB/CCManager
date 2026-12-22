@@ -124,7 +124,7 @@ open class LabelParser(
             ?: textParsed.creditLimitPaise
         val summaryTotal = if (finalOpening != null && spatial.purchasesPaise != null) {
             finalOpening +
-                (spatial.purchasesPaise ?: 0L) +
+                spatial.purchasesPaise +
                 (spatial.cashAdvancesPaise ?: 0L) +
                 (spatial.chargesPaise ?: 0L) -
                 (spatial.paymentsPaise ?: 0L)
@@ -1424,16 +1424,16 @@ object Text {
             .replace(Regex("\\s+"), " ")
             .replace(Regex("(?i)\\bsept\\b"), "Sep")
             .trimEnd(',')
-        for (f in formats) runCatching { return LocalDate.parse(cleaned, f) }
+        for (f in formats) try { return LocalDate.parse(cleaned, f) } catch (_: Exception) {}
         val y = fallbackYear ?: return null
         val normalized = cleaned.replace('-', ' ')
-        runCatching { return LocalDate.parse("$normalized $y", yearlessDayFirst) }
-        runCatching { return LocalDate.parse("$normalized $y", yearlessMonthFirst) }
+        try { return LocalDate.parse("$normalized $y", yearlessDayFirst) } catch (_: Exception) {}
+        try { return LocalDate.parse("$normalized $y", yearlessMonthFirst) } catch (_: Exception) {}
         Regex("^(\\d{1,2})[/\\-](\\d{1,2})$").matchEntire(cleaned)?.let { m ->
             if (cleaned == "24/7") return null
             val d = m.groupValues[1].toIntOrNull()
             val mon = m.groupValues[2].toIntOrNull()
-            if (d != null && mon != null && mon in 1..12 && d in 1..31) runCatching { return LocalDate.of(y, mon, d) }
+            if (d != null && mon != null && mon in 1..12 && d in 1..31) try { return LocalDate.of(y, mon, d) } catch (_: Exception) {}
         }
         return null
     }

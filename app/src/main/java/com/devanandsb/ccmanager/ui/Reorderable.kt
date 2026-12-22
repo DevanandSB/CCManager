@@ -101,11 +101,11 @@ class DragDropState(
     private val edgeZonePx: Float,
     private val maxScrollSpeedPxPerSec: Float,
 ) {
-    /** Key of the card currently counting up during the 1-second hold. */
+    /** Key of the card currently counting up during the 0.25-second hold. */
     var holdingItemKey by mutableStateOf<Any?>(null)
         private set
 
-    /** 0f..1f progress during the 1-second hold (read in draw/graphics phase). */
+    /** 0f..1f progress during the 0.25-second hold (read in draw/graphics phase). */
     val holdProgress = Animatable(0f)
 
     /** Key of the currently selected card (remains set through the drop settle animation). */
@@ -148,7 +148,7 @@ class DragDropState(
         holdProgressJob = scope.launch {
             holdProgress.snapTo(0f)
             // Small grace delay so normal taps and quick scrolls never flash hold state.
-            val delayMs = 120L.coerceAtMost(holdDurationMillis / 3)
+            val delayMs = 80L.coerceAtMost(holdDurationMillis / 3)
             delay(delayMs)
             holdingItemKey = key
             val animMs = (holdDurationMillis - delayMs).coerceAtLeast(1L).toInt()
@@ -309,7 +309,7 @@ class DragDropState(
 fun Modifier.dragContainer(
     dragDropState: DragDropState,
     enabled: Boolean = true,
-    holdDurationMillis: Long = 1000L,
+    holdDurationMillis: Long = 250L,
 ): Modifier {
     if (!enabled) return this
     return pointerInput(dragDropState, enabled, holdDurationMillis) {
@@ -325,7 +325,7 @@ fun Modifier.dragContainer(
             val deadline = SystemClock.uptimeMillis() + holdDurationMillis
             var selected = false
 
-            // Wait 1 full second without consuming events so normal scrolling wins immediately on swipe.
+            // Wait for hold duration without consuming events so normal scrolling wins immediately on swipe.
             while (true) {
                 val remaining = deadline - SystemClock.uptimeMillis()
                 if (remaining <= 0L) {
@@ -359,7 +359,7 @@ fun Modifier.dragContainer(
                 return@awaitEachGesture
             }
 
-            // Once selected after 1s hold, intercept on Initial pass before LazyColumn's scrollable consumes it.
+            // Once selected after hold, intercept on Initial pass before LazyColumn's scrollable consumes it.
             try {
                 while (true) {
                     val event = awaitPointerEvent(PointerEventPass.Initial)

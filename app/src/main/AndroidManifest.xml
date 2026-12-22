@@ -74,6 +74,11 @@
         android:networkSecurityConfig="@xml/network_security_config"
         android:theme="@style/Theme.Cards">
 
+        <!-- Pre-fetch the unbundled ML Kit Latin OCR model via Google Play Services on install. -->
+        <meta-data
+            android:name="com.google.mlkit.vision.DEPENDENCIES"
+            android:value="ocr" />
+
         <activity
             android:name=".MainActivity"
             android:exported="true"

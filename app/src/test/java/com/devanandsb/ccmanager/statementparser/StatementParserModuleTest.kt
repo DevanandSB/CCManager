@@ -15,7 +15,7 @@ import com.devanandsb.ccmanager.statementparser.domain.model.StatementSummary
 import com.devanandsb.ccmanager.statementparser.domain.model.StatementTransaction
 import com.devanandsb.ccmanager.statementparser.domain.model.TextBlock
 import com.devanandsb.ccmanager.statementparser.domain.model.TransactionType
-import org.apache.pdfbox.pdmodel.PDDocument
+import org.apache.pdfbox.Loader
 import org.apache.pdfbox.pdmodel.PDPage
 import org.apache.pdfbox.text.PDFTextStripper
 import org.apache.pdfbox.text.TextPosition
@@ -44,7 +44,7 @@ class StatementParserModuleTest {
 
     private fun extractPdfBlocks(file: File): Triple<List<TextBlock>, List<List<TextBlock>>, String> {
         val captured = mutableListOf<TextBlock>()
-        val rawText = PDDocument.load(file).use { doc ->
+        val rawText = Loader.loadPDF(file).use { doc ->
             val stripper = object : PDFTextStripper() {
                 private val pagePositions = mutableListOf<TextPosition>()
 

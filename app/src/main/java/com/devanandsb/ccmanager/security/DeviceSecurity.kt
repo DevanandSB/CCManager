@@ -127,7 +127,7 @@ object DeviceSecurity {
 
     private fun detectStaticHardware(context: Context): StaticHardwareInfo {
         // Ensure the primary database KEK exists so KeyInfo reflects real Keymaster/KeyMint backing.
-        runCatching { Keys.getOrCreate(DbKey.ALIAS, requireAuth = false, preferStrongBox = true) }
+        try { Keys.getOrCreate(DbKey.ALIAS, requireAuth = false, preferStrongBox = true) } catch (_: Exception) {}
         val dbKeyLevel = Keys.securityLevelOf(context, DbKey.ALIAS)
         val stateKeyLevel = Keys.securityLevelOf(context, EncryptedStateStore.MASTER_KEY_ALIAS)
 

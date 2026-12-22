@@ -225,7 +225,7 @@ fun SettingsScreen(
                             b.clearMailSource()
                             app.db.dao().clearHolderNames()
                         }
-                        runCatching { app.db.openHelper.writableDatabase.execSQL("VACUUM") }
+                        try { app.db.openHelper.writableDatabase.execSQL("VACUUM") } catch (_: Exception) {}
                         Vault.destroyAllKeys()
                         HardwareKeyManager.deleteKey()
                         MailCrypt.destroyKey()
@@ -948,7 +948,7 @@ internal fun openSystemSettings(context: Context, intent: Intent) {
         .recoverCatching {
             context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:${context.packageName}".toUri()))
         }
-        .onFailure { runCatching { context.startActivity(Intent(Settings.ACTION_SETTINGS)) } }
+        .onFailure { try { context.startActivity(Intent(Settings.ACTION_SETTINGS)) } catch (_: Exception) {} }
 }
 
 @Composable
@@ -1058,7 +1058,7 @@ private fun AutofillRow() {
             }
             val intent = Intent(Settings.ACTION_REQUEST_SET_AUTOFILL_SERVICE, "package:${context.packageName}".toUri())
             runCatching { context.startActivity(intent) }
-                .onFailure { runCatching { context.startActivity(Intent(Settings.ACTION_SETTINGS)) } }
+                .onFailure { try { context.startActivity(Intent(Settings.ACTION_SETTINGS)) } catch (_: Exception) {} }
         },
     )
 }

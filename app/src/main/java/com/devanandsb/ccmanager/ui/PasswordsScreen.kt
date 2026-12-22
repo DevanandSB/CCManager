@@ -21,6 +21,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextObfuscationMode
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -31,10 +33,11 @@ import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedSecureTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -55,8 +58,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
@@ -115,6 +116,9 @@ fun PasswordsScreen(
 
     val activeCards = remember(cards) {
         cards.filter { it.archivedAt == null }.sortedBy { it.nickname.lowercase() }
+    }
+    val allSelectable = remember(cards) {
+        cards.sortedWith(compareBy<Card> { it.archivedAt != null }.thenBy { it.nickname.lowercase() })
     }
     val cardsById = remember(cards) { cards.associateBy { it.id } }
 
@@ -261,27 +265,31 @@ fun PasswordsScreen(
             VaultTopAppBar(
                 title = "PDF Passwords",
                 onBack = onBack,
-                actions = {
-                    if (unlocked && loaded && deviceSecure && entries.isNotEmpty()) {
-                        val isDark = LocalIsDark.current
-                        Surface(
-                            onClick = { wipeState(); authError = null },
-                            shape = CircleShape,
-                            color = if (isDark) MaterialTheme.colorScheme.surfaceContainer else MaterialTheme.colorScheme.surfaceContainerLowest,
-                            modifier = Modifier.border(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f), CircleShape),
-                        ) {
-                            Row(
-                                Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            ) {
-                                Icon(Icons.Outlined.Lock, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(15.dp))
-                                Text("Lock view", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                        }
-                    }
-                },
             )
+        },
+        bottomBar = {
+            if (!checkingLock && unlocked && loaded) {
+                Surface(
+                    color = MaterialTheme.colorScheme.background,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth().navigationBarsPadding()) {
+                        HorizontalDivider(
+                            thickness = 0.5.dp,
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+                        )
+                        VaultPrimaryButton(
+                            text = if (allSelectable.isEmpty()) "Add a card first" else "Add password",
+                            icon = Icons.Filled.Add,
+                            enabled = allSelectable.isNotEmpty(),
+                            onClick = { showAddSheet = true },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = Gutter, vertical = 12.dp),
+                        )
+                    }
+                }
+            }
         },
     ) { pad ->
         if (checkingLock) {
@@ -352,11 +360,10 @@ fun PasswordsScreen(
             Modifier
                 .fillMaxSize()
                 .padding(pad)
-                .navigationBarsPadding()
                 .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = Gutter)
-                .padding(top = 16.dp, bottom = 32.dp),
+                .padding(top = 16.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp),
         ) {
             // Privacy status banner matching Stitch pdf_passwords_security/code.html
@@ -397,43 +404,25 @@ fun PasswordsScreen(
 
             // Remembered passwords grouped clearly with the card they belong to
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(
+                Column(
                     Modifier.fillMaxWidth().padding(horizontal = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            "Remembered passwords",
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                        )
-                        Text(
-                            "Passwords saved safely for each card's statement PDF",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Surface(
-                        onClick = { showAddSheet = true },
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.13f),
-                        modifier = Modifier.border(0.75.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f), CircleShape),
-                    ) {
-                        Row(
-                            Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Icon(Icons.Filled.Add, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
-                            Text("Add", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-                        }
-                    }
+                    Text(
+                        "Remembered passwords",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    )
+                    Text(
+                        "Every password is linked to a card's statement PDF",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
 
                 if (entries.isEmpty()) {
                     VaultCardContainer {
                         Column(
-                            Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                            Modifier.fillMaxWidth().padding(vertical = 16.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
@@ -452,15 +441,14 @@ fun PasswordsScreen(
                                 textAlign = TextAlign.Center,
                             )
                             Text(
-                                "When you unlock a card's PDF statement, its password is stored here linked to that card.",
+                                if (allSelectable.isEmpty()) {
+                                    "Add a card to your wallet first. Every statement password must be linked to a card."
+                                } else {
+                                    "Save a password linked to any card so its PDF statements unlock automatically."
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 textAlign = TextAlign.Center,
-                            )
-                            VaultTonalButton(
-                                text = "Add card password",
-                                icon = Icons.Filled.Add,
-                                onClick = { showAddSheet = true },
                             )
                         }
                     }
@@ -479,8 +467,8 @@ fun PasswordsScreen(
                             val cardSub = when {
                                 card != null -> card.issuer
                                 entry.cardLabel.isNotBlank() -> "Saved card"
-                                activeCards.isNotEmpty() -> "Tap to link a card"
-                                else -> "Saved from statement unlock"
+                                allSelectable.isNotEmpty() -> "Tap to tag a card"
+                                else -> "Needs a card"
                             }
 
                             Row(
@@ -631,34 +619,38 @@ fun PasswordsScreen(
     }
 
     if (showAddSheet) {
-        val allSelectable = cards.sortedWith(compareBy<Card> { it.archivedAt != null }.thenBy { it.nickname.lowercase() })
-        var selectedCardId by remember { mutableStateOf(allSelectable.firstOrNull()?.id) }
-        var passwordInput by remember { mutableStateOf("") }
+        var selectedCardId by remember(allSelectable) { mutableStateOf(allSelectable.firstOrNull()?.id) }
+        val passwordState = rememberTextFieldState()
         var showNewPw by remember { mutableStateOf(false) }
 
         EditSheet(
             title = "Add statement password",
-            note = "Save a PDF password linked to a specific card so statements unlock automatically.",
+            note = "Every statement password must be linked to a card.",
             onDismiss = { showAddSheet = false },
             confirmLabel = "Save password",
-            confirmEnabled = passwordInput.isNotBlank() && (allSelectable.isEmpty() || selectedCardId != null),
+            confirmEnabled = passwordState.text.isNotBlank() && selectedCardId != null && allSelectable.isNotEmpty(),
             onConfirm = {
-                val chosen = selectedCardId?.let { cardsById[it] }
-                val pw = passwordInput.trim()
+                val chosen = selectedCardId?.let { cardsById[it] } ?: return@EditSheet
+                val pw = passwordState.text.toString().trim()
+                if (pw.isBlank()) return@EditSheet
                 showAddSheet = false
-                if (pw.isNotBlank()) {
-                    val newEntry = RememberedPdfPassword(
-                        password = pw,
-                        cardId = chosen?.id,
-                        cardLabel = chosen?.let { "${it.nickname} · •• ${it.last4}" }.orEmpty(),
-                    )
-                    val filtered = entries.filterNot { it.password == pw && (it.cardId == chosen?.id || it.cardId == null) }
-                    persistEntries(listOf(newEntry) + filtered, "Saved safely")
-                }
+                val newEntry = RememberedPdfPassword(
+                    password = pw,
+                    cardId = chosen.id,
+                    cardLabel = "${chosen.nickname} · •• ${chosen.last4}",
+                )
+                val filtered = entries.filterNot { it.password == pw && (it.cardId == chosen.id || it.cardId == null) }
+                persistEntries(listOf(newEntry) + filtered, "Saved for ${chosen.nickname}")
             },
         ) {
-            if (allSelectable.isNotEmpty()) {
-                Text("Select card", style = MaterialTheme.typography.labelLarge)
+            if (allSelectable.isEmpty()) {
+                Text(
+                    "Add a card to your wallet first. Every statement password must be linked to a card.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else {
+                Text("Linked card", style = MaterialTheme.typography.labelLarge)
                 Panel(padded = false) {
                     allSelectable.forEachIndexed { i, c ->
                         if (i > 0) RowDivider()
@@ -666,15 +658,24 @@ fun PasswordsScreen(
                         Row(
                             Modifier
                                 .fillMaxWidth()
+                                .background(
+                                    if (sel) MaterialTheme.colorScheme.primary.copy(alpha = 0.08f)
+                                    else MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0f),
+                                )
                                 .clickable { selectedCardId = c.id }
-                                .heightIn(min = 54.dp)
+                                .heightIn(min = 56.dp)
                                 .padding(horizontal = 14.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            BankBadge(c.issuer, size = 30.dp)
+                            BankBadge(c.issuer, size = 32.dp)
                             Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f)) {
-                                Text("${c.nickname} · •• ${c.last4}", style = MaterialTheme.typography.titleSmall)
+                                Text(
+                                    "${c.nickname} · •• ${c.last4}",
+                                    style = MaterialTheme.typography.titleSmall.copy(
+                                        fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
+                                    ),
+                                )
                                 Text(c.issuer, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             if (sel) {
@@ -683,29 +684,27 @@ fun PasswordsScreen(
                         }
                     }
                 }
+                OutlinedSecureTextField(
+                    state = passwordState,
+                    label = { Text("Statement PDF password") },
+                    shape = MaterialTheme.shapes.small,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+                        focusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+                        unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
+                        focusedBorderColor = MaterialTheme.colorScheme.primary,
+                    ),
+                    textStyle = MonoMedium,
+                    modifier = Modifier.fillMaxWidth(),
+                    textObfuscationMode = if (showNewPw) TextObfuscationMode.Visible else TextObfuscationMode.Hidden,
+                    trailingIcon = {
+                        IconButton(onClick = { showNewPw = !showNewPw }) {
+                            Icon(if (showNewPw) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility, if (showNewPw) "Hide" else "Show")
+                        }
+                    },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
+                )
             }
-            OutlinedTextField(
-                value = passwordInput,
-                onValueChange = { passwordInput = it },
-                label = { Text("Statement PDF password") },
-                singleLine = true,
-                shape = MaterialTheme.shapes.small,
-                colors = OutlinedTextFieldDefaults.colors(
-                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
-                    focusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
-                    unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
-                    focusedBorderColor = MaterialTheme.colorScheme.primary,
-                ),
-                textStyle = MonoMedium,
-                modifier = Modifier.fillMaxWidth(),
-                visualTransformation = if (showNewPw) VisualTransformation.None else PasswordVisualTransformation(),
-                trailingIcon = {
-                    IconButton(onClick = { showNewPw = !showNewPw }) {
-                        Icon(if (showNewPw) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility, if (showNewPw) "Hide" else "Show")
-                    }
-                },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
-            )
         }
     }
 }

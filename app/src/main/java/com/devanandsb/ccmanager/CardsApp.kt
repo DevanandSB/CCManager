@@ -37,10 +37,10 @@ class CardsApp : Application() {
             if (prefs.parserVersion >= PARSER_VERSION) return@withLock
             val allCardsList = repo.allCards()
             val issuers = allCardsList.associateBy({ it.id }, { it.issuer })
-            runCatching { repo.ledger.refreshAfterParserUpgrade { issuers[it] } }
-            runCatching { repo.ledger.reclassifyAll() }
-            runCatching { repo.ledger.clearAllLiveAlertTxns() }
-            runCatching { repo.ledger.syncCardsWithLatestStatements(allCardsList.map { it.id }) }
+            try { repo.ledger.refreshAfterParserUpgrade { issuers[it] } } catch (_: Exception) {}
+            try { repo.ledger.reclassifyAll() } catch (_: Exception) {}
+            try { repo.ledger.clearAllLiveAlertTxns() } catch (_: Exception) {}
+            try { repo.ledger.syncCardsWithLatestStatements(allCardsList.map { it.id }) } catch (_: Exception) {}
             prefs.parserVersion = PARSER_VERSION
         }
     }

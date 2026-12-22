@@ -47,10 +47,11 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
-import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -180,7 +181,14 @@ private fun TxnAvatarBadge(
 }
 
 @Composable
-fun TxnRow(t: Txn, cw: CardWithDue?, cat: Category?, hPad: Dp = 20.dp, onClick: () -> Unit) {
+fun TxnRow(
+    t: Txn,
+    cw: CardWithDue?,
+    cat: Category?,
+    hPad: Dp = 20.dp,
+    showDate: Boolean = true,
+    onClick: () -> Unit,
+) {
     val ft = remember(t.id, t.merchant, t.kind, t.isCredit, t.note, t.sourceText) { TxnDisplay.format(t) }
     val counted = TxnKind.spendSign(t.kind, t.isCredit) != 0 && t.kind != TxnKind.REFUND
     val badgeTint = when (t.kind) {
@@ -191,6 +199,9 @@ fun TxnRow(t: Txn, cw: CardWithDue?, cat: Category?, hPad: Dp = 20.dp, onClick: 
     }
     val customNote = remember(t.id, t.note) { extractCustomTxnNote(t.note) }
     val rowTitle = if (t.kind == TxnKind.PAYMENT && ft.channel != null) "Bill payment" else ft.title
+    val dateText = remember(t.epochDay, showDate) {
+        if (showDate) Dates.short(LocalDate.ofEpochDay(t.epochDay)) else null
+    }
     val cardLabel = cw?.let { "${it.card.nickname} •• ${it.card.last4}" }
     val detailText = when (t.kind) {
         TxnKind.PAYMENT -> customNote ?: ft.channel?.let { "Via $it" } ?: ft.typeLabel
@@ -198,7 +209,7 @@ fun TxnRow(t: Txn, cw: CardWithDue?, cat: Category?, hPad: Dp = 20.dp, onClick: 
         TxnKind.CASHBACK, TxnKind.FEE -> customNote ?: ft.typeLabel
         else -> customNote ?: cat?.name ?: if (cw == null) "Purchase" else null
     }
-    val subtitleLine = listOfNotNull(detailText, cardLabel).joinToString(" · ")
+    val subtitleLine = listOfNotNull(dateText, detailText, cardLabel).joinToString(" · ")
 
     Row(
         Modifier
@@ -296,7 +307,10 @@ fun TxnSheet(
     if (LocalLocked.current) return
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        sheetState = rememberBottomSheetState(
+            initialValue = SheetValue.Hidden,
+            enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
+        ),
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
     ) {

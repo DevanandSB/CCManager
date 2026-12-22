@@ -39,9 +39,9 @@ abstract class AppDatabase : RoomDatabase() {
                     override fun onOpen(db: SupportSQLiteDatabase) {
                         super.onOpen(db)
                         // Zero-fill freed database pages in memory and on disk, and keep temp tables in RAM.
-                        runCatching { db.execSQL("PRAGMA cipher_memory_security = ON") }
-                        runCatching { db.execSQL("PRAGMA secure_delete = ON") }
-                        runCatching { db.execSQL("PRAGMA temp_store = MEMORY") }
+                        try { db.execSQL("PRAGMA cipher_memory_security = ON") } catch (_: Exception) {}
+                        try { db.execSQL("PRAGMA secure_delete = ON") } catch (_: Exception) {}
+                        try { db.execSQL("PRAGMA temp_store = MEMORY") } catch (_: Exception) {}
                     }
                 })
                 .addMigrations(Repair(4), Repair(5), V6to7, V7to8, V8to9, V9to10, V10to11, V11to12, V12to13, V13to14, V14to15, V15to16, V16to17, V17to18, V18to19, V19to20, V20to21, V21to22)

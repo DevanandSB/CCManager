@@ -37,6 +37,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.outlined.Lightbulb
 import androidx.compose.material.icons.outlined.MailOutline
@@ -45,6 +47,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -100,6 +103,21 @@ internal enum class StatementTxnFilter(val label: String) {
     REFUND("Refunds"),
     FEE("Fees"),
 }
+
+internal enum class StatementTxnView(val label: String) {
+    SUMMARY("Statement"),
+    MERCHANTS("Merchants"),
+    CATEGORIES("Categories"),
+}
+
+private data class MerchantGroupSummary(
+    val merchant: String,
+    val txns: List<Txn>,
+    val totalPaise: Long,
+    val latestEpochDay: Long,
+    val accent: Color,
+    val isCreditGroup: Boolean,
+)
 
 internal data class StatementBreakdown(
     val spentPaise: Long,
@@ -401,6 +419,8 @@ private fun StatementPage(
     var paying by remember { mutableStateOf(false) }
     var showMath by remember { mutableStateOf(false) }
     var filter by rememberSaveable(st.id) { mutableStateOf(StatementTxnFilter.ALL) }
+    var viewMode by rememberSaveable(st.id) { mutableStateOf(StatementTxnView.SUMMARY) }
+    var expandedMerchant by remember(st.id) { mutableStateOf<String?>(null) }
 
     val review = st.status == Ledger.STATUS_REVIEW
     val wasReview = remember(st.id) { review }
@@ -423,6 +443,45 @@ private fun StatementPage(
     }
     val spendsByCat = remember(breakdown.spends) {
         breakdown.spends.groupBy { it.categoryId }.toList().sortedByDescending { (_, l) -> l.sumOf { it.amountPaise } }
+    }
+    val filteredLines = remember(lines, breakdown, filter) {
+        val base = when (filter) {
+            StatementTxnFilter.ALL -> lines
+            StatementTxnFilter.SPEND -> breakdown.spends
+            StatementTxnFilter.PAID -> breakdown.paymentLines
+            StatementTxnFilter.REFUND -> breakdown.refundLines
+            StatementTxnFilter.FEE -> breakdown.fees
+        }
+        base.sortedWith(compareByDescending<Txn> { it.epochDay }.thenByDescending { it.id })
+    }
+    val defaultAccent = cw?.card?.let { remember(it.id, it.art, it.issuer, it.nickname, it.color) { cardAccentColor(it) } }
+        ?: MaterialTheme.colorScheme.primary
+    val goodColor = Good
+    val dangerColor = Danger
+    val merchantGroups = remember(filteredLines, catById, defaultAccent, goodColor, dangerColor) {
+        filteredLines
+            .groupBy { t ->
+                val ft = TxnDisplay.format(t)
+                if (t.kind == TxnKind.PAYMENT && ft.channel != null) "Bill payment" else ft.title
+            }
+            .map { (name, list) ->
+                val first = list.first()
+                val isCreditGroup = list.all { it.isCredit || it.kind == TxnKind.PAYMENT }
+                val groupAccent = when {
+                    list.all { it.kind == TxnKind.PAYMENT || it.kind == TxnKind.REFUND } -> goodColor
+                    list.all { it.kind == TxnKind.FEE } -> dangerColor
+                    else -> first.categoryId?.let { catById[it] }?.let { Color(it.color) } ?: defaultAccent
+                }
+                MerchantGroupSummary(
+                    merchant = name,
+                    txns = list,
+                    totalPaise = list.sumOf { it.amountPaise },
+                    latestEpochDay = list.maxOf { it.epochDay },
+                    accent = groupAccent,
+                    isCreditGroup = isCreditGroup,
+                )
+            }
+            .sortedByDescending { it.totalPaise }
     }
 
     val totalDue = Repo.effectiveStatementDuePaise(st, cw?.card?.limitPaise ?: 0L) ?: 0L
@@ -774,8 +833,30 @@ private fun StatementPage(
                 }
             }
 
-            // 4) Interactive Filter Pills for Transaction Details
+            // 4) Transaction Summary Header, View Mode Switcher & Filter Pills
             if (lines.isNotEmpty()) {
+                Spacer(Modifier.height(20.dp))
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        "Transaction summary",
+                        style = MaterialTheme.typography.titleLarge,
+                    )
+                    Text(
+                        "${filteredLines.size} ${if (filteredLines.size == 1) "entry" else "entries"}",
+                        style = MaterialTheme.typography.bodySmall.tabular,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+                StatementViewSwitcher(
+                    selected = viewMode,
+                    onSelect = { viewMode = it },
+                )
+
                 val filterItems = buildList {
                     add(StatementTxnFilter.ALL to lines.size)
                     add(StatementTxnFilter.SPEND to breakdown.spends.size)
@@ -784,7 +865,7 @@ private fun StatementPage(
                     if (breakdown.fees.isNotEmpty()) add(StatementTxnFilter.FEE to breakdown.fees.size)
                 }
                 LazyRow(
-                    contentPadding = PaddingValues(top = 18.dp, bottom = 2.dp),
+                    contentPadding = PaddingValues(top = 10.dp, bottom = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     items(filterItems, key = { it.first.name }, contentType = { "filter_chip" }) { (f, count) ->
@@ -818,139 +899,163 @@ private fun StatementPage(
                     }
                 }
             }
+        } else if (filteredLines.isEmpty()) {
+            item(key = "empty_filter_${st.id}_${filter.name}", contentType = "empty") {
+                Spacer(Modifier.height(10.dp))
+                Panel {
+                    Text(
+                        when (filter) {
+                            StatementTxnFilter.PAID -> if (breakdown.paidAfterBillPaise > 0L) {
+                                "No bill payments appeared inside this PDF, and ${Money.inr(breakdown.paidAfterBillPaise, true)} was paid after statement generation."
+                            } else "No bill payment rows in this statement."
+                            StatementTxnFilter.SPEND -> "No purchases in this statement."
+                            StatementTxnFilter.REFUND -> "No refund rows in this statement."
+                            StatementTxnFilter.FEE -> "No fee or interest rows in this statement."
+                            StatementTxnFilter.ALL -> "No transactions in this statement."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
         } else {
-            when (filter) {
-                StatementTxnFilter.ALL -> {
-                    if (breakdown.spends.isNotEmpty()) {
-                        item { SectionHeader("Purchases", trailing = Money.inr(breakdown.spentPaise, true)) }
-                        spendsByCat.forEach { (catId, l) ->
-                            val c = catId?.let { catById[it] }
-                            item(key = "c${st.id}-$catId") {
-                                Row(Modifier.fillMaxWidth().padding(start = 6.dp, end = 6.dp, top = 12.dp, bottom = 6.dp)) {
-                                    Text(c?.name ?: "Other", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
-                                    Text(Money.inr(l.sumOf { it.amountPaise }, true), style = MaterialTheme.typography.labelLarge.tabular, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            when (viewMode) {
+                StatementTxnView.SUMMARY -> {
+                    item(key = "summary_table_${st.id}_${filter.name}", contentType = "summary_table") {
+                        Spacer(Modifier.height(8.dp))
+                        StatementSummaryTable(
+                            txns = filteredLines,
+                            catById = catById,
+                            filter = filter,
+                            onSelectTxn = { open = it },
+                        )
+                    }
+                }
+                StatementTxnView.MERCHANTS -> {
+                    item(key = "merchants_card_${st.id}_${filter.name}", contentType = "merchants_card") {
+                        val maxTotal = merchantGroups.firstOrNull()?.totalPaise?.coerceAtLeast(1L) ?: 1L
+                        Spacer(Modifier.height(8.dp))
+                        MerchantSummaryCard(
+                            groups = merchantGroups,
+                            maxTotalPaise = maxTotal,
+                            expandedMerchant = expandedMerchant,
+                            onToggleMerchant = { name ->
+                                expandedMerchant = if (expandedMerchant == name) null else name
+                            },
+                            onSelectTxn = { open = it },
+                        )
+                    }
+                }
+                StatementTxnView.CATEGORIES -> {
+                    when (filter) {
+                        StatementTxnFilter.ALL -> {
+                            if (breakdown.spends.isNotEmpty()) {
+                                item { SectionHeader("Purchases", trailing = Money.inr(breakdown.spentPaise, true)) }
+                                spendsByCat.forEach { (catId, l) ->
+                                    val c = catId?.let { catById[it] }
+                                    item(key = "c${st.id}-$catId") {
+                                        Row(Modifier.fillMaxWidth().padding(start = 6.dp, end = 6.dp, top = 12.dp, bottom = 6.dp)) {
+                                            Text(c?.name ?: "Other", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+                                            Text(Money.inr(l.sumOf { it.amountPaise }, true), style = MaterialTheme.typography.labelLarge.tabular, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                    }
+                                    item(key = "p${st.id}-$catId") {
+                                        Panel(padded = false) {
+                                            l.forEachIndexed { idx, t ->
+                                                if (idx > 0) RowDivider()
+                                                TxnRow(t, null, c, hPad = 16.dp, showDate = true) { open = t }
+                                            }
+                                        }
+                                    }
                                 }
                             }
-                            item(key = "p${st.id}-$catId") {
-                                Panel(padded = false) {
-                                    l.forEachIndexed { idx, t ->
-                                        if (idx > 0) RowDivider()
-                                        TxnRow(t, null, c, hPad = 16.dp) { open = t }
+                            if (breakdown.fees.isNotEmpty()) {
+                                item { SectionHeader("Bank fees & interest", trailing = Money.inr(breakdown.feesPaise, true), color = Danger) }
+                                item(key = "fees-${st.id}") {
+                                    Panel(padded = false) {
+                                        breakdown.fees.forEachIndexed { idx, t ->
+                                            if (idx > 0) RowDivider()
+                                            TxnRow(t, null, catById[t.categoryId], hPad = 16.dp, showDate = true) { open = t }
+                                        }
+                                    }
+                                }
+                            }
+                            if (breakdown.paymentLines.isNotEmpty()) {
+                                item { SectionHeader("Payments received", trailing = Money.inr(breakdown.paidInStatementPaise, true), color = Good) }
+                                item(key = "pay-${st.id}") {
+                                    Panel(padded = false) {
+                                        breakdown.paymentLines.forEachIndexed { idx, t ->
+                                            if (idx > 0) RowDivider()
+                                            TxnRow(t, null, catById[t.categoryId], hPad = 16.dp, showDate = true) { open = t }
+                                        }
+                                    }
+                                }
+                            }
+                            if (breakdown.refundLines.isNotEmpty()) {
+                                item { SectionHeader("Refunds", trailing = Money.inr(breakdown.refundPaise, true), color = Good) }
+                                item(key = "ref-${st.id}") {
+                                    Panel(padded = false) {
+                                        breakdown.refundLines.forEachIndexed { idx, t ->
+                                            if (idx > 0) RowDivider()
+                                            TxnRow(t, null, catById[t.categoryId], hPad = 16.dp, showDate = true) { open = t }
+                                        }
+                                    }
+                                }
+                            }
+                            val otherCredits = breakdown.cashbackLines + breakdown.otherCreditLines
+                            if (otherCredits.isNotEmpty()) {
+                                item { SectionHeader("Other credits", trailing = Money.inr(otherCredits.sumOf { it.amountPaise }, true), color = Good) }
+                                item(key = "ocr-${st.id}") {
+                                    Panel(padded = false) {
+                                        otherCredits.forEachIndexed { idx, t ->
+                                            if (idx > 0) RowDivider()
+                                            TxnRow(t, null, catById[t.categoryId], hPad = 16.dp, showDate = true) { open = t }
+                                        }
                                     }
                                 }
                             }
                         }
-                    }
-                    if (breakdown.fees.isNotEmpty()) {
-                        item { SectionHeader("Bank fees & interest", trailing = Money.inr(breakdown.feesPaise, true), color = Danger) }
-                        item(key = "fees-${st.id}") {
-                            Panel(padded = false) {
-                                breakdown.fees.forEachIndexed { idx, t ->
-                                    if (idx > 0) RowDivider()
-                                    TxnRow(t, null, catById[t.categoryId], hPad = 16.dp) { open = t }
+                        StatementTxnFilter.SPEND -> {
+                            item { SectionHeader("Purchases", trailing = Money.inr(breakdown.spentPaise, true)) }
+                            item(key = "f-spend-${st.id}") {
+                                Panel(padded = false) {
+                                    filteredLines.forEachIndexed { idx, t ->
+                                        if (idx > 0) RowDivider()
+                                        TxnRow(t, null, catById[t.categoryId], hPad = 16.dp, showDate = true) { open = t }
+                                    }
                                 }
                             }
                         }
-                    }
-                    if (breakdown.paymentLines.isNotEmpty()) {
-                        item { SectionHeader("Payments received", trailing = Money.inr(breakdown.paidInStatementPaise, true), color = Good) }
-                        item(key = "pay-${st.id}") {
-                            Panel(padded = false) {
-                                breakdown.paymentLines.forEachIndexed { idx, t ->
-                                    if (idx > 0) RowDivider()
-                                    TxnRow(t, null, catById[t.categoryId], hPad = 16.dp) { open = t }
+                        StatementTxnFilter.PAID -> {
+                            item { SectionHeader("Payments in statement", trailing = Money.inr(breakdown.paidInStatementPaise, true), color = Good) }
+                            item(key = "f-paid-${st.id}") {
+                                Panel(padded = false) {
+                                    filteredLines.forEachIndexed { idx, t ->
+                                        if (idx > 0) RowDivider()
+                                        TxnRow(t, null, catById[t.categoryId], hPad = 16.dp, showDate = true) { open = t }
+                                    }
                                 }
                             }
                         }
-                    }
-                    if (breakdown.refundLines.isNotEmpty()) {
-                        item { SectionHeader("Refunds", trailing = Money.inr(breakdown.refundPaise, true), color = Good) }
-                        item(key = "ref-${st.id}") {
-                            Panel(padded = false) {
-                                breakdown.refundLines.forEachIndexed { idx, t ->
-                                    if (idx > 0) RowDivider()
-                                    TxnRow(t, null, catById[t.categoryId], hPad = 16.dp) { open = t }
+                        StatementTxnFilter.REFUND -> {
+                            item { SectionHeader("Refunds", trailing = Money.inr(breakdown.refundPaise, true), color = Good) }
+                            item(key = "f-ref-${st.id}") {
+                                Panel(padded = false) {
+                                    filteredLines.forEachIndexed { idx, t ->
+                                        if (idx > 0) RowDivider()
+                                        TxnRow(t, null, catById[t.categoryId], hPad = 16.dp, showDate = true) { open = t }
+                                    }
                                 }
                             }
                         }
-                    }
-                    val otherCredits = breakdown.cashbackLines + breakdown.otherCreditLines
-                    if (otherCredits.isNotEmpty()) {
-                        item { SectionHeader("Other credits", trailing = Money.inr(otherCredits.sumOf { it.amountPaise }, true), color = Good) }
-                        item(key = "ocr-${st.id}") {
-                            Panel(padded = false) {
-                                otherCredits.forEachIndexed { idx, t ->
-                                    if (idx > 0) RowDivider()
-                                    TxnRow(t, null, catById[t.categoryId], hPad = 16.dp) { open = t }
-                                }
-                            }
-                        }
-                    }
-                }
-                StatementTxnFilter.SPEND -> {
-                    item { SectionHeader("Purchases", trailing = Money.inr(breakdown.spentPaise, true)) }
-                    if (breakdown.spends.isEmpty()) {
-                        item { Panel { Text("No purchases in this statement.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) } }
-                    } else {
-                        item(key = "f-spend-${st.id}") {
-                            Panel(padded = false) {
-                                breakdown.spends.forEachIndexed { idx, t ->
-                                    if (idx > 0) RowDivider()
-                                    TxnRow(t, null, catById[t.categoryId], hPad = 16.dp) { open = t }
-                                }
-                            }
-                        }
-                    }
-                }
-                StatementTxnFilter.PAID -> {
-                    item { SectionHeader("Payments in statement", trailing = Money.inr(breakdown.paidInStatementPaise, true), color = Good) }
-                    if (breakdown.paymentLines.isEmpty()) {
-                        item {
-                            Panel {
-                                Text(
-                                    if (breakdown.paidAfterBillPaise > 0L) "No bill payments appeared inside this PDF, and ${Money.inr(breakdown.paidAfterBillPaise, true)} was paid after statement generation."
-                                    else "No bill payment rows in this statement.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        }
-                    } else {
-                        item(key = "f-paid-${st.id}") {
-                            Panel(padded = false) {
-                                breakdown.paymentLines.forEachIndexed { idx, t ->
-                                    if (idx > 0) RowDivider()
-                                    TxnRow(t, null, catById[t.categoryId], hPad = 16.dp) { open = t }
-                                }
-                            }
-                        }
-                    }
-                }
-                StatementTxnFilter.REFUND -> {
-                    item { SectionHeader("Refunds", trailing = Money.inr(breakdown.refundPaise, true), color = Good) }
-                    if (breakdown.refundLines.isEmpty()) {
-                        item { Panel { Text("No refund rows in this statement.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) } }
-                    } else {
-                        item(key = "f-ref-${st.id}") {
-                            Panel(padded = false) {
-                                breakdown.refundLines.forEachIndexed { idx, t ->
-                                    if (idx > 0) RowDivider()
-                                    TxnRow(t, null, catById[t.categoryId], hPad = 16.dp) { open = t }
-                                }
-                            }
-                        }
-                    }
-                }
-                StatementTxnFilter.FEE -> {
-                    item { SectionHeader("Bank fees & interest", trailing = Money.inr(breakdown.feesPaise, true), color = Danger) }
-                    if (breakdown.fees.isEmpty()) {
-                        item { Panel { Text("No fee or interest rows in this statement.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) } }
-                    } else {
-                        item(key = "f-fee-${st.id}") {
-                            Panel(padded = false) {
-                                breakdown.fees.forEachIndexed { idx, t ->
-                                    if (idx > 0) RowDivider()
-                                    TxnRow(t, null, catById[t.categoryId], hPad = 16.dp) { open = t }
+                        StatementTxnFilter.FEE -> {
+                            item { SectionHeader("Bank fees & interest", trailing = Money.inr(breakdown.feesPaise, true), color = Danger) }
+                            item(key = "f-fee-${st.id}") {
+                                Panel(padded = false) {
+                                    filteredLines.forEachIndexed { idx, t ->
+                                        if (idx > 0) RowDivider()
+                                        TxnRow(t, null, catById[t.categoryId], hPad = 16.dp, showDate = true) { open = t }
+                                    }
                                 }
                             }
                         }
@@ -986,6 +1091,405 @@ private fun StatementPage(
             onDismiss = { paying = false },
             onConfirm = { amt -> paying = false; scope.launch { repo.markPaid(st.cardId, st.dueEpochDay, amt) } },
         )
+    }
+}
+
+@Composable
+private fun StatementViewSwitcher(
+    selected: StatementTxnView,
+    onSelect: (StatementTxnView) -> Unit,
+) {
+    val isDark = LocalIsDark.current
+    Surface(
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(
+                0.75.dp,
+                if (isDark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.06f),
+                CircleShape,
+            ),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            StatementTxnView.entries.forEach { mode ->
+                val active = mode == selected
+                Surface(
+                    shape = CircleShape,
+                    color = if (active) MaterialTheme.colorScheme.primary else Color.Transparent,
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(CircleShape)
+                        .clickable { onSelect(mode) },
+                ) {
+                    Box(
+                        modifier = Modifier.padding(vertical = 8.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = mode.label,
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                            ),
+                            color = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StatementSummaryTable(
+    txns: List<Txn>,
+    catById: Map<Long, Category>,
+    filter: StatementTxnFilter,
+    onSelectTxn: (Txn) -> Unit,
+) {
+    val isDark = LocalIsDark.current
+    val debitsTotal = remember(txns) { txns.filter { !it.isCredit && it.kind != TxnKind.PAYMENT }.sumOf { it.amountPaise } }
+    val creditsTotal = remember(txns) { txns.filter { it.isCredit || it.kind == TxnKind.PAYMENT }.sumOf { it.amountPaise } }
+    val headerBg = if (isDark) Color.White.copy(alpha = 0.04f) else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.55f)
+    val footerBg = if (isDark) Color.White.copy(alpha = 0.03f) else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.32f)
+
+    VaultCardContainer(
+        shape = MaterialTheme.shapes.extraLarge,
+        contentPadding = PaddingValues(0.dp),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            // Column headers: DATE | MERCHANT | AMOUNT
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(headerBg)
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "DATE",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold, letterSpacing = 0.6.sp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.width(62.dp),
+                )
+                Text(
+                    text = "MERCHANT",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold, letterSpacing = 0.6.sp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = "AMOUNT",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold, letterSpacing = 0.6.sp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            HorizontalDivider(thickness = 0.6.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+
+            txns.forEachIndexed { idx, t ->
+                if (idx > 0) {
+                    HorizontalDivider(
+                        thickness = 0.5.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f),
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                    )
+                }
+                val ft = remember(t.id, t.merchant, t.kind, t.isCredit, t.note, t.sourceText) { TxnDisplay.format(t) }
+                val dateLabel = remember(t.epochDay) { Dates.short(LocalDate.ofEpochDay(t.epochDay)) }
+                val isCredit = t.isCredit || t.kind == TxnKind.PAYMENT
+                val rowTitle = if (t.kind == TxnKind.PAYMENT && ft.channel != null) "Bill payment" else ft.title
+                val catName = t.categoryId?.let { catById[it]?.name }
+                val detail = when (t.kind) {
+                    TxnKind.PAYMENT -> t.note.trim().ifEmpty { ft.channel?.let { "Via $it" } ?: "Bill payment" }
+                    TxnKind.REFUND -> t.note.trim().ifEmpty { "Refund" }
+                    TxnKind.CASHBACK -> t.note.trim().ifEmpty { if (t.isCredit) "Cashback" else "Cashback reversed" }
+                    TxnKind.FEE -> t.note.trim().ifEmpty { "Bank charge" }
+                    else -> t.note.trim().ifEmpty { catName ?: ft.channel ?: "" }.ifEmpty { null }
+                }
+                val amountColor = when {
+                    isCredit -> Good
+                    t.kind == TxnKind.FEE -> Danger
+                    else -> MaterialTheme.colorScheme.onSurface
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onSelectTxn(t) }
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = dateLabel,
+                        style = MonoSmall.copy(fontWeight = FontWeight.Medium),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        modifier = Modifier.width(62.dp),
+                    )
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(1.dp),
+                    ) {
+                        Text(
+                            text = rowTitle,
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (detail != null) {
+                            Text(
+                                text = detail,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    Text(
+                        text = (if (isCredit) "+" else "") + Money.inr(t.amountPaise, true),
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold).tabular,
+                        color = amountColor,
+                        maxLines = 1,
+                    )
+                }
+            }
+
+            // Summary footer
+            HorizontalDivider(thickness = 0.75.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.50f))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(footerBg)
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                when (filter) {
+                    StatementTxnFilter.ALL -> {
+                        Column {
+                            Text(
+                                text = "Total spent",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Text(
+                                text = Money.inr(debitsTotal, true),
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold).tabular,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
+                        if (creditsTotal > 0L) {
+                            Column(horizontalAlignment = Alignment.End) {
+                                Text(
+                                    text = "Payments & credits",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Text(
+                                    text = "+${Money.inr(creditsTotal, true)}",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold).tabular,
+                                    color = Good,
+                                )
+                            }
+                        }
+                    }
+                    StatementTxnFilter.SPEND, StatementTxnFilter.FEE -> {
+                        val label = if (filter == StatementTxnFilter.FEE) "Total fees (${txns.size})" else "Total spent (${txns.size})"
+                        Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(
+                            Money.inr(debitsTotal, true),
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold).tabular,
+                            color = if (filter == StatementTxnFilter.FEE) Danger else MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                    StatementTxnFilter.PAID, StatementTxnFilter.REFUND -> {
+                        val label = if (filter == StatementTxnFilter.PAID) "Total paid (${txns.size})" else "Total refunds (${txns.size})"
+                        Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(
+                            "+${Money.inr(creditsTotal, true)}",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold).tabular,
+                            color = Good,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MerchantSummaryCard(
+    groups: List<MerchantGroupSummary>,
+    maxTotalPaise: Long,
+    expandedMerchant: String?,
+    onToggleMerchant: (String) -> Unit,
+    onSelectTxn: (Txn) -> Unit,
+) {
+    val isDark = LocalIsDark.current
+    VaultCardContainer(
+        shape = MaterialTheme.shapes.extraLarge,
+        contentPadding = PaddingValues(0.dp),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            groups.forEachIndexed { idx, group ->
+                if (idx > 0) {
+                    HorizontalDivider(
+                        thickness = 0.5.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.30f),
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                    )
+                }
+                val expanded = expandedMerchant == group.merchant
+                val fraction = (group.totalPaise.toFloat() / maxTotalPaise.toFloat()).coerceIn(0.03f, 1f)
+                val latestLabel = remember(group.latestEpochDay) { Dates.short(LocalDate.ofEpochDay(group.latestEpochDay)) }
+                val monogram = remember(group.merchant) {
+                    group.merchant.firstOrNull { it.isLetterOrDigit() }?.uppercaseChar()?.toString() ?: "•"
+                }
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onToggleMerchant(group.merchant) }
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(RoundedCornerShape(11.dp))
+                                .background(group.accent.copy(alpha = if (isDark) 0.18f else 0.11f))
+                                .border(
+                                    0.6.dp,
+                                    group.accent.copy(alpha = if (isDark) 0.30f else 0.22f),
+                                    RoundedCornerShape(11.dp),
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = monogram,
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                color = group.accent,
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                            Text(
+                                text = group.merchant,
+                                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = if (group.txns.size == 1) latestLabel
+                                else "${group.txns.size} txns · Last $latestLabel",
+                                style = MaterialTheme.typography.labelSmall.tabular,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                            )
+                        }
+                        Text(
+                            text = (if (group.isCreditGroup) "+" else "") + Money.inr(group.totalPaise, true),
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold).tabular,
+                            color = if (group.isCreditGroup) Good else MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                        )
+                        Icon(
+                            imageVector = if (expanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(4.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.7f)),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(fraction)
+                                .height(4.dp)
+                                .clip(CircleShape)
+                                .background(group.accent),
+                        )
+                    }
+                }
+
+                AnimatedVisibility(
+                    visible = expanded,
+                    enter = expandVertically(),
+                    exit = shrinkVertically(),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(
+                                if (isDark) Color.White.copy(alpha = 0.03f)
+                                else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.35f),
+                            ),
+                    ) {
+                        group.txns.forEachIndexed { tIdx, t ->
+                            if (tIdx > 0) {
+                                HorizontalDivider(
+                                    thickness = 0.5.dp,
+                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.22f),
+                                    modifier = Modifier.padding(horizontal = 20.dp),
+                                )
+                            }
+                            val dLabel = remember(t.epochDay) { Dates.short(LocalDate.ofEpochDay(t.epochDay)) }
+                            val isCredit = t.isCredit || t.kind == TxnKind.PAYMENT
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onSelectTxn(t) }
+                                    .padding(horizontal = 20.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = dLabel,
+                                    style = MonoSmall.copy(fontWeight = FontWeight.Medium),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.width(64.dp),
+                                )
+                                Text(
+                                    text = t.note.trim().ifEmpty {
+                                        if (t.kind == TxnKind.PAYMENT) "Payment" else group.merchant
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f).padding(end = 10.dp),
+                                )
+                                Text(
+                                    text = (if (isCredit) "+" else "") + Money.inr(t.amountPaise, true),
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold).tabular,
+                                    color = if (isCredit) Good else MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

@@ -44,8 +44,10 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.foundation.text.input.TextObfuscationMode
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedSecureTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -67,12 +69,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.devanandsb.ccmanager.domain.Dates
+import com.devanandsb.ccmanager.ingest.TxnKind
 import com.devanandsb.ccmanager.statementparser.domain.model.ExtractionEngine
 import com.devanandsb.ccmanager.statementparser.domain.model.ParsedStatementResult
 import com.devanandsb.ccmanager.statementparser.domain.model.StatementTransaction
@@ -82,11 +84,14 @@ import com.devanandsb.ccmanager.ui.Danger
 import com.devanandsb.ccmanager.ui.Good
 import com.devanandsb.ccmanager.ui.Gutter
 import com.devanandsb.ccmanager.ui.MonoMedium
+import com.devanandsb.ccmanager.ui.MonoSmall
+import com.devanandsb.ccmanager.ui.TxnDisplay
 import com.devanandsb.ccmanager.ui.VaultCardContainer
 import com.devanandsb.ccmanager.ui.VaultTopAppBar
 import kotlinx.coroutines.launch
 import java.math.BigDecimal
 import java.text.NumberFormat
+import java.time.LocalDate
 import java.util.Locale
 
 @Composable
@@ -307,7 +312,7 @@ fun StatementParserScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = "EXTRACTED TRANSACTIONS (${parsed.transactions.size})",
+                            text = "TRANSACTION SUMMARY (${parsed.transactions.size})",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.weight(1f),
@@ -331,8 +336,12 @@ fun StatementParserScreen(
                         }
                     }
                 } else {
-                    items(parsed.transactions) { txn ->
-                        TransactionItemCard(txn)
+                    item("txn_summary_table") {
+                        StatementTransactionSummaryTable(
+                            transactions = parsed.transactions,
+                            totalDebits = parsed.totalDebits,
+                            totalCredits = parsed.totalCredits,
+                        )
                     }
                 }
             }
@@ -507,49 +516,161 @@ private fun SummaryStatColumn(
 }
 
 @Composable
-private fun TransactionItemCard(txn: StatementTransaction) {
-    val isCredit = txn.type == TransactionType.CREDIT
-    val badgeColor = if (isCredit) Good else Danger
-    val badgeLabel = if (isCredit) "CR" else "DR"
-
-    VaultCardContainer(contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Surface(
-                shape = RoundedCornerShape(8.dp),
-                color = badgeColor.copy(alpha = 0.14f),
-                border = BorderStroke(0.75.dp, badgeColor.copy(alpha = 0.35f)),
+private fun StatementTransactionSummaryTable(
+    transactions: List<StatementTransaction>,
+    totalDebits: BigDecimal,
+    totalCredits: BigDecimal,
+) {
+    val sorted = remember(transactions) {
+        transactions.sortedByDescending { it.date }
+    }
+    VaultCardContainer(contentPadding = PaddingValues(0.dp)) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            // Table header: DATE | MERCHANT | AMOUNT
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.55f))
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = badgeLabel,
-                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                    color = badgeColor,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                )
-            }
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    text = txn.description,
-                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
+                    text = "DATE",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.width(62.dp),
                 )
                 Text(
-                    text = "${txn.date} · Page ${txn.page}",
-                    style = MaterialTheme.typography.bodySmall,
+                    text = "MERCHANT",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = "AMOUNT",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            Text(
-                text = (if (isCredit) "+" else "") + formatCurrency(txn.amount),
-                style = MonoMedium.copy(fontWeight = FontWeight.Bold),
-                color = if (isCredit) Good else MaterialTheme.colorScheme.onSurface,
-            )
+            HorizontalDivider(thickness = 0.6.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+
+            sorted.forEachIndexed { idx, txn ->
+                if (idx > 0) {
+                    HorizontalDivider(
+                        thickness = 0.5.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f),
+                        modifier = Modifier.padding(horizontal = 14.dp),
+                    )
+                }
+                TransactionSummaryTableRow(txn)
+            }
+
+            // Summary footer
+            HorizontalDivider(thickness = 0.75.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.35f))
+                    .padding(horizontal = 14.dp, vertical = 11.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column {
+                    Text(
+                        text = "Spent",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = formatCurrency(totalDebits),
+                        style = MonoMedium.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+                if (totalCredits > BigDecimal.ZERO) {
+                    Column(horizontalAlignment = Alignment.End) {
+                        Text(
+                            text = "Payments & Credits",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(
+                            text = "+${formatCurrency(totalCredits)}",
+                            style = MonoMedium.copy(fontWeight = FontWeight.Bold),
+                            color = Good,
+                        )
+                    }
+                }
+            }
         }
+    }
+}
+
+@Composable
+private fun TransactionSummaryTableRow(txn: StatementTransaction) {
+    val isCredit = txn.type == TransactionType.CREDIT
+    val kind = remember(txn.description, isCredit) { TxnKind.classify(txn.description, isCredit) }
+    val friendly = remember(txn.description, kind, isCredit) { TxnDisplay.format(txn.description, kind, isCredit) }
+    val displayTitle = if (kind == TxnKind.PAYMENT && friendly.channel != null) "Bill payment" else friendly.title
+    val dateLabel = remember(txn.date) {
+        runCatching { Dates.short(LocalDate.parse(txn.date)) }.getOrElse { txn.date }
+    }
+    val subtitle = when {
+        kind == TxnKind.PAYMENT -> friendly.channel?.let { "Via $it" } ?: "Payment"
+        kind == TxnKind.REFUND -> "Refund"
+        kind == TxnKind.CASHBACK -> if (isCredit) "Cashback" else "Cashback reversed"
+        kind == TxnKind.FEE -> "Bank charge"
+        friendly.channel != null -> friendly.channel
+        else -> null
+    }
+    val amountColor = when {
+        isCredit -> Good
+        kind == TxnKind.FEE -> Danger
+        else -> MaterialTheme.colorScheme.onSurface
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = dateLabel,
+            style = MonoSmall.copy(fontWeight = FontWeight.Medium),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            modifier = Modifier.width(62.dp),
+        )
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(1.dp),
+        ) {
+            Text(
+                text = displayTitle,
+                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (subtitle != null) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        Text(
+            text = (if (isCredit) "+" else "") + formatCurrency(txn.amount),
+            style = MonoMedium.copy(fontWeight = FontWeight.Bold),
+            color = amountColor,
+            maxLines = 1,
+        )
     }
 }
 
@@ -560,7 +681,7 @@ private fun PdfPasswordDialog(
     onSubmit: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    var password by remember { mutableStateOf("") }
+    val passwordState = rememberTextFieldState()
     var visible by remember { mutableStateOf(false) }
 
     AlertDialog(
@@ -586,12 +707,10 @@ private fun PdfPasswordDialog(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.primary,
                 )
-                OutlinedTextField(
-                    value = password,
-                    onValueChange = { password = it },
+                OutlinedSecureTextField(
+                    state = passwordState,
                     label = { Text("Statement password") },
-                    singleLine = true,
-                    visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
+                    textObfuscationMode = if (visible) TextObfuscationMode.Visible else TextObfuscationMode.Hidden,
                     trailingIcon = {
                         IconButton(onClick = { visible = !visible }) {
                             Icon(
@@ -606,8 +725,8 @@ private fun PdfPasswordDialog(
         },
         confirmButton = {
             Button(
-                onClick = { onSubmit(password) },
-                enabled = password.isNotBlank(),
+                onClick = { onSubmit(passwordState.text.toString()) },
+                enabled = passwordState.text.isNotBlank(),
             ) {
                 Text("Unlock & Parse")
             }

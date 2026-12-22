@@ -187,7 +187,7 @@ object PdfVectorGeometryExtractor {
             }
         }
 
-        runCatching { engine.processPage(page) }
+        try { engine.processPage(page) } catch (_: Exception) {}
         val effW = if (rotation == 90 || rotation == 270) pageH else pageW
         val effH = if (rotation == 90 || rotation == 270) pageW else pageH
         return TinyCvTableDetector.buildGeometryFromPrimitives(

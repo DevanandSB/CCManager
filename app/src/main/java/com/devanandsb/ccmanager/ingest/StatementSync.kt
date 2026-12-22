@@ -243,6 +243,7 @@ object StatementSync {
     }
 
     private val sessionPasswords = HashMap<String, String>()
+    private val sessionSavePassword = HashMap<String, Boolean>()
 
     /** Pre-filled card metadata extracted from a statement PDF when its card isn't in the app yet. */
     data class CardPrefillData(
@@ -283,10 +284,10 @@ object StatementSync {
         password: String?,
         cardId: Long?,
         remember: Boolean,
-        applyToBank: Boolean = remember,
-        strictPreferredCard: Boolean = false,
         allowOldStatement: Boolean = false,
         prefillOnly: Boolean = false,
+        expectedIssuer: String? = null,
+        expectedLast4: String? = null,
     ): Outcome = mutex.withLock {
         withContext(Dispatchers.IO) {
             val app = CardsApp.from(context)
@@ -298,12 +299,14 @@ object StatementSync {
             val cards = app.repo.activeCards().filter { it.isCredit }
             val mail = MailPdf(e.key, e.msgId, e.subject, e.sender, e.receivedAt, pdf.fileName, pdf.bytes)
             val pw = password?.trim()?.takeIf { it.isNotEmpty() }
-            if (pw != null) sessionPasswords[key] = pw
+            if (pw != null) {
+                sessionPasswords[key] = pw
+                sessionSavePassword[key] = remember
+            }
             val mailSrc = ledger.profileSourceOnce()
             val profBlocked = ledger.profileRequiresAuth(mailSrc) && runCatching { ledger.profileOrThrow(mailSrc) }.isFailure
             val prof = if (profBlocked) PdfProfile() else ledger.profile(mailSrc)
             val preferredCard = cardId?.let { id -> cards.firstOrNull { it.id == id } }
-            val forced = if (strictPreferredCard) null else preferredCard
             val r = processOne(
                 context = context,
                 ledger = ledger,
@@ -311,35 +314,30 @@ object StatementSync {
                 profile = prof,
                 mail = mail,
                 extraPasswords = listOfNotNull(pw ?: sessionPasswords[key]),
-                forceCard = forced,
+                forceCard = null,
                 preferredCard = preferredCard,
                 allowOldStatement = allowOldStatement,
                 interactive = true,
                 notifyImmediately = true,
                 prefillOnly = prefillOnly,
+                expectedIssuer = expectedIssuer ?: preferredCard?.issuer,
+                expectedLast4 = expectedLast4 ?: preferredCard?.last4,
             )
-            val matchedCard = r.card ?: preferredCard
-            if (pw != null && (remember || applyToBank) && r.outcome.code != "locked") {
-                val saveCard = if (remember) matchedCard else null
-                val bankLabel = (matchedCard?.issuer ?: r.outcome.detectedIssuer)
-                    ?.takeIf { it.isNotBlank() && it != "Other" }
+            val acceptedForCard = r.card != null && r.outcome.code in setOf("imported", "needs_review", "duplicate", "confirm_old_statement")
+            if (pw != null && remember && acceptedForCard) {
                 try {
-                    if (saveCard != null) {
-                        ledger.rememberPassword(pw, card = saveCard, requireAuth = false)
-                    } else if (applyToBank) {
-                        val label = bankLabel?.let { "$it statements" }.orEmpty()
-                        ledger.rememberPassword(
-                            pw,
-                            card = null,
-                            customLabel = label,
-                            requireAuth = false,
-                        )
-                    }
+                    ledger.rememberPassword(pw, card = r.card, requireAuth = false)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Throwable) {
                     // Do not fail or prompt authentication during statement import if a legacy profile key is locked.
                 }
+                if (r.outcome.code != "confirm_old_statement") {
+                    sessionSavePassword.remove(key)
+                }
+            } else if (r.outcome.code == "statement_mismatch") {
+                sessionPasswords.remove(key)
+                sessionSavePassword.remove(key)
             }
             if (cardId != null && r.outcome.code in setOf("imported", "needs_review") && e.sender.isNotBlank()) {
                 ledger.rememberSender(e.sender, cardId)
@@ -374,6 +372,8 @@ object StatementSync {
                 fileName = pdf.fileName,
                 bytes = pdf.bytes,
             )
+            val savedPw = sessionPasswords[key]
+            val shouldSavePw = sessionSavePassword[key] == true
             val mailSrc = ledger.profileSourceOnce()
             val profBlocked = ledger.profileRequiresAuth(mailSrc) && runCatching { ledger.profileOrThrow(mailSrc) }.isFailure
             val prof = if (profBlocked) PdfProfile() else ledger.profile(mailSrc)
@@ -383,13 +383,26 @@ object StatementSync {
                 cards = cards,
                 profile = prof,
                 mail = mail,
-                extraPasswords = listOfNotNull(sessionPasswords[key]),
-                forceCard = targetCard,
+                extraPasswords = listOfNotNull(savedPw),
+                forceCard = null,
                 preferredCard = targetCard,
                 allowOldStatement = allowOldStatement,
                 interactive = true,
                 notifyImmediately = true,
             )
+            val acceptedForCard = r.card != null && r.outcome.code in setOf("imported", "needs_review", "duplicate", "confirm_old_statement")
+            if (acceptedForCard && savedPw != null && shouldSavePw) {
+                try {
+                    ledger.rememberPassword(savedPw, card = r.card, requireAuth = false)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    // Do not fail or prompt authentication during statement import if a legacy profile key is locked.
+                }
+                if (r.outcome.code != "confirm_old_statement") {
+                    sessionSavePassword.remove(key)
+                }
+            }
             if (r.outcome.code in setOf("imported", "needs_review") && e?.sender?.isNotBlank() == true) {
                 ledger.rememberSender(e.sender, cardId)
             }
@@ -400,6 +413,7 @@ object StatementSync {
     /** Discards a kept pending PDF and clears any in-memory session password when the user cancels a prompt. */
     suspend fun discardPending(context: Context, key: String) = withContext(Dispatchers.IO) {
         sessionPasswords.remove(key)
+        sessionSavePassword.remove(key)
         if (key.isNotBlank()) {
             CardsApp.from(context).repo.ledger.dropPdf(key)
         }
@@ -413,6 +427,8 @@ object StatementSync {
         preferredCardId: Long? = null,
         allowOldStatement: Boolean = false,
         prefillOnly: Boolean = false,
+        expectedIssuer: String? = null,
+        expectedLast4: String? = null,
     ): Outcome = mutex.withLock {
         withContext(Dispatchers.IO) {
             val app = CardsApp.from(context)
@@ -442,6 +458,8 @@ object StatementSync {
                 interactive = true,
                 notifyImmediately = true,
                 prefillOnly = prefillOnly,
+                expectedIssuer = expectedIssuer ?: preferredCard?.issuer,
+                expectedLast4 = expectedLast4 ?: preferredCard?.last4,
             )
             r.outcome
         }
@@ -497,7 +515,8 @@ object StatementSync {
                     cards = cards,
                     profile = profile,
                     mail = mail,
-                    forceCard = card,
+                    forceCard = null,
+                    preferredCard = card,
                     allowOldStatement = true,
                     interactive = true,
                     notifyImmediately = true,
@@ -559,6 +578,8 @@ object StatementSync {
         notifyImmediately: Boolean = true,
         replaceExistingStatementId: Long? = null,
         prefillOnly: Boolean = false,
+        expectedIssuer: String? = null,
+        expectedLast4: String? = null,
     ): ProcessResult {
         suspend fun done(
             outcome: String,
@@ -582,6 +603,7 @@ object StatementSync {
             } else {
                 ledger.dropPdf(mail.key)
                 sessionPasswords.remove(mail.key)
+                sessionSavePassword.remove(mail.key)
             }
             return ProcessResult(
                 Outcome(
@@ -703,6 +725,81 @@ object StatementSync {
                     )
                 }
             }
+            val detectedIssuer = Issuers.canonical(prefill.issuer.takeIf { it != "Other" } ?: effIssuer)
+            val detectedLast4s = (listOfNotNull(prefill.last4, prefill.cardNumber?.takeLast(4)) + candidateLast4s)
+                .filter { it.length == 4 && it.all(Char::isDigit) }
+                .distinct()
+            val cleanExpIssuer = expectedIssuer?.trim()?.takeIf { it.isNotBlank() && it != "Other" }
+                ?.let { Issuers.canonical(it) ?: it }
+            val cleanExpLast4 = expectedLast4?.trim()?.takeIf { it.length == 4 && it.all(Char::isDigit) }
+
+            val detectedDesc = listOfNotNull(
+                detectedIssuer?.takeIf { it != "Other" },
+                detectedLast4s.firstOrNull()?.let { "•• $it" },
+            ).joinToString(" ").ifBlank { "unknown card" }
+            val expectedDesc = listOfNotNull(
+                cleanExpIssuer,
+                cleanExpLast4?.let { "•• $it" },
+            ).joinToString(" ").ifBlank { "this card" }
+
+            if (cleanExpIssuer != null && cleanExpLast4 != null) {
+                val matches = verifyStatementMatchesExpected(
+                    expectedIssuer = cleanExpIssuer,
+                    expectedLast4 = cleanExpLast4,
+                    pdfIssuer = detectedIssuer,
+                    senderIssuer = senderIssuer,
+                    candidateLast4s = detectedLast4s,
+                    text = text,
+                )
+                if (!matches) {
+                    return done(
+                        outcome = "statement_mismatch",
+                        detail = "Statement ($detectedDesc) doesn't match $expectedDesc.",
+                        message = "This statement doesn't belong to this card. Statement shows $detectedDesc, expected $expectedDesc.",
+                        keep = false,
+                        detectedIssuer = detectedIssuer,
+                        detectedLast4 = detectedLast4s.firstOrNull(),
+                    )
+                }
+            } else if (cleanExpIssuer != null) {
+                if (detectedIssuer == null || !Issuers.matchesWithCobrand(cleanExpIssuer, detectedIssuer, text)) {
+                    return done(
+                        outcome = "statement_mismatch",
+                        detail = "Statement ($detectedDesc) doesn't match bank $cleanExpIssuer.",
+                        message = "This statement doesn't belong to this card. Statement shows $detectedDesc, expected $expectedDesc.",
+                        keep = false,
+                        detectedIssuer = detectedIssuer,
+                        detectedLast4 = detectedLast4s.firstOrNull(),
+                    )
+                }
+            } else if (cleanExpLast4 != null) {
+                val headerText = text.lines().take(35).joinToString("\n")
+                val last4Ok = if (detectedLast4s.isNotEmpty()) {
+                    cleanExpLast4 in detectedLast4s
+                } else {
+                    Regex("(?<!\\d)${Regex.escape(cleanExpLast4)}(?!\\d)").containsMatchIn(headerText)
+                }
+                if (!last4Ok) {
+                    return done(
+                        outcome = "statement_mismatch",
+                        detail = "Statement ($detectedDesc) doesn't match •• $cleanExpLast4.",
+                        message = "This statement doesn't belong to this card. Statement shows $detectedDesc, expected $expectedDesc.",
+                        keep = false,
+                        detectedIssuer = detectedIssuer,
+                        detectedLast4 = detectedLast4s.firstOrNull(),
+                    )
+                }
+            } else if (detectedIssuer == null || detectedLast4s.isEmpty()) {
+                return done(
+                    outcome = "statement_mismatch",
+                    detail = "Couldn't verify both bank name and last 4 digits from this statement.",
+                    message = "This statement doesn't belong to this card — couldn't verify both bank name and last 4 digits.",
+                    keep = false,
+                    detectedIssuer = detectedIssuer,
+                    detectedLast4 = detectedLast4s.firstOrNull(),
+                )
+            }
+
             val hasAnyData = prefill.issuer != "Other" ||
                 prefill.last4 != null ||
                 prefill.cardNumber != null ||
@@ -748,52 +845,26 @@ object StatementSync {
                 senderIssuer = senderIssuer,
                 candidateLast4s = candidateLast4s,
                 text = text,
-                otherWalletCards = cards.filter { it.id != preferredCard.id },
             )
-            if (matchesPreferred) {
-                preferredCard
-            } else {
-                val otherMatch = matchWalletCardStrict(
-                    walletCards = cards.filter { it.id != preferredCard.id },
-                    pdfIssuer = pdfIssuer,
-                    senderIssuer = senderIssuer,
-                    candidateLast4s = candidateLast4s,
-                    text = text,
-                    rememberedCard = safeRemembered,
-                )
-                if (otherMatch != null) {
-                    val label = "${otherMatch.nickname} (•• ${otherMatch.last4})"
-                    return done(
-                        outcome = "confirm_card_match",
-                        detail = "Statement matches $label instead of ${preferredCard.nickname}.",
-                        message = "Does this statement belong to $label?",
-                        keep = true,
-                        matchedCardId = otherMatch.id,
-                        matchedCardName = otherMatch.nickname,
-                        detectedIssuer = effIssuer ?: otherMatch.issuer,
-                        detectedLast4 = candidateLast4s.firstOrNull { it == otherMatch.last4 } ?: otherMatch.last4,
-                        sourceCardName = preferredCard.nickname,
-                    )
-                }
-                null
-            }
-        } else {
-            val strictMatch = matchWalletCardStrict(cards, pdfIssuer, senderIssuer, candidateLast4s, text, safeRemembered)
-            if (interactive && strictMatch != null && candidateLast4s.isEmpty() && cards.size > 1) {
-                // Bank matched only without a clear last-4; ask confirmation before populating.
-                val label = "${strictMatch.nickname} (•• ${strictMatch.last4})"
+            if (!matchesPreferred) {
+                val detectedDesc = listOfNotNull(
+                    effIssuer?.takeIf { it.isNotBlank() && it != "Other" },
+                    candidateLast4s.firstOrNull()?.let { "•• $it" },
+                ).joinToString(" ").ifBlank { "unknown card" }
+                val expectedDesc = "${preferredCard.nickname} (•• ${preferredCard.last4})"
                 return done(
-                    outcome = "confirm_card_match",
-                    detail = "Statement appears to be for $label.",
-                    message = "Does this statement belong to $label?",
-                    keep = true,
-                    matchedCardId = strictMatch.id,
-                    matchedCardName = strictMatch.nickname,
-                    detectedIssuer = effIssuer ?: strictMatch.issuer,
-                    detectedLast4 = strictMatch.last4,
+                    outcome = "statement_mismatch",
+                    detail = "Statement ($detectedDesc) doesn't match $expectedDesc.",
+                    message = "This statement doesn't belong to this card. Statement shows $detectedDesc, expected $expectedDesc.",
+                    keep = false,
+                    detectedIssuer = effIssuer,
+                    detectedLast4 = candidateLast4s.firstOrNull(),
+                    sourceCardName = preferredCard.nickname,
                 )
             }
-            strictMatch
+            preferredCard
+        } else {
+            matchWalletCardStrict(cards, pdfIssuer, senderIssuer, candidateLast4s, text, safeRemembered)
         }
 
         if (card == null) {
@@ -808,28 +879,25 @@ object StatementSync {
                         append("•• ").append(it)
                     }
                 }.ifBlank { "this card" }
-                val hasCardIdentity = effIssuer != null || candidateLast4s.isNotEmpty() || prefill.limitPaise != null || prefill.dueEpochDay != null
-                if (hasCardIdentity) {
+                val hasVerifiedIdentity = effIssuer != null && candidateLast4s.isNotEmpty()
+                if (hasVerifiedIdentity) {
                     return done(
                         outcome = "card_not_in_app",
                         detail = "Card $cardDescriptor is not in your wallet.",
-                        message = if (preferredCard != null) {
-                            "This statement is for $cardDescriptor, not ${preferredCard.nickname} (•• ${preferredCard.last4}), and that card isn't in your wallet yet."
-                        } else {
-                            "This statement is for $cardDescriptor, which isn't in your wallet yet."
-                        },
+                        message = "This statement is for $cardDescriptor, which isn't in your wallet yet.",
                         keep = true,
                         detectedIssuer = prefill.issuer,
                         detectedLast4 = prefill.last4,
-                        sourceCardName = preferredCard?.nickname,
                         prefill = prefill,
                     )
                 }
                 return done(
-                    outcome = "unmatched",
-                    detail = "Couldn't tell which ${hintBank}card this is for. Tap to pick it.",
-                    message = "Couldn't tell which card this is for.",
-                    keep = true,
+                    outcome = "statement_mismatch",
+                    detail = "Couldn't verify both bank name and last 4 digits from this statement.",
+                    message = "This statement doesn't belong to any card in your wallet — couldn't verify both bank name and last 4 digits.",
+                    keep = false,
+                    detectedIssuer = effIssuer,
+                    detectedLast4 = candidateLast4s.firstOrNull(),
                 )
             } else {
                 return done(
@@ -958,36 +1026,54 @@ object StatementSync {
         ledger.log(ImportLog(mail.key, mail.msgId, mail.subject, mail.from, mail.receivedAt, outcome.code, detailMsg, saved.id))
         ledger.dropPdf(mail.key)
         sessionPasswords.remove(mail.key)
+        sessionSavePassword.remove(mail.key)
         return ProcessResult(outcome, card, saved)
     }
 
     internal const val OLD_STATEMENT_DAYS_THRESHOLD = 30L
 
-    /** Verifies whether the parsed PDF issuer & last-4 belong to [card]. */
+    /**
+     * Strictly verifies that BOTH the bank name and the last 4 digits of the unlocked statement PDF
+     * match [expectedIssuer] and [expectedLast4]. Fails closed when either cannot be verified.
+     */
+    internal fun verifyStatementMatchesExpected(
+        expectedIssuer: String,
+        expectedLast4: String,
+        pdfIssuer: String?,
+        senderIssuer: String?,
+        candidateLast4s: List<String>,
+        text: String,
+    ): Boolean {
+        val normExpectedIssuer = Issuers.canonical(expectedIssuer) ?: return false
+        val cleanExpectedLast4 = expectedLast4.trim()
+        if (cleanExpectedLast4.length != 4 || !cleanExpectedLast4.all(Char::isDigit)) return false
+
+        val effIssuer = Issuers.canonical(pdfIssuer ?: senderIssuer) ?: return false
+        if (!Issuers.matchesWithCobrand(normExpectedIssuer, effIssuer, text)) {
+            return false
+        }
+        if (candidateLast4s.isNotEmpty()) {
+            return cleanExpectedLast4 in candidateLast4s
+        }
+        val headerText = text.lines().take(35).joinToString("\n")
+        return Regex("(?<!\\d)${Regex.escape(cleanExpectedLast4)}(?!\\d)").containsMatchIn(headerText)
+    }
+
+    /** Verifies whether the parsed PDF issuer & last-4 BOTH strictly belong to [card]. */
     internal fun verifyStatementBelongsToCard(
         card: Card,
         pdfIssuer: String?,
         senderIssuer: String?,
         candidateLast4s: List<String>,
         text: String,
-        otherWalletCards: List<Card> = emptyList(),
-    ): Boolean {
-        val effIssuer = Issuers.canonical(pdfIssuer ?: senderIssuer)
-        if (effIssuer != null && !Issuers.matchesWithCobrand(card.issuer, effIssuer, text)) {
-            return false
-        }
-        if (candidateLast4s.isNotEmpty()) {
-            return card.last4 in candidateLast4s
-        }
-        val headerText = text.lines().take(35).joinToString("\n")
-        val cardDigitsRx = Regex("(?<!\\d)${Regex.escape(card.last4)}(?!\\d)")
-        if (cardDigitsRx.containsMatchIn(text)) return true
-        val otherCardMentioned = otherWalletCards.any { other ->
-            Regex("(?<!\\d)${Regex.escape(other.last4)}(?!\\d)").containsMatchIn(headerText)
-        }
-        if (otherCardMentioned) return false
-        return effIssuer != null && otherWalletCards.none { Issuers.sameIssuer(it.issuer, card.issuer) }
-    }
+    ): Boolean = verifyStatementMatchesExpected(
+        expectedIssuer = card.issuer,
+        expectedLast4 = card.last4,
+        pdfIssuer = pdfIssuer,
+        senderIssuer = senderIssuer,
+        candidateLast4s = candidateLast4s,
+        text = text,
+    )
 
     /** Finds an existing statement duplicate by file hash OR matching card, statement date, and total due. */
     internal fun findDuplicateStatement(
@@ -1347,8 +1433,8 @@ object StatementSync {
             val senderMatchesLast4 = candidateLast4s.isNotEmpty() && senderPool.any { it.last4 in candidateLast4s }
             if (senderMatchesLast4) pool = senderPool
         }
-        // If we know the statement's bank and the user has no wallet card from that bank, reject immediately.
-        if (detectedIssuer != null && pool.isEmpty()) return null
+        // If bank name is unknown or no wallet card matches that bank, reject immediately.
+        if (detectedIssuer == null || pool.isEmpty()) return null
 
         if (candidateLast4s.isNotEmpty()) {
             val matched = candidateLast4s.mapNotNull { l4 -> pool.singleOrNull { it.last4 == l4 } }.distinctBy { it.id }
@@ -1362,14 +1448,10 @@ object StatementSync {
             return null
         }
 
-        // Only when the PDF exposes zero masked last-4 patterns do we inspect standalone digits / single-card issuer.
+        // Only when the PDF exposes zero masked last-4 patterns do we inspect standalone digits in the header.
         val headerText = text.lines().take(35).joinToString("\n")
         val headerMentions = pool.filter { c -> Regex("(?<!\\d)${c.last4}(?!\\d)").containsMatchIn(headerText) }
         if (headerMentions.size == 1) return headerMentions[0]
-        val allMentions = pool.filter { c -> Regex("(?<!\\d)${c.last4}(?!\\d)").containsMatchIn(text) }
-        if (allMentions.size == 1) return allMentions[0]
-        if (pdfIssuer != null && pool.size == 1) return pool[0]
-        if (rememberedCard != null && pool.any { it.id == rememberedCard.id }) return rememberedCard
         return null
     }
 }

@@ -1,6 +1,5 @@
 package com.devanandsb.ccmanager.ui
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
@@ -70,7 +69,6 @@ import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.SwapVert
-import androidx.compose.material.icons.outlined.TouchApp
 import androidx.compose.material.icons.outlined.Tag
 import androidx.compose.material.icons.outlined.Payments
 import androidx.compose.material.icons.outlined.LocalOffer
@@ -87,11 +85,13 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -110,7 +110,9 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -118,8 +120,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.tooling.preview.Preview
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.devanandsb.ccmanager.CardsApp
@@ -476,8 +476,8 @@ fun HomeScreen(
                                         .padding(10.dp),
                                     verticalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
-                                    if (landing != null) LandingFlip(cw, landing, mod, totalCardsCount = cards?.size ?: 2)
-                                    else CardFace(cw, ownShadow = false, modifier = mod, totalCardsCount = cards?.size ?: 2)
+                                    if (landing != null) LandingFlip(cw, landing, mod, totalCardsCount = cards.size)
+                                    else CardFace(cw, ownShadow = false, modifier = mod, totalCardsCount = cards.size)
 
                                     val cardTags = remember(cw.card.tagIds, cw.card.tagId, tagById) {
                                         cw.card.tagIdList.mapNotNull { tid -> tagById[tid] }
@@ -1612,6 +1612,7 @@ fun TagEditorSheet(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun RearrangeCardsSheet(
     cards: List<CardWithDue>,
@@ -1632,8 +1633,15 @@ fun RearrangeCardsSheet(
     }
 
     val listState = rememberLazyListState()
+    val sheetState = rememberBottomSheetState(
+        initialValue = SheetValue.Hidden,
+        enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
+    )
     val haptics = LocalHapticFeedback.current
     val haptic = rememberHaptics()
+    val density = LocalDensity.current
+    val windowHeightDp = with(density) { LocalWindowInfo.current.containerSize.height.toDp() }
+    val maxListHeight = (windowHeightDp * 0.72f).coerceAtLeast(360.dp)
 
     val dragDropState = rememberDragDropState(
         lazyListState = listState,
@@ -1657,13 +1665,13 @@ fun RearrangeCardsSheet(
             }
         },
         onSelect = {
-            runCatching { haptics.performHapticFeedback(HapticFeedbackType.LongPress) }
+            try { haptics.performHapticFeedback(HapticFeedbackType.LongPress) } catch (_: Exception) {}
         },
         onSwap = {
-            runCatching { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
+            try { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove) } catch (_: Exception) {}
         },
         onDragEnd = {
-            runCatching { haptic(Haptic.Snap) }
+            try { haptic(Haptic.Snap) } catch (_: Exception) {}
             onReorder(displayCards.map { it.card.id })
         },
     )
@@ -1671,384 +1679,260 @@ fun RearrangeCardsSheet(
     val selectedKey = dragDropState.draggingItemKey
     val holdingKey = dragDropState.holdingItemKey
     val anySelected = selectedKey != null
-    val selectedCard = remember(selectedKey, displayCards) {
-        val id = (selectedKey as? String)?.removePrefix("card_")?.toLongOrNull()
-        if (id != null) displayCards.firstOrNull { it.card.id == id } else null
-    }
-    val holdingCard = remember(holdingKey, displayCards) {
-        val id = (holdingKey as? String)?.removePrefix("card_")?.toLongOrNull()
-        if (id != null) displayCards.firstOrNull { it.card.id == id } else null
-    }
 
     val saveAndClose = {
         onReorder(displayCards.map { it.card.id })
         onDismiss()
     }
 
-    Dialog(
+    ModalBottomSheet(
         onDismissRequest = saveAndClose,
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false,
-            decorFitsSystemWindows = false,
-        ),
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
     ) {
         SecureDialogWindow()
-        BackHandler(enabled = true) {
-            saveAndClose()
-        }
-
         val isDark = LocalIsDark.current
         val primary = MaterialTheme.colorScheme.primary
-        val bannerBg by animateColorAsState(
-            targetValue = when {
-                selectedCard != null -> primary.copy(alpha = if (isDark) 0.16f else 0.10f)
-                    .compositeOver(MaterialTheme.colorScheme.surfaceContainer)
-                else -> MaterialTheme.colorScheme.surfaceContainerLow
-            },
-            animationSpec = tween(durationMillis = 180),
-            label = "rearrangeBannerBg",
-        )
-        val bannerBorder by animateColorAsState(
-            targetValue = when {
-                selectedCard != null -> primary.copy(alpha = 0.50f)
-                else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.40f)
-            },
-            animationSpec = tween(durationMillis = 180),
-            label = "rearrangeBannerBorder",
-        )
 
-        Surface(
-            modifier = Modifier.fillMaxSize(),
-            color = MaterialTheme.colorScheme.background,
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = Gutter)
+                .padding(bottom = 16.dp),
         ) {
-            Column(modifier = Modifier.fillMaxSize()) {
-                VaultTopAppBar(
-                    eyebrow = "WALLET ORDER",
-                    title = "Rearrange Cards",
-                    onBack = saveAndClose,
-                    backIcon = Icons.Filled.Close,
-                    backDescription = "Close",
-                    actions = {
-                        Button(
-                            onClick = saveAndClose,
-                            shape = CircleShape,
-                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
-                            modifier = Modifier.height(36.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Check,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp),
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                "Done",
-                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                            )
-                        }
-                    },
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = "Rearrange Cards",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onSurface,
                 )
-
-                // Static status & instruction bar pinned below the top app bar
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = Gutter, vertical = 12.dp),
+                Button(
+                    onClick = saveAndClose,
+                    shape = CircleShape,
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                    modifier = Modifier.height(34.dp),
                 ) {
+                    Icon(
+                        imageVector = Icons.Filled.Check,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        "Done",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                    )
+                }
+            }
+
+            HorizontalDivider(
+                thickness = 0.5.dp,
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+            )
+
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = maxListHeight)
+                    .dragContainer(
+                        dragDropState = dragDropState,
+                        enabled = true,
+                        holdDurationMillis = 250L,
+                    ),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                contentPadding = PaddingValues(top = 10.dp, bottom = 6.dp),
+            ) {
+                itemsIndexed(
+                    items = displayCards,
+                    key = { _, cw -> "card_${cw.card.id}" },
+                    contentType = { _, _ -> "rearrange_card" },
+                ) { index, cw ->
+                    val itemKey = "card_${cw.card.id}"
+                    val isSelected = selectedKey == itemKey
+                    val isHolding = holdingKey == itemKey
+
+                    val cardScale by animateFloatAsState(
+                        targetValue = when {
+                            isSelected -> 1.025f
+                            isHolding -> 0.985f
+                            anySelected -> 0.985f
+                            else -> 1f
+                        },
+                        animationSpec = spring(
+                            dampingRatio = Spring.DampingRatioNoBouncy,
+                            stiffness = Spring.StiffnessMedium,
+                        ),
+                        label = "rearrangeScale",
+                    )
+                    val cardAlpha by animateFloatAsState(
+                        targetValue = if (anySelected && !isSelected) 0.62f else 1f,
+                        animationSpec = tween(durationMillis = 140),
+                        label = "rearrangeAlpha",
+                    )
+                    val cardElevation by animateDpAsState(
+                        targetValue = if (isSelected) 14.dp else 0.dp,
+                        animationSpec = spring(
+                            dampingRatio = Spring.DampingRatioNoBouncy,
+                            stiffness = Spring.StiffnessMedium,
+                        ),
+                        label = "rearrangeElevation",
+                    )
+                    val cardBorderWidth by animateDpAsState(
+                        targetValue = when {
+                            isSelected -> 1.5.dp
+                            isHolding -> 1.dp
+                            else -> 0.75.dp
+                        },
+                        animationSpec = tween(durationMillis = 120),
+                        label = "rearrangeBorderWidth",
+                    )
+                    val cardBorderColor by animateColorAsState(
+                        targetValue = when {
+                            isSelected -> primary
+                            isHolding -> primary.copy(alpha = 0.55f)
+                            else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDark) 0.40f else 0.45f)
+                        },
+                        animationSpec = tween(durationMillis = 120),
+                        label = "rearrangeBorderColor",
+                    )
+                    val cardBg by animateColorAsState(
+                        targetValue = when {
+                            isSelected -> primary.copy(alpha = if (isDark) 0.16f else 0.09f)
+                                .compositeOver(MaterialTheme.colorScheme.surfaceContainerHigh)
+                            isHolding -> MaterialTheme.colorScheme.surfaceContainerHigh
+                            isDark -> MaterialTheme.colorScheme.surfaceContainer
+                            else -> MaterialTheme.colorScheme.surfaceContainerLowest
+                        },
+                        animationSpec = tween(durationMillis = 120),
+                        label = "rearrangeCardBg",
+                    )
+                    val cardShape = RoundedCornerShape(14.dp)
+                    val accentColor = remember(cw.card.color) { cardBase(cw.card.color) }
+
                     Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = bannerBg,
+                        shape = cardShape,
+                        color = cardBg,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .border(0.75.dp, bannerBorder, RoundedCornerShape(14.dp)),
-                    ) {
-                        Column(modifier = Modifier.fillMaxWidth()) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 11.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                Icon(
-                                    imageVector = when {
-                                        selectedCard != null -> Icons.Filled.CheckCircle
-                                        else -> Icons.Outlined.TouchApp
-                                    },
-                                    contentDescription = null,
-                                    tint = if (selectedCard != null || holdingCard != null) primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                                Text(
-                                    text = when {
-                                        selectedCard != null -> "Selected: ${selectedCard.card.nickname} — drag up or down"
-                                        holdingCard != null -> "Hold steady for 1 sec to select…"
-                                        else -> "Hold any card for 1 sec to select & drag"
-                                    },
-                                    style = MaterialTheme.typography.bodySmall.copy(
-                                        fontWeight = if (selectedCard != null) FontWeight.SemiBold else FontWeight.Medium,
-                                    ),
-                                    color = if (selectedCard != null) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                Surface(
-                                    shape = CircleShape,
-                                    color = if (selectedCard != null) primary else MaterialTheme.colorScheme.surfaceContainerHighest,
-                                ) {
-                                    Text(
-                                        text = if (selectedCard != null) "MOVING" else "${displayCards.size} CARDS",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (selectedCard != null) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                            .zIndex(if (isSelected) 10f else if (isHolding) 2f else 0f)
+                            .animateItem(
+                                fadeInSpec = null,
+                                fadeOutSpec = null,
+                                placementSpec = if (isSelected) {
+                                    null
+                                } else {
+                                    spring(
+                                        dampingRatio = Spring.DampingRatioNoBouncy,
+                                        stiffness = Spring.StiffnessMedium,
                                     )
-                                }
+                                },
+                            )
+                            .graphicsLayer {
+                                translationY = dragDropState.translationYFor(itemKey)
+                                scaleX = cardScale
+                                scaleY = cardScale
+                                alpha = cardAlpha
+                                shadowElevation = cardElevation.toPx()
+                                shape = cardShape
+                                clip = false
                             }
-                            if (holdingCard != null) {
-                                Canvas(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(2.5.dp),
-                                ) {
-                                    drawRect(color = primary.copy(alpha = 0.14f))
-                                    val fraction = dragDropState.holdProgress.value.coerceIn(0f, 1f)
-                                    if (fraction > 0f) {
-                                        drawRect(
-                                            color = primary,
-                                            size = size.copy(width = size.width * fraction),
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Static-framed scrollable & reorderable list
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                        .dragContainer(
-                            dragDropState = dragDropState,
-                            enabled = true,
-                            holdDurationMillis = 1000L,
-                        ),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    contentPadding = PaddingValues(
-                        start = Gutter,
-                        end = Gutter,
-                        top = 4.dp,
-                        bottom = 24.dp + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding(),
-                    ),
-                ) {
-                    itemsIndexed(
-                        items = displayCards,
-                        key = { _, cw -> "card_${cw.card.id}" },
-                        contentType = { _, _ -> "rearrange_card" },
-                    ) { index, cw ->
-                        val itemKey = "card_${cw.card.id}"
-                        val isSelected = selectedKey == itemKey
-                        val isHolding = holdingKey == itemKey
-
-                        val cardScale by animateFloatAsState(
-                            targetValue = when {
-                                isSelected -> 1.03f
-                                isHolding -> 0.985f
-                                anySelected -> 0.98f
-                                else -> 1f
-                            },
-                            animationSpec = spring(
-                                dampingRatio = Spring.DampingRatioNoBouncy,
-                                stiffness = Spring.StiffnessMedium,
-                            ),
-                            label = "rearrangeScale",
-                        )
-                        val cardAlpha by animateFloatAsState(
-                            targetValue = if (anySelected && !isSelected) 0.56f else 1f,
-                            animationSpec = tween(durationMillis = 160),
-                            label = "rearrangeAlpha",
-                        )
-                        val cardElevation by animateDpAsState(
-                            targetValue = if (isSelected) 18.dp else 0.dp,
-                            animationSpec = spring(
-                                dampingRatio = Spring.DampingRatioNoBouncy,
-                                stiffness = Spring.StiffnessMedium,
-                            ),
-                            label = "rearrangeElevation",
-                        )
-                        val cardBorderWidth by animateDpAsState(
-                            targetValue = when {
-                                isSelected -> 2.dp
-                                isHolding -> 1.25.dp
-                                else -> 0.75.dp
-                            },
-                            animationSpec = tween(durationMillis = 140),
-                            label = "rearrangeBorderWidth",
-                        )
-                        val cardBorderColor by animateColorAsState(
-                            targetValue = when {
-                                isSelected -> primary
-                                isHolding -> primary.copy(alpha = 0.60f)
-                                else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDark) 0.42f else 0.50f)
-                            },
-                            animationSpec = tween(durationMillis = 140),
-                            label = "rearrangeBorderColor",
-                        )
-                        val cardBg by animateColorAsState(
-                            targetValue = when {
-                                isSelected -> primary.copy(alpha = if (isDark) 0.16f else 0.09f)
-                                    .compositeOver(MaterialTheme.colorScheme.surfaceContainerHigh)
-                                isHolding -> MaterialTheme.colorScheme.surfaceContainerHigh
-                                isDark -> MaterialTheme.colorScheme.surfaceContainer
-                                else -> MaterialTheme.colorScheme.surfaceContainerLowest
-                            },
-                            animationSpec = tween(durationMillis = 140),
-                            label = "rearrangeCardBg",
-                        )
-                        val cardShape = RoundedCornerShape(18.dp)
-                        val accentColor = remember(cw.card.color) { cardBase(cw.card.color) }
-
-                        Surface(
-                            shape = cardShape,
-                            color = cardBg,
+                            .border(cardBorderWidth, cardBorderColor, cardShape),
+                    ) {
+                        Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .zIndex(if (isSelected) 10f else if (isHolding) 2f else 0f)
-                                .animateItem(
-                                    fadeInSpec = null,
-                                    fadeOutSpec = null,
-                                    placementSpec = if (isSelected) {
-                                        null
-                                    } else {
-                                        spring(
-                                            dampingRatio = Spring.DampingRatioNoBouncy,
-                                            stiffness = Spring.StiffnessMedium,
-                                        )
-                                    },
-                                )
-                                .graphicsLayer {
-                                    translationY = dragDropState.translationYFor(itemKey)
-                                    scaleX = cardScale
-                                    scaleY = cardScale
-                                    alpha = cardAlpha
-                                    shadowElevation = cardElevation.toPx()
-                                    shape = cardShape
-                                    clip = false
-                                }
-                                .border(cardBorderWidth, cardBorderColor, cardShape),
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            Row(
+                            Box(
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 13.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    .size(24.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (isSelected) primary
+                                        else MaterialTheme.colorScheme.surfaceContainerHighest,
+                                    ),
+                                contentAlignment = Alignment.Center,
                             ) {
-                                // Rank badge
-                                Box(
-                                    modifier = Modifier
-                                        .size(28.dp)
-                                        .clip(CircleShape)
-                                        .background(
-                                            if (isSelected) primary
-                                            else MaterialTheme.colorScheme.surfaceContainerHighest,
-                                        ),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text(
-                                        text = "${index + 1}",
-                                        style = MonoSmall.copy(fontWeight = FontWeight.Bold),
-                                        color = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-
-                                // Card color swatch strip
-                                Box(
-                                    modifier = Modifier
-                                        .width(4.dp)
-                                        .height(34.dp)
-                                        .clip(CircleShape)
-                                        .background(accentColor),
+                                Text(
+                                    text = "${index + 1}",
+                                    style = MonoSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
+                            }
 
-                                BankBadge(cw.card.issuer, size = 38.dp)
+                            Box(
+                                modifier = Modifier
+                                    .width(3.dp)
+                                    .height(26.dp)
+                                    .clip(CircleShape)
+                                    .background(accentColor),
+                            )
 
-                                Column(
-                                    modifier = Modifier.weight(1f),
-                                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                        Text(
-                                            text = cw.card.nickname,
-                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                            color = MaterialTheme.colorScheme.onSurface,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f, fill = false),
+                            BankBadge(cw.card.issuer, size = 30.dp)
+
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(1.dp),
+                            ) {
+                                Text(
+                                    text = cw.card.nickname,
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = "${cw.card.issuer} · •• ${cw.card.last4}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+
+                            Box(
+                                modifier = Modifier.size(30.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (isHolding) {
+                                    Canvas(modifier = Modifier.fillMaxSize()) {
+                                        val stroke = 2.dp.toPx()
+                                        drawArc(
+                                            color = primary.copy(alpha = 0.22f),
+                                            startAngle = 0f,
+                                            sweepAngle = 360f,
+                                            useCenter = false,
+                                            style = Stroke(width = stroke),
                                         )
-                                        if (isSelected) {
-                                            Surface(
-                                                shape = CircleShape,
-                                                color = primary,
-                                            ) {
-                                                Text(
-                                                    text = "SELECTED",
-                                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
-                                                    color = MaterialTheme.colorScheme.onPrimary,
-                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                                                )
-                                            }
-                                        }
+                                        drawArc(
+                                            color = primary,
+                                            startAngle = -90f,
+                                            sweepAngle = 360f * dragDropState.holdProgress.value.coerceIn(0f, 1f),
+                                            useCenter = false,
+                                            style = Stroke(
+                                                width = stroke,
+                                                cap = StrokeCap.Round,
+                                            ),
+                                        )
                                     }
-                                    Text(
-                                        text = "${cw.card.issuer} · •• ${cw.card.last4}",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
                                 }
-
-                                // Right drag handle + circular 1-sec hold progress ring
-                                Box(
-                                    modifier = Modifier.size(34.dp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    if (isHolding) {
-                                        Canvas(modifier = Modifier.fillMaxSize()) {
-                                            val stroke = 2.5.dp.toPx()
-                                            drawArc(
-                                                color = primary.copy(alpha = 0.22f),
-                                                startAngle = 0f,
-                                                sweepAngle = 360f,
-                                                useCenter = false,
-                                                style = androidx.compose.ui.graphics.drawscope.Stroke(width = stroke),
-                                            )
-                                            drawArc(
-                                                color = primary,
-                                                startAngle = -90f,
-                                                sweepAngle = 360f * dragDropState.holdProgress.value.coerceIn(0f, 1f),
-                                                useCenter = false,
-                                                style = androidx.compose.ui.graphics.drawscope.Stroke(
-                                                    width = stroke,
-                                                    cap = StrokeCap.Round,
-                                                ),
-                                            )
-                                        }
-                                    }
-                                    Icon(
-                                        imageVector = Icons.Outlined.DragHandle,
-                                        contentDescription = "Hold 1 second to drag",
-                                        tint = if (isSelected || isHolding) primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(22.dp),
-                                    )
-                                }
+                                Icon(
+                                    imageVector = Icons.Outlined.DragHandle,
+                                    contentDescription = "Drag to reorder",
+                                    tint = if (isSelected || isHolding) primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(20.dp),
+                                )
                             }
                         }
                     }

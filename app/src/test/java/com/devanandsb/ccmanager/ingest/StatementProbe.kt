@@ -1,6 +1,6 @@
 package com.devanandsb.ccmanager.ingest
 
-import org.apache.pdfbox.pdmodel.PDDocument
+import org.apache.pdfbox.Loader
 import org.apache.pdfbox.text.PDFTextStripper
 import org.junit.Assume.assumeTrue
 import org.junit.Test
@@ -21,7 +21,7 @@ class StatementProbe {
         for (entry in spec!!.split(';').filter { it.isNotBlank() }) {
             val (issuer, path, pwVar) = entry.split('|')
             val pw = DotEnv.get(pwVar).orEmpty()
-            val text = PDDocument.load(File(path), pw).use { PDFTextStripper().apply { sortByPosition = true }.getText(it) }
+            val text = Loader.loadPDF(File(path), pw).use { PDFTextStripper().apply { sortByPosition = true }.getText(it) }
             val base = File(path).nameWithoutExtension.filter { it.isLetterOrDigit() }.take(24)
             File(out, "$base.txt").writeText(text)
             val p = Parsers.forIssuer(issuer).parse(text)

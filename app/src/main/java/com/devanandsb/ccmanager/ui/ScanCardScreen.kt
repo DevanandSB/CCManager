@@ -178,7 +178,7 @@ fun ScanCardScreen(onResult: (ScannedCard) -> Unit, onDismiss: () -> Unit) {
                         TextButton(onClick = {
                             if (blocked) {
                                 val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null))
-                                runCatching { context.startActivity(intent) }
+                                try { context.startActivity(intent) } catch (_: Exception) {}
                             } else {
                                 permission.launch(Manifest.permission.CAMERA)
                             }
@@ -288,8 +288,8 @@ private fun CameraReader(
         onDispose {
             disposed = true
             done = true
-            runCatching { boundCamera?.cameraControl?.enableTorch(false) }
-            runCatching { providerRef?.unbindAll() }
+            try { boundCamera?.cameraControl?.enableTorch(false) } catch (_: Exception) {}
+            try { providerRef?.unbindAll() } catch (_: Exception) {}
             analysis.clearAnalyzer()
             recognizer.close()
             executor.shutdown()
@@ -309,7 +309,7 @@ private fun CameraReader(
             onToggleTorch = {
                 val next = !torchOn
                 torchOn = next
-                runCatching { boundCamera?.cameraControl?.enableTorch(next) }
+                try { boundCamera?.cameraControl?.enableTorch(next) } catch (_: Exception) {}
             },
         )
     }

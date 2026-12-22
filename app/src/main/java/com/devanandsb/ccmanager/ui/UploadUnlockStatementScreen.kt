@@ -6,6 +6,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.text.input.TextObfuscationMode
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
@@ -15,10 +17,11 @@ import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedSecureTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -29,8 +32,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.devanandsb.ccmanager.data.Card
 import com.devanandsb.ccmanager.data.Ledger
@@ -43,6 +44,8 @@ fun UploadUnlockStatementScreen(
     preferredCardId: Long?,
     initialNeedsCardPick: Boolean = false,
     prefillOnly: Boolean = false,
+    expectedIssuer: String? = null,
+    expectedLast4: String? = null,
     ledger: Ledger,
     cards: List<Card>,
     onBack: () -> Unit,
@@ -53,11 +56,15 @@ fun UploadUnlockStatementScreen(
     val scope = rememberCoroutineScope()
     val loading = LocalStatementLoading.current
 
-    var password by remember { mutableStateOf("") }
+    val passwordState = rememberTextFieldState()
     var showPassword by remember { mutableStateOf(false) }
     var rememberForCard by rememberSaveable { mutableStateOf(true) }
     var busy by remember { mutableStateOf(false) }
+    var rejected by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(passwordState.text.toString()) {
+        if (!rejected) error = null
+    }
 
     val submitUnlock: () -> Unit = {
         scope.launch {
@@ -69,12 +76,12 @@ fun UploadUnlockStatementScreen(
                 res = StatementSync.fix(
                     context = context,
                     key = pendingKey,
-                    password = password.trim(),
+                    password = passwordState.text.toString().trim(),
                     cardId = preferredCardId,
                     remember = rememberForCard,
-                    applyToBank = rememberForCard,
-                    strictPreferredCard = false,
                     prefillOnly = prefillOnly,
+                    expectedIssuer = expectedIssuer,
+                    expectedLast4 = expectedLast4,
                 )
                 res
             } finally {
@@ -87,6 +94,10 @@ fun UploadUnlockStatementScreen(
                 outcome.code == "locked" -> {
                     error = "Incorrect password. Please try again."
                 }
+                outcome.code == "statement_mismatch" -> {
+                    rejected = true
+                    error = outcome.message
+                }
                 else -> error = outcome.message
             }
         }
@@ -96,7 +107,7 @@ fun UploadUnlockStatementScreen(
         onDismissRequest = onBack,
         title = {
             Text(
-                text = "Enter Statement Password",
+                text = if (rejected) "Statement Rejected" else "Enter Statement Password",
                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
             )
         },
@@ -105,75 +116,82 @@ fun UploadUnlockStatementScreen(
                 verticalArrangement = Arrangement.spacedBy(14.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                OutlinedTextField(
-                    value = password,
-                    onValueChange = {
-                        password = it
-                        error = null
-                    },
-                    placeholder = { Text("PDF password") },
-                    singleLine = true,
-                    isError = error != null,
-                    visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
-                    trailingIcon = {
-                        IconButton(onClick = { showPassword = !showPassword }) {
-                            Icon(
-                                if (showPassword) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
-                                contentDescription = null,
-                            )
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                if (!rejected) {
+                    OutlinedSecureTextField(
+                        state = passwordState,
+                        placeholder = { Text("PDF password") },
+                        isError = error != null,
+                        textObfuscationMode = if (showPassword) TextObfuscationMode.Visible else TextObfuscationMode.Hidden,
+                        trailingIcon = {
+                            IconButton(onClick = { showPassword = !showPassword }) {
+                                Icon(
+                                    if (showPassword) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                    contentDescription = null,
+                                )
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
 
                 error?.let { msg ->
                     Text(
                         text = msg,
                         color = MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.typography.bodySmall,
+                        style = MaterialTheme.typography.bodyMedium,
                     )
                 }
 
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { rememberForCard = !rememberForCard }
-                        .padding(vertical = 4.dp),
-                ) {
-                    Checkbox(
-                        checked = rememberForCard,
-                        onCheckedChange = { rememberForCard = it },
-                        colors = CheckboxDefaults.colors(
-                            checkedColor = MaterialTheme.colorScheme.primary,
+                if (!rejected) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { rememberForCard = !rememberForCard }
+                            .padding(vertical = 4.dp),
+                    ) {
+                        Checkbox(
+                            checked = rememberForCard,
+                            onCheckedChange = { rememberForCard = it },
+                            colors = CheckboxDefaults.colors(
+                                checkedColor = MaterialTheme.colorScheme.primary,
+                            )
                         )
-                    )
-                    Text(
-                        text = "Remember password for this Card",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
+                        Text(
+                            text = "Save password for this card",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
                 }
             }
         },
         confirmButton = {
-            TextButton(
-                onClick = submitUnlock,
-                enabled = !busy && password.isNotBlank(),
-            ) {
-                Text(
-                    when {
-                        busy -> "Unlocking…"
-                        prefillOnly -> "Unlock & Auto-fill"
-                        else -> "Unlock & Import"
-                    },
-                )
+            if (rejected) {
+                TextButton(onClick = onBack) {
+                    Text("Close")
+                }
+            } else {
+                TextButton(
+                    onClick = submitUnlock,
+                    enabled = !busy && passwordState.text.isNotBlank(),
+                ) {
+                    Text(
+                        when {
+                            busy -> "Unlocking…"
+                            prefillOnly -> "Unlock & Auto-fill"
+                            else -> "Unlock & Import"
+                        },
+                    )
+                }
             }
         },
-        dismissButton = {
-            TextButton(onClick = onBack) {
-                Text("Cancel")
+        dismissButton = if (rejected) null else {
+            {
+                TextButton(onClick = onBack) {
+                    Text("Cancel")
+                }
             }
         }
     )

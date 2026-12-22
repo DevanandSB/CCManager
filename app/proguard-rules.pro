@@ -1,33 +1,18 @@
-# SQLCipher is called from native code via JNI.
--keep class net.zetetic.database.** { *; }
+# SQLCipher (net.zetetic:sqlcipher-android) ships its own consumer keep rules.
 -dontwarn net.zetetic.**
 
-# AndroidX BiometricPrompt & FragmentActivity CryptoObject callbacks
--keep class androidx.biometric.** { *; }
--keepclassmembers class androidx.biometric.** { *; }
+# AndroidX Biometric (androidx.biometric:biometric) ships its own consumer keep rules.
 
-# Google Play Integrity API
+# Google Play Integrity API (no bundled consumer rules in AAR).
 -keep class com.google.android.play.core.integrity.** { *; }
 -dontwarn com.google.android.play.core.integrity.**
 
-# Security & Keystore layer (preserve public contracts and DTOs under R8 full mode)
--keep class com.devanandsb.ccmanager.security.HardwareKeyManager { *; }
--keep class com.devanandsb.ccmanager.security.HardwareSecurityTier { *; }
--keep class com.devanandsb.ccmanager.security.HardwareSecurityException { *; }
--keep class com.devanandsb.ccmanager.security.TransactionSigner { *; }
--keep class com.devanandsb.ccmanager.security.SigningChallenge { *; }
--keep class com.devanandsb.ccmanager.security.SignedPayload { *; }
--keep class com.devanandsb.ccmanager.security.SignerResult { *; }
--keep class com.devanandsb.ccmanager.security.SecurityGuard { *; }
--keep class com.devanandsb.ccmanager.security.RuntimeIntegrityReport { *; }
--keep class com.devanandsb.ccmanager.security.IntegrityTokenResult { *; }
--keep class com.devanandsb.ccmanager.ui.SecureCardViewModel { *; }
-
-# JavaMail loads providers and handlers by name from META-INF.
--keep class com.sun.mail.** { *; }
--keep class javax.mail.** { *; }
--keep class javax.activation.** { *; }
--keep class myjava.awt.datatransfer.** { *; }
+# JavaMail loads IMAP providers and mailcap content handlers reflectively from META-INF.
+-keep class com.sun.mail.imap.IMAPProvider { <init>(); }
+-keep class com.sun.mail.imap.IMAPSSLProvider { <init>(); }
+-keep class com.sun.mail.imap.IMAPStore { <init>(...); }
+-keep class com.sun.mail.imap.IMAPSSLStore { <init>(...); }
+-keep class com.sun.mail.handlers.** { *; }
 -dontwarn java.awt.**
 -dontwarn java.beans.**
 -dontwarn javax.security.**
@@ -35,9 +20,9 @@
 -dontwarn javax.activation.**
 -dontwarn org.apache.harmony.**
 
-# PDFBox resolves filters, fonts and security handlers reflectively.
--keep class com.tom_roush.pdfbox.** { *; }
--keep class com.tom_roush.fontbox.** { *; }
+# PDFBox ships its own consumer rules for SecurityHandler subclasses and documentinterchange.
+# Keep the encryption package intact for reflective handler/policy lookup on locked PDFs.
+-keep class com.tom_roush.pdfbox.pdmodel.encryption.** { *; }
 -dontwarn com.gemalto.jp2.**
 -dontwarn com.tom_roush.**
 

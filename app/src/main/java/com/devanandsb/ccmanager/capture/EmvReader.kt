@@ -37,7 +37,7 @@ object EmvReader {
             }
             return null
         } finally {
-            runCatching { tag.close() }
+            try { tag.close() } catch (_: Exception) {}
         }
     }
 

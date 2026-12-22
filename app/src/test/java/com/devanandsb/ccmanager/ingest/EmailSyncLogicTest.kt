@@ -382,7 +382,6 @@ class EmailSyncLogicTest {
                 senderIssuer = null,
                 candidateLast4s = listOf("4321"),
                 text = hdfcText,
-                otherWalletCards = listOf(icici, hdfcOther),
             ),
         )
         // Same last 4, wrong bank -> false
@@ -393,7 +392,6 @@ class EmailSyncLogicTest {
                 senderIssuer = null,
                 candidateLast4s = listOf("4321"),
                 text = hdfcText,
-                otherWalletCards = listOf(hdfc, hdfcOther),
             ),
         )
         // Same bank, wrong last 4 -> false
@@ -404,7 +402,46 @@ class EmailSyncLogicTest {
                 senderIssuer = null,
                 candidateLast4s = listOf("4321"),
                 text = hdfcText,
-                otherWalletCards = listOf(hdfc, icici),
+            ),
+        )
+        // Missing bank name -> false (fail closed)
+        assertFalse(
+            StatementSync.verifyStatementBelongsToCard(
+                card = hdfc,
+                pdfIssuer = null,
+                senderIssuer = null,
+                candidateLast4s = listOf("4321"),
+                text = "Credit Card Statement\nCard No: 5123 XXXX XXXX 4321",
+            ),
+        )
+        // Missing last 4 digits -> false (fail closed)
+        assertFalse(
+            StatementSync.verifyStatementBelongsToCard(
+                card = hdfc,
+                pdfIssuer = "HDFC Bank",
+                senderIssuer = null,
+                candidateLast4s = emptyList(),
+                text = "HDFC Bank Credit Card Statement\nTotal Amount Due Rs. 4,500.00",
+            ),
+        )
+        // Unknown bank -> matchWalletCardStrict returns null even when last 4 matches
+        assertNull(
+            StatementSync.matchWalletCardStrict(
+                walletCards = listOf(hdfc),
+                pdfIssuer = null,
+                senderIssuer = null,
+                candidateLast4s = listOf("4321"),
+                text = "Credit Card Statement\nCard No: XXXX XXXX XXXX 4321",
+            ),
+        )
+        // Single card of same bank, missing last 4 -> matchWalletCardStrict returns null
+        assertNull(
+            StatementSync.matchWalletCardStrict(
+                walletCards = listOf(hdfc),
+                pdfIssuer = "HDFC Bank",
+                senderIssuer = null,
+                candidateLast4s = emptyList(),
+                text = "HDFC Bank Credit Card Statement\nTotal Amount Due Rs. 4,500.00",
             ),
         )
     }

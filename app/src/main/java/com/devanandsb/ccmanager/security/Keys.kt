@@ -220,7 +220,7 @@ object Keys {
     /** Removes a key entry, so the next [getOrCreate] makes a fresh one. */
     fun delete(alias: String) {
         unlockedDeviceSupport.remove(alias)
-        runCatching { KeyStore.getInstance(STORE).apply { load(null) }.deleteEntry(alias) }
+        try { KeyStore.getInstance(STORE).apply { load(null) }.deleteEntry(alias) } catch (_: Exception) {}
     }
 
     /**

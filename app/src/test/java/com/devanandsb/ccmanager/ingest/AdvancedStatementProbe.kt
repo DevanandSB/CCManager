@@ -6,7 +6,7 @@ import com.devanandsb.ccmanager.statementparser.data.parser.DynamicColumnDetecto
 import com.devanandsb.ccmanager.statementparser.data.parser.SummaryAndMathVerifier
 import com.devanandsb.ccmanager.statementparser.data.parser.TransactionRowParser
 import com.devanandsb.ccmanager.statementparser.domain.model.TextBlock
-import org.apache.pdfbox.pdmodel.PDDocument
+import org.apache.pdfbox.Loader
 import org.apache.pdfbox.pdmodel.PDPage
 import org.apache.pdfbox.text.PDFTextStripper
 import org.apache.pdfbox.text.TextPosition
@@ -46,7 +46,7 @@ class AdvancedStatementProbe {
             var rawText = ""
             var pwToUse = "deva1403" // try default password
             try {
-                PDDocument.load(file, pwToUse).use { doc ->
+                Loader.loadPDF(file, pwToUse).use { doc ->
                     val stripper = object : PDFTextStripper() {
                         private val pagePositions = mutableListOf<TextPosition>()
                         init { sortByPosition = true }

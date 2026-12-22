@@ -18,6 +18,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextObfuscationMode
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CreditCard
 import androidx.compose.material.icons.outlined.Lock
@@ -27,11 +29,12 @@ import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedSecureTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -42,8 +45,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.devanandsb.ccmanager.data.Card as CardEntity
@@ -88,32 +89,33 @@ fun ImportFixDialog(
     val scope = rememberCoroutineScope()
     val loading = LocalStatementLoading.current
     val locked = entry.outcome == "locked"
-    var password by remember { mutableStateOf("") }
+    val passwordState = rememberTextFieldState()
     var showPassword by remember { mutableStateOf(false) }
     var rememberPassword by remember { mutableStateOf(true) }
     var cardId by remember { mutableStateOf<Long?>(null) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(passwordState.text.toString()) { error = null }
 
     EditSheet(
         title = if (locked) "Unlock statement" else "Which card?",
         note = if (locked) null else entry.subject.ifBlank { "(no subject)" },
         onDismiss = { if (!busy) onDismiss() },
         confirmLabel = if (busy) "Trying…" else if (locked) "Unlock & import statement" else "Import",
-        confirmEnabled = !busy && (if (locked) password.isNotBlank() else cardId != null),
+        confirmEnabled = !busy && (if (locked) passwordState.text.isNotBlank() else cardId != null),
         onConfirm = {
             busy = true
             scope.launch {
                 loading?.begin(scope, entry.subject)
                 var res: StatementSync.Outcome? = null
                 val r = try {
-                    res = StatementSync.fix(context, entry.key, password.takeIf { locked }, cardId, remember = rememberPassword)
+                    res = StatementSync.fix(context, entry.key, passwordState.text.toString().takeIf { locked }, cardId, remember = rememberPassword)
                     res
                 } finally {
                     loading?.end(scope, success = res?.statementId != null)
                 }
                 busy = false
-                if (r.code in FIXABLE && r.code == entry.outcome) error = r.message
+                if (r.code == "statement_mismatch" || (r.code in FIXABLE && r.code == entry.outcome)) error = r.message
                 else onResult(r)
             }
         },
@@ -159,15 +161,13 @@ fun ImportFixDialog(
                 }
             }
 
-            OutlinedTextField(
-                value = password,
-                onValueChange = { password = it; error = null },
+            OutlinedSecureTextField(
+                state = passwordState,
                 label = { Text("PDF password") },
                 placeholder = { Text("Enter PDF password") },
-                singleLine = true,
                 shape = MaterialTheme.shapes.small,
                 textStyle = MonoMedium,
-                visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                textObfuscationMode = if (showPassword) TextObfuscationMode.Visible else TextObfuscationMode.Hidden,
                 trailingIcon = {
                     IconButton(onClick = { showPassword = !showPassword }) {
                         Icon(
@@ -253,27 +253,50 @@ fun rememberPdfImporter(onOutcome: (StatementSync.Outcome) -> Unit): () -> Unit 
     return { importForCard(null) }
 }
 
-/** Opens the system file picker for a PDF, remembering an optional target [cardId] context. */
+/** Opens the system file picker for a PDF, remembering an optional target [cardId] and expected identity context. */
 @Composable
 fun rememberPdfImporterForCard(
     prefillOnly: Boolean = false,
     onOutcome: (StatementSync.Outcome, Long?) -> Unit,
 ): (Long?) -> Unit {
+    val fullImporter = rememberPdfImporterWithExpected(prefillOnly = prefillOnly) { outcome, cid, _, _ ->
+        onOutcome(outcome, cid)
+    }
+    return { cid -> fullImporter(cid, null, null) }
+}
+
+/** Opens the system file picker for a PDF with explicit expected bank name and last 4 digits. */
+@Composable
+fun rememberPdfImporterWithExpected(
+    prefillOnly: Boolean = false,
+    onOutcome: (StatementSync.Outcome, Long?, String?, String?) -> Unit,
+): (Long?, String?, String?) -> Unit {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val loading = LocalStatementLoading.current
-    var pendingCardId by remember { mutableStateOf<Long?>(null) }
+    var pendingRequest by remember { mutableStateOf<Triple<Long?, String?, String?>?>(null) }
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        val cid = pendingCardId
-        pendingCardId = null
-        if (uri != null) scope.launch {
+        val req = pendingRequest
+        pendingRequest = null
+        if (uri != null && req != null) scope.launch {
             onOutcome(
-                importUri(context, uri, scope, loading, preferredCardId = cid, prefillOnly = prefillOnly),
-                cid,
+                importUri(
+                    context = context,
+                    uri = uri,
+                    loadingScope = scope,
+                    loadingController = loading,
+                    preferredCardId = req.first,
+                    prefillOnly = prefillOnly,
+                    expectedIssuer = req.second,
+                    expectedLast4 = req.third,
+                ),
+                req.first,
+                req.second,
+                req.third,
             )
         }
     }
-    return { cid ->
+    return { cid, expIssuer, expLast4 ->
         if (false) {
             android.widget.Toast.makeText(
                 context,
@@ -281,7 +304,7 @@ fun rememberPdfImporterForCard(
                 android.widget.Toast.LENGTH_LONG,
             ).show()
         } else {
-            pendingCardId = cid
+            pendingRequest = Triple(cid, expIssuer, expLast4)
             launcher.launch(arrayOf("application/pdf"))
         }
     }
@@ -297,6 +320,8 @@ suspend fun importUri(
     loadingController: StatementLoadingController? = null,
     preferredCardId: Long? = null,
     prefillOnly: Boolean = false,
+    expectedIssuer: String? = null,
+    expectedLast4: String? = null,
 ): StatementSync.Outcome {
     if (false) {
         return StatementSync.Outcome("error", "Blocked by Complete Data Lockdown. Turn it off in Settings to import PDFs.")
@@ -335,6 +360,8 @@ suspend fun importUri(
             bytes = bytes,
             preferredCardId = preferredCardId,
             prefillOnly = prefillOnly,
+            expectedIssuer = expectedIssuer,
+            expectedLast4 = expectedLast4,
         )
     } catch (t: Throwable) {
         endLoading(false)

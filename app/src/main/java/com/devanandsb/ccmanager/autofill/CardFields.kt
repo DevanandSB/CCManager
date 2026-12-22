@@ -188,7 +188,6 @@ object CardFields {
             Role.EXPIRY -> if (mm == null || yy == null) "" else if ((f.maxLength ?: 5) >= 7) "$mm/20$yy" else "$mm/$yy"
             Role.MONTH -> mm.orEmpty()
             Role.YEAR -> yy?.let { if ((f.maxLength ?: 4) == 2) it else "20$it" }.orEmpty()
-            else -> ""
         }
         if (text.isBlank()) return null
         if (!f.isList) return AutofillValue.forText(text)

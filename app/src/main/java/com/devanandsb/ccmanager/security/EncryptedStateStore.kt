@@ -40,7 +40,7 @@ class EncryptedStateStore private constructor(
             if (loaded) return
             val file = storeFile()
             if (file.exists()) {
-                runCatching { loadFromDisk(file) }
+                try { loadFromDisk(file) } catch (_: Exception) {}
             } else if (legacyPrefsName != null) {
                 migrateFromLegacy(legacyPrefsName)
             }
@@ -369,7 +369,7 @@ class EncryptedStateStore private constructor(
         }
 
         fun secureDeleteFile(file: File) {
-            runCatching {
+            try {
                 if (file.isFile) {
                     val len = file.length()
                     if (len in 1L..16L * 1024L * 1024L) {
@@ -386,7 +386,7 @@ class EncryptedStateStore private constructor(
                     }
                     file.delete()
                 }
-            }
+            } catch (_: Exception) {}
         }
 
         private fun deriveSoftwareEnvelopeKey(context: Context, masterKey: SecretKey): ByteArray {
@@ -430,7 +430,7 @@ class EncryptedStateStore private constructor(
         private fun signingSalt(context: Context): ByteArray {
             val md = MessageDigest.getInstance("SHA-256")
             md.update(context.packageName.toByteArray(Charsets.UTF_8))
-            runCatching {
+            try {
                 val pm = context.packageManager
                 val sigs = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                     val info = pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
@@ -439,7 +439,7 @@ class EncryptedStateStore private constructor(
                     pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNATURES).signatures
                 }
                 sigs?.forEach { md.update(it.toByteArray()) }
-            }
+            } catch (_: Exception) {}
             return md.digest()
         }
     }

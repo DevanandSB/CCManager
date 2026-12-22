@@ -90,9 +90,9 @@ object HardwareKeyManager {
     }
 
     fun deleteKey(alias: String = DEFAULT_SIGNING_ALIAS) {
-        runCatching {
+        try {
             KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }.deleteEntry(alias)
-        }
+        } catch (_: Exception) {}
     }
 
     private fun generateEcKeyPair(alias: String, strongBox: Boolean): KeyPair {

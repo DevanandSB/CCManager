@@ -513,6 +513,6 @@ object Notifications {
     }
 
     fun cancelAll(context: Context) {
-        runCatching { NotificationManagerCompat.from(context).cancelAll() }
+        try { NotificationManagerCompat.from(context).cancelAll() } catch (_: Exception) {}
     }
 }

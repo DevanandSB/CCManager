@@ -260,7 +260,7 @@ class MlKitOcrFallbackExtractor(
             } catch (_: Exception) {
                 PdfExtractionOutput.Error("Couldn't read this scanned PDF.")
             } finally {
-                runCatching { pfd?.close() }
+                try { pfd?.close() } catch (_: Exception) {}
                 tempPdfFile?.let { com.devanandsb.ccmanager.security.EncryptedStateStore.secureDeleteFile(it) }
             }
         }
@@ -596,14 +596,14 @@ class MlKitOcrFallbackExtractor(
         }
 
         fun purgeOrphanedTempFiles(context: Context) {
-            runCatching {
+            try {
                 File(context.cacheDir, OCR_TMP_DIR).listFiles()?.forEach {
                     com.devanandsb.ccmanager.security.EncryptedStateStore.secureDeleteFile(it)
                 }
                 context.cacheDir.listFiles { f -> f.name.startsWith("cc_ocr_") && f.name.endsWith(".pdf") }?.forEach {
                     com.devanandsb.ccmanager.security.EncryptedStateStore.secureDeleteFile(it)
                 }
-            }
+            } catch (_: Exception) {}
         }
 
         private val SUMMARY_BOX_KEYWORDS = listOf(

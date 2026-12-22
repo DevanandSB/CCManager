@@ -22,6 +22,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.TextObfuscationMode
+import androidx.compose.foundation.text.input.clearText
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -37,6 +41,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SecureTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -59,8 +64,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
@@ -189,7 +192,6 @@ private fun SoftField(
     label: String,
     placeholder: String? = null,
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
-    visualTransformation: VisualTransformation = VisualTransformation.None,
     trailingIcon: (@Composable () -> Unit)? = null,
     supportingText: (@Composable () -> Unit)? = null,
 ) {
@@ -200,10 +202,35 @@ private fun SoftField(
         placeholder = placeholder?.let { { Text(it) } },
         singleLine = true,
         shape = MaterialTheme.shapes.medium,
-        visualTransformation = visualTransformation,
         keyboardOptions = keyboardOptions,
         trailingIcon = trailingIcon,
         supportingText = supportingText,
+        colors = TextFieldDefaults.colors(
+            focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            focusedIndicatorColor = Color.Transparent,
+            unfocusedIndicatorColor = Color.Transparent,
+        ),
+        modifier = Modifier.fillMaxWidth(),
+    )
+}
+
+@Composable
+private fun SoftSecureField(
+    state: TextFieldState,
+    label: String,
+    placeholder: String? = null,
+    keyboardOptions: KeyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
+    trailingIcon: (@Composable () -> Unit)? = null,
+) {
+    SecureTextField(
+        state = state,
+        label = { Text(label) },
+        placeholder = placeholder?.let { { Text(it) } },
+        shape = MaterialTheme.shapes.medium,
+        textObfuscationMode = TextObfuscationMode.Hidden,
+        keyboardOptions = keyboardOptions,
+        trailingIcon = trailingIcon,
         colors = TextFieldDefaults.colors(
             focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
             unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -293,7 +320,7 @@ private fun Setup(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var user by rememberEncryptedSaveable("mail_user", isAdditional) { "" }
-    var password by remember { mutableStateOf("") }
+    val passwordState = rememberTextFieldState()
     var extra by rememberSaveable { mutableStateOf("") }
     var status by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
@@ -302,7 +329,7 @@ private fun Setup(
     val unknown = banks.filter { it.senders.isEmpty() }
 
     var openedGoogle by rememberSaveable { mutableStateOf(false) }
-    val canConnect = user.contains('@') && password.isNotBlank()
+    val canConnect = user.contains('@') && passwordState.text.isNotBlank()
 
     // Hero privacy banner
     val primary = MaterialTheme.colorScheme.primary
@@ -337,11 +364,11 @@ private fun Setup(
                         android.widget.Toast.makeText(context, "Blocked by Complete Data Lockdown.", android.widget.Toast.LENGTH_SHORT).show()
                     } else {
                         openedGoogle = true
-                        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, "https://myaccount.google.com/apppasswords".toUri())) }
+                        try { context.startActivity(Intent(Intent.ACTION_VIEW, "https://myaccount.google.com/apppasswords".toUri())) } catch (_: Exception) {}
                     }
                 }
             }
-            Step(2, "Sign in with Gmail & App Password", null, reached = openedGoogle || user.isNotBlank() || password.isNotBlank()) {
+            Step(2, "Sign in with Gmail & App Password", null, reached = openedGoogle || user.isNotBlank() || passwordState.text.isNotBlank()) {
                 Column(Modifier.padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedButton(
                         onClick = { onPickGoogleAccount { picked -> user = picked } },
@@ -356,10 +383,10 @@ private fun Setup(
                         user, { user = it.trim() }, "Gmail address",
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email, autoCorrectEnabled = false),
                     )
-                    SoftField(
-                        password, { password = it }, "App password", placeholder = "16 letters",
-                        visualTransformation = PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
+                    SoftSecureField(
+                        state = passwordState,
+                        label = "App password",
+                        placeholder = "16 letters",
                     )
                 }
             }
@@ -440,11 +467,12 @@ private fun Setup(
             scope.launch {
                 busy = true
                 status = "Connecting…"
-                val r = StatementSync.test(context, "imap.gmail.com", 993, user, password)
+                val pw = passwordState.text.toString()
+                val r = StatementSync.test(context, "imap.gmail.com", 993, user, pw)
                 if (r.startsWith("Connected")) {
-                    ledger.saveMailAccount(0, user, password, "imap.gmail.com", 993, extra, 120, null)
+                    ledger.saveMailAccount(0, user, pw, "imap.gmail.com", 993, extra, 120, null)
                     SyncWorker.enable(context)
-                    password = ""
+                    passwordState.clearText()
                     onConnected()
                 }
                 status = r
@@ -610,7 +638,7 @@ private fun AccountEditorRow(
 
     var open by remember { mutableStateOf(false) }
     var user by remember(account.id, account.user) { mutableStateOf(account.user) }
-    var password by remember { mutableStateOf("") }
+    val passwordState = rememberTextFieldState()
     var hasPassword by remember(account.id, account.passwordEnc) { mutableStateOf(account.passwordEnc != null) }
     var changingPassword by remember { mutableStateOf(false) }
     var host by remember(account.id, account.host) { mutableStateOf(account.host) }
@@ -622,7 +650,7 @@ private fun AccountEditorRow(
 
     fun lockAndWipe() {
         open = false
-        password = ""
+        passwordState.clearText()
         changingPassword = false
         status = null
         confirmRemove = false
@@ -704,14 +732,12 @@ private fun AccountEditorRow(
                     TextButton(onClick = { changingPassword = true }) { Text("Change") }
                 }
             } else {
-                SoftField(
-                    password, { password = it },
-                    if (hasPassword) "New app password" else "App password",
+                SoftSecureField(
+                    state = passwordState,
+                    label = if (hasPassword) "New app password" else "App password",
                     placeholder = "16 letters",
-                    visualTransformation = PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
                     trailingIcon = if (hasPassword) {
-                        { TextButton(onClick = { password = ""; changingPassword = false }) { Text("Cancel") } }
+                        { TextButton(onClick = { passwordState.clearText(); changingPassword = false }) { Text("Cancel") } }
                     } else null,
                 )
             }
@@ -732,18 +758,19 @@ private fun AccountEditorRow(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(enabled = !busy && user.contains('@'), shape = CircleShape, onClick = {
                     scope.launch {
+                        val pw = passwordState.text.toString()
                         ledger.saveMailAccount(
                             id = account.id,
                             user = user,
-                            password = password.ifBlank { null },
+                            password = pw.ifBlank { null },
                             host = host,
                             port = account.port,
                             extraSenders = extra,
                             lookbackDays = lookback.toIntOrNull()?.coerceIn(7, 730) ?: 120,
                             profile = null,
                         )
-                        if (password.isNotBlank()) hasPassword = true
-                        password = ""; changingPassword = false; status = "Saved."
+                        if (pw.isNotBlank()) hasPassword = true
+                        passwordState.clearText(); changingPassword = false; status = "Saved."
                     }
                 }) { Text("Save") }
                 OutlinedButton(enabled = !busy, shape = CircleShape, onClick = {
@@ -758,7 +785,7 @@ private fun AccountEditorRow(
                     }
                     scope.launch {
                         busy = true; status = "Connecting…"
-                        val pw = password.ifBlank { MailCrypt.dec(account.passwordEnc).orEmpty() }
+                        val pw = passwordState.text.toString().ifBlank { MailCrypt.dec(account.passwordEnc).orEmpty() }
                         status = StatementSync.test(context, host, account.port, user, pw)
                         busy = false
                     }

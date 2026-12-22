@@ -6,11 +6,15 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.TextObfuscationMode
+import androidx.compose.foundation.text.input.clearText
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedSecureTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -24,7 +28,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.fragment.app.FragmentActivity
 import com.devanandsb.ccmanager.CardsApp
 import com.devanandsb.ccmanager.data.Backup
@@ -104,9 +107,11 @@ fun rememberExportBackup(onSaved: () -> Unit = {}): () -> Unit {
     }
 
     if (exporting) {
-        var pw by remember { mutableStateOf("") }
-        var pw2 by remember { mutableStateOf("") }
-        val valid = pw.length >= 8 && pw == pw2
+        val pwState = rememberTextFieldState()
+        val pw2State = rememberTextFieldState()
+        val pwText = pwState.text
+        val pw2Text = pw2State.text
+        val valid = pwText.length >= 8 && pwText.contentEquals(pw2Text)
         EditSheet(
             title = "Save a backup file",
             note = "Choose a password for the file. You'll need it to restore, and it can't be recovered if you forget it.",
@@ -115,8 +120,8 @@ fun rememberExportBackup(onSaved: () -> Unit = {}): () -> Unit {
             confirmEnabled = valid && !busy,
             onConfirm = {
                 // Take the password out of Compose state now; the char copy is wiped once sealed.
-                val password = pw.toCharArray()
-                pw = ""; pw2 = ""
+                val password = pwText.toString().toCharArray()
+                pwState.clearText(); pw2State.clearText()
                 scope.launch {
                     busy = true
                     val r = runCatching {
@@ -173,8 +178,8 @@ fun rememberExportBackup(onSaved: () -> Unit = {}): () -> Unit {
                 }
             },
         ) {
-            PasswordField("Backup password", pw, error = pw.isNotEmpty() && pw.length < 8, hint = "At least 8 characters") { pw = it }
-            PasswordField("Repeat password", pw2, error = pw2.isNotEmpty() && pw2 != pw, hint = if (pw2.isNotEmpty() && pw2 != pw) "Doesn't match" else null) { pw2 = it }
+            PasswordField("Backup password", pwState, error = pwText.isNotEmpty() && pwText.length < 8, hint = "At least 8 characters")
+            PasswordField("Repeat password", pw2State, error = pw2Text.isNotEmpty() && !pw2Text.contentEquals(pwText), hint = if (pw2Text.isNotEmpty() && !pw2Text.contentEquals(pwText)) "Doesn't match" else null)
             Text(
                 "Includes cards with their numbers and CVVs, statements, transactions, payments, notes and settings. " +
                     "Not included: your Gmail app password.",
@@ -213,16 +218,17 @@ fun rememberRestoreBackup(onRestored: (Int) -> Unit = {}): () -> Unit {
     }
 
     opening?.let { file ->
-        var pw by remember { mutableStateOf("") }
+        val pwState = rememberTextFieldState()
         var error by remember { mutableStateOf<String?>(null) }
+        androidx.compose.runtime.LaunchedEffect(pwState.text.toString()) { error = null }
         EditSheet(
             title = "Restore from backup", note = "Enter the password you chose when exporting.",
             onDismiss = { if (!busy) opening = null },
             confirmLabel = if (busy) "Opening…" else "Open backup",
-            confirmEnabled = pw.isNotEmpty() && !busy,
+            confirmEnabled = pwState.text.isNotEmpty() && !busy,
             onConfirm = {
-                val password = pw.toCharArray()
-                pw = ""
+                val password = pwState.text.toString().toCharArray()
+                pwState.clearText()
                 scope.launch {
                     busy = true
                     val r = withContext(Dispatchers.Default) {
@@ -242,7 +248,7 @@ fun rememberRestoreBackup(onRestored: (Int) -> Unit = {}): () -> Unit {
                 }
             },
         ) {
-            PasswordField("Backup password", pw, error = error != null, hint = error) { pw = it; error = null }
+            PasswordField("Backup password", pwState, error = error != null, hint = error)
         }
     }
 
@@ -307,12 +313,14 @@ fun rememberRestoreBackup(onRestored: (Int) -> Unit = {}): () -> Unit {
 }
 
 @Composable
-private fun PasswordField(label: String, value: String, error: Boolean, hint: String?, onChange: (String) -> Unit) {
-    OutlinedTextField(
-        value, onChange, label = { Text(label) }, singleLine = true, isError = error,
+private fun PasswordField(label: String, state: TextFieldState, error: Boolean, hint: String?) {
+    OutlinedSecureTextField(
+        state = state,
+        label = { Text(label) },
+        isError = error,
         shape = MaterialTheme.shapes.small,
         supportingText = hint?.let { { Text(it) } },
-        visualTransformation = PasswordVisualTransformation(),
+        textObfuscationMode = TextObfuscationMode.Hidden,
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
         modifier = Modifier.fillMaxWidth(),
     )

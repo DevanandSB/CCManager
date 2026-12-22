@@ -86,7 +86,7 @@ class MailClient(
         try {
             return block(store)
         } finally {
-            runCatching { store.close() }
+            try { store.close() } catch (_: Exception) {}
         }
     }
 
@@ -232,7 +232,7 @@ class MailClient(
                 }
                 totalHandled += hits.size
             } finally {
-                runCatching { folder.close(false) }
+                try { folder.close(false) } catch (_: Exception) {}
             }
         }
         totalHandled
