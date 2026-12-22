@@ -22,6 +22,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextObfuscationMode
+import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -626,12 +627,16 @@ fun PasswordsScreen(
         EditSheet(
             title = "Add statement password",
             note = "Every statement password must be linked to a card.",
-            onDismiss = { showAddSheet = false },
+            onDismiss = {
+                passwordState.clearText()
+                showAddSheet = false
+            },
             confirmLabel = "Save password",
             confirmEnabled = passwordState.text.isNotBlank() && selectedCardId != null && allSelectable.isNotEmpty(),
             onConfirm = {
                 val chosen = selectedCardId?.let { cardsById[it] } ?: return@EditSheet
                 val pw = passwordState.text.toString().trim()
+                passwordState.clearText()
                 if (pw.isBlank()) return@EditSheet
                 showAddSheet = false
                 val newEntry = RememberedPdfPassword(

@@ -8,6 +8,7 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,7 +26,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -516,7 +516,7 @@ private fun StatementPage(
         }
 
         // 1) Statement Overview Card (Stitch statement/code.html)
-        item {
+        item(key = "overview_${st.id}", contentType = "overview") {
             VaultCardContainer(
                 shape = MaterialTheme.shapes.extraLarge,
                 contentPadding = PaddingValues(20.dp),
@@ -864,11 +864,15 @@ private fun StatementPage(
                     add(StatementTxnFilter.REFUND to breakdown.refundLines.size)
                     if (breakdown.fees.isNotEmpty()) add(StatementTxnFilter.FEE to breakdown.fees.size)
                 }
-                LazyRow(
-                    contentPadding = PaddingValues(top = 10.dp, bottom = 4.dp),
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(top = 10.dp, bottom = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    items(filterItems, key = { it.first.name }, contentType = { "filter_chip" }) { (f, count) ->
+                    filterItems.forEach { (f, count) ->
                         VaultFilterChip(
                             label = "${f.label} ($count)",
                             selected = filter == f,
@@ -950,16 +954,16 @@ private fun StatementPage(
                     when (filter) {
                         StatementTxnFilter.ALL -> {
                             if (breakdown.spends.isNotEmpty()) {
-                                item { SectionHeader("Purchases", trailing = Money.inr(breakdown.spentPaise, true)) }
+                                item(key = "hdr-spend-${st.id}", contentType = "section_header") { SectionHeader("Purchases", trailing = Money.inr(breakdown.spentPaise, true)) }
                                 spendsByCat.forEach { (catId, l) ->
                                     val c = catId?.let { catById[it] }
-                                    item(key = "c${st.id}-$catId") {
+                                    item(key = "c${st.id}-$catId", contentType = "category_header") {
                                         Row(Modifier.fillMaxWidth().padding(start = 6.dp, end = 6.dp, top = 12.dp, bottom = 6.dp)) {
                                             Text(c?.name ?: "Other", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
                                             Text(Money.inr(l.sumOf { it.amountPaise }, true), style = MaterialTheme.typography.labelLarge.tabular, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                         }
                                     }
-                                    item(key = "p${st.id}-$catId") {
+                                    item(key = "p${st.id}-$catId", contentType = "txn_group") {
                                         Panel(padded = false) {
                                             l.forEachIndexed { idx, t ->
                                                 if (idx > 0) RowDivider()
@@ -970,8 +974,8 @@ private fun StatementPage(
                                 }
                             }
                             if (breakdown.fees.isNotEmpty()) {
-                                item { SectionHeader("Bank fees & interest", trailing = Money.inr(breakdown.feesPaise, true), color = Danger) }
-                                item(key = "fees-${st.id}") {
+                                item(key = "hdr-fees-${st.id}", contentType = "section_header") { SectionHeader("Bank fees & interest", trailing = Money.inr(breakdown.feesPaise, true), color = Danger) }
+                                item(key = "fees-${st.id}", contentType = "txn_group") {
                                     Panel(padded = false) {
                                         breakdown.fees.forEachIndexed { idx, t ->
                                             if (idx > 0) RowDivider()
@@ -981,8 +985,8 @@ private fun StatementPage(
                                 }
                             }
                             if (breakdown.paymentLines.isNotEmpty()) {
-                                item { SectionHeader("Payments received", trailing = Money.inr(breakdown.paidInStatementPaise, true), color = Good) }
-                                item(key = "pay-${st.id}") {
+                                item(key = "hdr-pay-${st.id}", contentType = "section_header") { SectionHeader("Payments received", trailing = Money.inr(breakdown.paidInStatementPaise, true), color = Good) }
+                                item(key = "pay-${st.id}", contentType = "txn_group") {
                                     Panel(padded = false) {
                                         breakdown.paymentLines.forEachIndexed { idx, t ->
                                             if (idx > 0) RowDivider()
@@ -992,8 +996,8 @@ private fun StatementPage(
                                 }
                             }
                             if (breakdown.refundLines.isNotEmpty()) {
-                                item { SectionHeader("Refunds", trailing = Money.inr(breakdown.refundPaise, true), color = Good) }
-                                item(key = "ref-${st.id}") {
+                                item(key = "hdr-ref-${st.id}", contentType = "section_header") { SectionHeader("Refunds", trailing = Money.inr(breakdown.refundPaise, true), color = Good) }
+                                item(key = "ref-${st.id}", contentType = "txn_group") {
                                     Panel(padded = false) {
                                         breakdown.refundLines.forEachIndexed { idx, t ->
                                             if (idx > 0) RowDivider()
@@ -1004,8 +1008,8 @@ private fun StatementPage(
                             }
                             val otherCredits = breakdown.cashbackLines + breakdown.otherCreditLines
                             if (otherCredits.isNotEmpty()) {
-                                item { SectionHeader("Other credits", trailing = Money.inr(otherCredits.sumOf { it.amountPaise }, true), color = Good) }
-                                item(key = "ocr-${st.id}") {
+                                item(key = "hdr-ocr-${st.id}", contentType = "section_header") { SectionHeader("Other credits", trailing = Money.inr(otherCredits.sumOf { it.amountPaise }, true), color = Good) }
+                                item(key = "ocr-${st.id}", contentType = "txn_group") {
                                     Panel(padded = false) {
                                         otherCredits.forEachIndexed { idx, t ->
                                             if (idx > 0) RowDivider()
@@ -1016,8 +1020,8 @@ private fun StatementPage(
                             }
                         }
                         StatementTxnFilter.SPEND -> {
-                            item { SectionHeader("Purchases", trailing = Money.inr(breakdown.spentPaise, true)) }
-                            item(key = "f-spend-${st.id}") {
+                            item(key = "hdr-f-spend-${st.id}", contentType = "section_header") { SectionHeader("Purchases", trailing = Money.inr(breakdown.spentPaise, true)) }
+                            item(key = "f-spend-${st.id}", contentType = "txn_group") {
                                 Panel(padded = false) {
                                     filteredLines.forEachIndexed { idx, t ->
                                         if (idx > 0) RowDivider()
@@ -1027,8 +1031,8 @@ private fun StatementPage(
                             }
                         }
                         StatementTxnFilter.PAID -> {
-                            item { SectionHeader("Payments in statement", trailing = Money.inr(breakdown.paidInStatementPaise, true), color = Good) }
-                            item(key = "f-paid-${st.id}") {
+                            item(key = "hdr-f-paid-${st.id}", contentType = "section_header") { SectionHeader("Payments in statement", trailing = Money.inr(breakdown.paidInStatementPaise, true), color = Good) }
+                            item(key = "f-paid-${st.id}", contentType = "txn_group") {
                                 Panel(padded = false) {
                                     filteredLines.forEachIndexed { idx, t ->
                                         if (idx > 0) RowDivider()
@@ -1038,8 +1042,8 @@ private fun StatementPage(
                             }
                         }
                         StatementTxnFilter.REFUND -> {
-                            item { SectionHeader("Refunds", trailing = Money.inr(breakdown.refundPaise, true), color = Good) }
-                            item(key = "f-ref-${st.id}") {
+                            item(key = "hdr-f-ref-${st.id}", contentType = "section_header") { SectionHeader("Refunds", trailing = Money.inr(breakdown.refundPaise, true), color = Good) }
+                            item(key = "f-ref-${st.id}", contentType = "txn_group") {
                                 Panel(padded = false) {
                                     filteredLines.forEachIndexed { idx, t ->
                                         if (idx > 0) RowDivider()
@@ -1049,8 +1053,8 @@ private fun StatementPage(
                             }
                         }
                         StatementTxnFilter.FEE -> {
-                            item { SectionHeader("Bank fees & interest", trailing = Money.inr(breakdown.feesPaise, true), color = Danger) }
-                            item(key = "f-fee-${st.id}") {
+                            item(key = "hdr-f-fee-${st.id}", contentType = "section_header") { SectionHeader("Bank fees & interest", trailing = Money.inr(breakdown.feesPaise, true), color = Danger) }
+                            item(key = "f-fee-${st.id}", contentType = "txn_group") {
                                 Panel(padded = false) {
                                     filteredLines.forEachIndexed { idx, t ->
                                         if (idx > 0) RowDivider()

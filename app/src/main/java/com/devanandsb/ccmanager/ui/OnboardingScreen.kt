@@ -186,7 +186,7 @@ fun OnboardingScreen(
                     ) {
                         repeat(PAGES) { idx ->
                             val reached = idx <= pager.currentPage
-                            val fill by animateFloatAsState(
+                            val fillState = animateFloatAsState(
                                 if (reached) 1f else 0f,
                                 spring(stiffness = Spring.StiffnessLow),
                                 label = "seg$idx",
@@ -200,8 +200,11 @@ fun OnboardingScreen(
                             ) {
                                 Box(
                                     Modifier
-                                        .fillMaxHeight()
-                                        .fillMaxWidth(fill)
+                                        .fillMaxSize()
+                                        .graphicsLayer {
+                                            scaleX = fillState.value
+                                            transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 0.5f)
+                                        }
                                         .clip(CircleShape)
                                         .background(primary),
                                 )

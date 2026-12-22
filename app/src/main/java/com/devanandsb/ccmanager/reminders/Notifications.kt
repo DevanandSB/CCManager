@@ -62,7 +62,7 @@ object Notifications {
     }
 
     private fun isDataLockdownActive(context: Context): Boolean =
-        false
+        runCatching { com.devanandsb.ccmanager.CardsApp.from(context).prefs.completeDataLockdown }.getOrDefault(false)
 
     fun showDue(context: Context, cw: CardWithDue, minDuePaise: Long? = null) {
         if (isDataLockdownActive(context)) return

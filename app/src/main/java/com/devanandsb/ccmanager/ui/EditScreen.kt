@@ -19,20 +19,26 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.InputTransformation
 import androidx.compose.foundation.text.input.OutputTransformation
@@ -101,14 +107,17 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -219,14 +228,8 @@ fun EditScreen(
     var leads by rememberSaveable { mutableStateOf(defaultLeads) }
     var reminderHour by rememberSaveable { mutableIntStateOf(resolvedPrefs?.defaultReminderHour ?: 9) }
     var reminderMinute by rememberSaveable { mutableIntStateOf(resolvedPrefs?.defaultReminderMinute ?: 0) }
-    var reminderTimeSelected by rememberSaveable {
-        mutableStateOf(
-            !isNew || (resolvedPrefs?.sameReminderTimeForAll == true && resolvedPrefs.reminderTimeConfigured),
-        )
-    }
-    var applyTimeToAll by rememberSaveable {
-        mutableStateOf(resolvedPrefs?.sameReminderTimeForAll == true)
-    }
+    var useDefaultTime by rememberSaveable { mutableStateOf(true) }
+    var reminderTimeSelected by rememberSaveable { mutableStateOf(true) }
     var notes by rememberEncryptedSaveable("edit_notes", cardId) { "" }
     var art by rememberSaveable { mutableStateOf<String?>(null) }
 
@@ -459,7 +462,7 @@ fun EditScreen(
         if (started || startWith == null) return@LaunchedEffect
         started = true
         val lockdown = runCatching { com.devanandsb.ccmanager.CardsApp.from(appContext).prefs.completeDataLockdown }.getOrDefault(false)
-        if (false) {
+        if (lockdown) {
             android.widget.Toast.makeText(
                 context,
                 "Camera scan and NFC tap are blocked by Complete Data Lockdown.",
@@ -526,6 +529,13 @@ fun EditScreen(
         leads = c.reminderLeads
         reminderHour = c.reminderHour.coerceIn(0, 23)
         reminderMinute = c.reminderMinute.coerceIn(0, 59)
+        val defH = resolvedPrefs?.defaultReminderHour ?: 9
+        val defM = resolvedPrefs?.defaultReminderMinute ?: 0
+        val isCustom = resolvedPrefs != null && (
+            cardId.toString() in resolvedPrefs.customReminderCardIds ||
+                (resolvedPrefs.reminderTimeConfigured && (reminderHour != defH || reminderMinute != defM))
+            )
+        useDefaultTime = !isCustom
         reminderTimeSelected = true
         notes = c.notes; original = c.createdAt; art = c.art
         baselineIssuer = c.issuer
@@ -634,15 +644,13 @@ fun EditScreen(
             else Vault.encrypt(resolvedId, draft, requireAuth = requireAuth)
         }
         resolvedPrefs?.let { p ->
-            p.reminderTimeConfigured = true
-            if (applyTimeToAll) {
-                p.defaultReminderHour = card.reminderHour
-                p.defaultReminderMinute = card.reminderMinute
-                p.sameReminderTimeForAll = true
-                repo.applyReminderTimeToAll(card.reminderHour, card.reminderMinute)
+            val current = p.customReminderCardIds.toMutableSet()
+            if (useDefaultTime) {
+                current.remove(savedId.toString())
             } else {
-                p.sameReminderTimeForAll = false
+                current.add(savedId.toString())
             }
+            p.customReminderCardIds = current
         }
         setPostSpendPaise(appContext, savedId, savedPostSpendP)
         number = ""
@@ -729,7 +737,7 @@ fun EditScreen(
             if (offset == null || offset !in 0..60) put("dueOffset", "Invalid due date offset")
             if (limitP == null) put("limit", "Not a valid amount")
             if (knowBillingDetails && hasPending && pendingAmount.isNotBlank() && pendingP == null) put("pendingAmount", "Not a valid amount")
-            if (Billing.parseLeads(leads).isNotEmpty() && !reminderTimeSelected) {
+            if (Billing.parseLeads(leads).isNotEmpty() && !useDefaultTime && !reminderTimeSelected) {
                 put("reminderTime", "Select your notification time")
             }
         }
@@ -761,8 +769,8 @@ fun EditScreen(
             dueOffsetDays = offset!!,
             color = Issuers.byName(issuer).color,
             reminderLeads = Billing.parseLeads(leads).joinToString(","),
-            reminderHour = reminderHour.coerceIn(0, 23),
-            reminderMinute = reminderMinute.coerceIn(0, 59),
+            reminderHour = (if (useDefaultTime) (resolvedPrefs?.defaultReminderHour ?: 9) else reminderHour).coerceIn(0, 23),
+            reminderMinute = (if (useDefaultTime) (resolvedPrefs?.defaultReminderMinute ?: 0) else reminderMinute).coerceIn(0, 59),
             notes = notes.trim(),
             createdAt = original ?: System.currentTimeMillis(),
             kind = CardKind.CREDIT,
@@ -832,7 +840,7 @@ fun EditScreen(
 
     fun snapshot() = listOf(
         manualLast4Mode, nickname, issuer, network, last4, limit, knowBillingDetails, hasPending, pendingAmount, pendingPaymentStatus,
-        statementDay, dueOffset, billingSet, leads, reminderHour, reminderMinute, reminderTimeSelected, applyTimeToAll, notes, art.orEmpty(),
+        statementDay, dueOffset, billingSet, leads, reminderHour, reminderMinute, useDefaultTime, reminderTimeSelected, notes, art.orEmpty(),
     ).joinToString("\u0000")
     var baselineSealed by rememberEncryptedSaveable("edit_baseline", cardId) { "" }
     val baseline = baselineSealed.takeIf { it.isNotEmpty() }
@@ -949,14 +957,22 @@ fun EditScreen(
     if (showBank) BankSheet(issuer, onSelect = { issuerManual = true; changeIssuer(it) }, onDismiss = { showBank = false })
 
     val isDark = LocalIsDark.current
+    val focusManager = LocalFocusManager.current
     val matched = CardArts.match(issuer, nickname)
     val chosen = CardArts.byId(art)
     val shownArt = when (art) { null -> matched; BANK_COLOURS -> null; else -> chosen }
+    val useThemeDefault = shownArt == null && art != BANK_COLOURS
     val previewColor = Issuers.byName(issuer).color
-    val ambientColor = remember(shownArt, previewColor) {
-        Color(shownArt?.accent?.firstOrNull() ?: shownArt?.colors?.firstOrNull() ?: previewColor)
+    val themePrimary = MaterialTheme.colorScheme.primary
+    val ambientColor = remember(shownArt, previewColor, useThemeDefault, themePrimary) {
+        if (useThemeDefault) themePrimary
+        else Color(shownArt?.accent?.firstOrNull() ?: shownArt?.colors?.firstOrNull() ?: previewColor)
     }
-    val previewInk = if (shownArt != null) (if (shownArt.light) Color(0xFF15171C) else Color.White) else cardInk(previewColor)
+    val previewInk = when {
+        useThemeDefault -> if (isDark) Color.White else MaterialTheme.colorScheme.onSurface
+        shownArt != null -> if (shownArt.light) Color(0xFF15171C) else Color.White
+        else -> cardInk(previewColor)
+    }
     val previewL4 = if (!manualLast4Mode && digits.length >= 12) digits.takeLast(4) else last4.ifBlank { "••••" }
     val fieldColors = editFieldColors()
 
@@ -1015,14 +1031,17 @@ fun EditScreen(
                         Row(
                             Modifier
                                 .fillMaxWidth()
-                                .navigationBarsPadding()
+                                .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
                                 .padding(horizontal = Gutter, vertical = 12.dp),
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             if (currentStep > 1) {
                                 OutlinedButton(
-                                    onClick = { currentStep = (currentStep - 1).coerceAtLeast(1) },
+                                    onClick = {
+                                        focusManager.clearFocus()
+                                        currentStep = (currentStep - 1).coerceAtLeast(1)
+                                    },
                                     shape = CircleShape,
                                     modifier = Modifier.height(48.dp),
                                 ) {
@@ -1031,6 +1050,7 @@ fun EditScreen(
                             }
                             Button(
                                 onClick = {
+                                    focusManager.clearFocus()
                                     if (currentStep < 3) {
                                         currentStep++
                                     } else {
@@ -1074,7 +1094,6 @@ fun EditScreen(
                     .fillMaxSize()
                     .padding(pad)
                     .consumeWindowInsets(pad)
-                    .imePadding()
                     .verticalScroll(scroll)
                     .padding(horizontal = Gutter)
                     .padding(top = 14.dp, bottom = 24.dp),
@@ -1139,13 +1158,14 @@ fun EditScreen(
                             shownArt = shownArt,
                             previewColor = previewColor,
                             previewInk = previewInk,
+                            useThemeDefault = useThemeDefault,
                             onClickDesign = { showDesign = true },
                         )
 
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             CaptureActionTile(Icons.Outlined.PhotoCamera, "Scan", Modifier.weight(1f)) {
                                 val lockdown = runCatching { com.devanandsb.ccmanager.CardsApp.from(appContext).prefs.completeDataLockdown }.getOrDefault(false)
-                                if (false) {
+                                if (lockdown) {
                                     android.widget.Toast.makeText(context, "Camera scan is blocked by Complete Data Lockdown.", android.widget.Toast.LENGTH_LONG).show()
                                 } else {
                                     scanning = true
@@ -1153,7 +1173,7 @@ fun EditScreen(
                             }
                             if (canTap) CaptureActionTile(Icons.Outlined.Contactless, "NFC Tap", Modifier.weight(1f)) {
                                 val lockdown = runCatching { com.devanandsb.ccmanager.CardsApp.from(appContext).prefs.completeDataLockdown }.getOrDefault(false)
-                                if (false) {
+                                if (lockdown) {
                                     android.widget.Toast.makeText(context, "NFC tap is blocked by Complete Data Lockdown.", android.widget.Toast.LENGTH_LONG).show()
                                 } else {
                                     tapping = true
@@ -1209,29 +1229,7 @@ fun EditScreen(
                         // Section 1: Card Details
                         VaultCardContainer {
                             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                Row(
-                                    Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    SectionEyebrow("Card identity")
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                    ) {
-                                        Icon(
-                                            if (manualLast4Mode) Icons.Outlined.Shield else Icons.Outlined.Lock,
-                                            null,
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(13.dp),
-                                        )
-                                        Text(
-                                            if (manualLast4Mode) "Privacy only" else "Locked on your phone",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.primary,
-                                        )
-                                    }
-                                }
+                                SectionEyebrow("Card identity")
 
                                 CardEntryModeSelector(
                                     last4Only = manualLast4Mode,
@@ -1302,7 +1300,7 @@ fun EditScreen(
                                         supportingText = (errors["number"] ?: numberWarning)?.let { { Text(it) } },
                                         inputTransformation = remember(maxNumDigits) { digitsOnlyInputTransformation(maxNumDigits) },
                                         outputTransformation = remember(isAmex) { cardNumberOutputTransformation(isAmex) },
-                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, autoCorrectEnabled = false),
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, autoCorrectEnabled = false, imeAction = ImeAction.Next),
                                         modifier = Modifier.fillMaxWidth(),
                                     )
                                 } else {
@@ -1324,7 +1322,7 @@ fun EditScreen(
                                         isError = errors["last4"] != null,
                                         supportingText = (errors["last4"] ?: "Enough to track bills, statements & reminders")
                                             .let { msg -> { Text(msg) } },
-                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, autoCorrectEnabled = false),
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, autoCorrectEnabled = false, imeAction = ImeAction.Next),
                                         modifier = Modifier.fillMaxWidth(),
                                     )
                                 }
@@ -1370,7 +1368,7 @@ fun EditScreen(
                                         supportingText = if (!manualLast4Mode) expiryErr?.let { { Text(it) } } else null,
                                         inputTransformation = remember { digitsOnlyInputTransformation(4) },
                                         outputTransformation = ExpirySlashOutputTransformation,
-                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, autoCorrectEnabled = false),
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, autoCorrectEnabled = false, imeAction = ImeAction.Next),
                                         modifier = Modifier.weight(1f),
                                     )
                                     val cvvErr = if (!manualLast4Mode) (errors["cvv"] ?: validateCvv(cvv, network, isSaveCheck = false)) else null
@@ -1412,7 +1410,7 @@ fun EditScreen(
                                         supportingText = if (!manualLast4Mode) cvvErr?.let { { Text(it) } } else null,
                                         inputTransformation = remember(maxCvvDigits) { digitsOnlyInputTransformation(maxCvvDigits) },
                                         textObfuscationMode = TextObfuscationMode.Hidden,
-                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword, autoCorrectEnabled = false),
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword, autoCorrectEnabled = false, imeAction = ImeAction.Next),
                                         modifier = Modifier.weight(1f),
                                     )
                                 }
@@ -1476,6 +1474,13 @@ fun EditScreen(
                                     "Card nickname",
                                     hint = "e.g. $issuer Credit Card",
                                     caps = KeyboardCapitalization.Words,
+                                    imeAction = ImeAction.Next,
+                                    keyboardActions = KeyboardActions(
+                                        onNext = {
+                                            focusManager.clearFocus()
+                                            currentStep = 2
+                                        },
+                                    ),
                                     colors = fieldColors,
                                 )
                             }
@@ -1552,18 +1557,12 @@ fun EditScreen(
                                                 tint = MaterialTheme.colorScheme.primary,
                                                 modifier = Modifier.size(24.dp),
                                             )
-                                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                                Text(
-                                                    "Auto-fill from Statement PDF",
-                                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                                                    color = MaterialTheme.colorScheme.primary,
-                                                )
-                                                Text(
-                                                    "Skip typing dates and limits manually",
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                )
-                                            }
+                                            Text(
+                                                "Auto-fill from Statement PDF",
+                                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                color = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.weight(1f),
+                                            )
                                         }
                                     }
                                 }
@@ -1694,37 +1693,74 @@ fun EditScreen(
                             }
                         }
 
-                        ReminderTimeModeToggle(
-                            applyToAll = applyTimeToAll,
-                            onSelectApplyToAll = { sameAll ->
-                                applyTimeToAll = sameAll
-                                if (sameAll && resolvedPrefs != null && resolvedPrefs.reminderTimeConfigured) {
-                                    reminderHour = resolvedPrefs.defaultReminderHour
-                                    reminderMinute = resolvedPrefs.defaultReminderMinute
+                        val defaultHour = resolvedPrefs?.defaultReminderHour ?: 9
+                        val defaultMinute = resolvedPrefs?.defaultReminderMinute ?: 0
+                        val defaultLabel = com.devanandsb.ccmanager.domain.ReminderTime.format(defaultHour, defaultMinute)
+
+                        VaultCardContainer {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        val next = !useDefaultTime
+                                        useDefaultTime = next
+                                        if (next) {
+                                            reminderHour = defaultHour
+                                            reminderMinute = defaultMinute
+                                            reminderTimeSelected = true
+                                            clear("reminderTime")
+                                        }
+                                    },
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        "Use default notification time",
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                    Text(
+                                        if (useDefaultTime) "$defaultLabel · Change in Settings" else "Custom time enabled for this card",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                Switch(
+                                    checked = useDefaultTime,
+                                    onCheckedChange = { checked ->
+                                        useDefaultTime = checked
+                                        if (checked) {
+                                            reminderHour = defaultHour
+                                            reminderMinute = defaultMinute
+                                            reminderTimeSelected = true
+                                            clear("reminderTime")
+                                        }
+                                    },
+                                )
+                            }
+                        }
+
+                        AnimatedVisibility(visible = !useDefaultTime) {
+                            VaultReminderClock(
+                                hour24 = reminderHour,
+                                minute = reminderMinute,
+                                isSelected = reminderTimeSelected,
+                                onTimeChange = { h, m ->
+                                    reminderHour = h
+                                    reminderMinute = m
                                     reminderTimeSelected = true
                                     clear("reminderTime")
-                                }
-                            },
-                        )
-
-                        VaultReminderClock(
-                            hour24 = reminderHour,
-                            minute = reminderMinute,
-                            isSelected = reminderTimeSelected,
-                            onTimeChange = { h, m ->
-                                reminderHour = h
-                                reminderMinute = m
-                                reminderTimeSelected = true
-                                clear("reminderTime")
-                            },
-                            title = if (applyTimeToAll) "Time for all cards" else "Time for this card",
-                            subtitle = when {
-                                Billing.parseLeads(leads).isEmpty() -> "Select a reminder day above to enable alerts"
-                                applyTimeToAll -> "Applies to every card on save"
-                                else -> "Custom schedule just for this card"
-                            },
-                            errorText = errors["reminderTime"],
-                        )
+                                },
+                                title = "Custom time for this card",
+                                subtitle = if (Billing.parseLeads(leads).isEmpty()) {
+                                    "Select a reminder day above to enable alerts"
+                                } else {
+                                    "Overrides the default time ($defaultLabel)"
+                                },
+                                errorText = errors["reminderTime"],
+                            )
+                        }
                     }
                 }
             }
@@ -1890,26 +1926,60 @@ private fun LiveCardPreviewHero(
     shownArt: CardArt?,
     previewColor: Long,
     previewInk: Color,
+    useThemeDefault: Boolean = false,
     onClickDesign: () -> Unit,
 ) {
+    val isDark = LocalIsDark.current
     val cardShape = RoundedCornerShape(16.dp)
     val dim = previewInk.copy(alpha = if (previewInk == Color.White) 0.75f else 0.68f)
-    val rim = remember(previewInk) {
+    val rim = if (useThemeDefault) {
         Brush.linearGradient(
             listOf(
-                Color.White.copy(alpha = if (previewInk == Color.White) 0.28f else 0.50f),
-                Color.White.copy(alpha = 0.05f),
-                Color.White.copy(alpha = 0.15f),
+                MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.42f else 0.28f),
+                MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDark) 0.25f else 0.35f),
+                MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.20f else 0.16f),
             ),
         )
+    } else {
+        remember(previewInk) {
+            Brush.linearGradient(
+                listOf(
+                    Color.White.copy(alpha = if (previewInk == Color.White) 0.28f else 0.50f),
+                    Color.White.copy(alpha = 0.05f),
+                    Color.White.copy(alpha = 0.15f),
+                ),
+            )
+        }
     }
-    val gloss = remember {
+    val gloss = if (useThemeDefault) {
         Brush.linearGradient(
-            0f to Color.White.copy(alpha = 0.16f),
-            0.45f to Color.White.copy(alpha = 0.02f),
-            1f to Color.Black.copy(alpha = 0.18f),
+            0f to Color.White.copy(alpha = if (isDark) 0.09f else 0.35f),
+            0.45f to Color.Transparent,
+            1f to MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.10f else 0.06f),
         )
+    } else {
+        remember {
+            Brush.linearGradient(
+                0f to Color.White.copy(alpha = 0.16f),
+                0.45f to Color.White.copy(alpha = 0.02f),
+                1f to Color.Black.copy(alpha = 0.18f),
+            )
+        }
     }
+    val themeCardBg = if (useThemeDefault) {
+        val c0 = if (isDark) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.surfaceContainerLowest
+        val c1 = if (isDark) {
+            MaterialTheme.colorScheme.primary.copy(alpha = 0.28f).compositeOver(MaterialTheme.colorScheme.surfaceContainer)
+        } else {
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f)
+        }
+        val c2 = if (isDark) {
+            MaterialTheme.colorScheme.surfaceContainerLowest
+        } else {
+            MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.70f)
+        }
+        Brush.linearGradient(listOf(c0, c1, c2))
+    } else null
     val formattedPan = remember(digits, last4) {
         when {
             digits.length >= 12 -> digits.chunked(4).joinToString(" ")
@@ -1942,12 +2012,13 @@ private fun LiveCardPreviewHero(
         Modifier
             .fillMaxWidth()
             .height(172.dp)
-            .shadow(12.dp, cardShape, ambientColor = Color.Black.copy(alpha = 0.35f), spotColor = Color.Black.copy(alpha = 0.45f))
+            .shadow(12.dp, cardShape, ambientColor = Color.Black.copy(alpha = if (isDark) 0.35f else 0.14f), spotColor = Color.Black.copy(alpha = if (isDark) 0.45f else 0.18f))
             .clip(cardShape)
             .border(1.dp, rim, cardShape)
             .clickable(role = Role.Button, onClickLabel = "Customise card design", onClick = onClickDesign),
     ) {
-        DesignSwatch(shownArt, previewColor, Modifier.matchParentSize())
+        if (themeCardBg != null) Box(Modifier.matchParentSize().background(themeCardBg))
+        else DesignSwatch(shownArt, previewColor, Modifier.matchParentSize())
         Box(Modifier.matchParentSize().background(gloss))
         CappedFontScale {
             Column(
@@ -2122,15 +2193,24 @@ private suspend fun findDuplicate(
     val candidates = repo.allCards().filter { it.id != card.id && it.last4 == card.last4 }.sortedBy { it.archivedAt != null }
     for (c in candidates) {
         val blob = if (full != null) repo.secret(c.id)?.numberEnc else null
-        val theirs = blob?.let { b ->
+        val matchesFull = blob?.let { b ->
             withContext(Dispatchers.IO) {
                 runCatching {
-                    Vault.decrypt(c.id, CardSecret(c.id, b, null, null, null), deviceSecure = secureDevice).number
+                    val draft = Vault.decryptSensitive(c.id, CardSecret(c.id, b, null, null, null), deviceSecure = secureDevice)
+                    try {
+                        val sb = StringBuilder(full?.length ?: 0)
+                        for (ch in draft.number) if (ch.isDigit()) sb.append(ch)
+                        val eq = sb.toString() == full
+                        for (i in 0 until sb.length) sb.setCharAt(i, '\u0000')
+                        eq
+                    } finally {
+                        draft.wipe()
+                    }
                 }.getOrNull()
             }
         }
-        if (theirs != null) {
-            if (theirs.filter(Char::isDigit) == full) return c
+        if (matchesFull != null) {
+            if (matchesFull) return c
             continue
         }
         if (c.issuer == card.issuer && (!networkKnown || c.network == card.network)) return c
@@ -2250,13 +2330,16 @@ private fun ExpandRow(
             )
         },
     )
-    val progress by animateFloatAsState(if (open) 1f else 0f, tween(260, easing = FastOutSlowInEasing), label = "expand")
-    if (open || progress > 0f) {
+    val progressState = animateFloatAsState(if (open) 1f else 0f, tween(260, easing = FastOutSlowInEasing), label = "expand")
+    val showContent by remember(open) {
+        androidx.compose.runtime.derivedStateOf { open || progressState.value > 0f }
+    }
+    if (showContent) {
         Column(
             Modifier.fillMaxWidth().clipToBounds()
                 .layout { measurable, constraints ->
                     val p = measurable.measure(constraints)
-                    val h = (p.height * progress).roundToInt()
+                    val h = (p.height * progressState.value).roundToInt()
                     layout(p.width, h) { p.placeRelative(0, 0) }
                 }
                 .padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
@@ -2312,6 +2395,8 @@ private fun Field(
     info: String? = null,
     prefix: String? = null,
     colors: TextFieldColors = editFieldColors(),
+    imeAction: ImeAction = ImeAction.Default,
+    keyboardActions: KeyboardActions = KeyboardActions.Default,
     trailing: (@Composable () -> Unit)? = null,
 ) {
     OutlinedTextField(
@@ -2327,7 +2412,13 @@ private fun Field(
         colors = colors,
         isError = support != null,
         supportingText = (support ?: info)?.let { { Text(it) } },
-        keyboardOptions = KeyboardOptions(keyboardType = keyboard, capitalization = caps, autoCorrectEnabled = keyboard == KeyboardType.Text),
+        keyboardOptions = KeyboardOptions(
+            keyboardType = keyboard,
+            capitalization = caps,
+            autoCorrectEnabled = keyboard == KeyboardType.Text,
+            imeAction = imeAction,
+        ),
+        keyboardActions = keyboardActions,
         modifier = modifier.fillMaxWidth(),
     )
 }

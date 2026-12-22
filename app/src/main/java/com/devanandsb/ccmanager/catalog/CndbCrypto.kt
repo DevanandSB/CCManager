@@ -87,23 +87,29 @@ object CndbCrypto {
         return cipher.doFinal(blob, NONCE_LEN, blob.size - NONCE_LEN)
     }
 
-    fun inflateZlib(compressed: ByteArray): ByteArray {
+    fun inflateZlib(compressed: ByteArray, maxBytes: Int = 32 * 1024 * 1024): ByteArray {
         val inflater = Inflater()
+        val buf = ByteArray(8192)
         return try {
             inflater.setInput(compressed)
-            val out = ByteArrayOutputStream(compressed.size * 3)
-            val buf = ByteArray(8192)
+            val out = ByteArrayOutputStream(minOf(compressed.size * 3, maxBytes).coerceAtLeast(16))
+            var total = 0L
             while (!inflater.finished()) {
                 val n = inflater.inflate(buf)
                 if (n == 0) {
                     if (inflater.needsInput()) break
                     if (inflater.needsDictionary()) throw IllegalStateException("Unexpected zlib dict")
                 } else {
+                    total += n
+                    if (total > maxBytes) {
+                        throw SecurityException("Compressed catalog payload exceeds maximum uncompressed size")
+                    }
                     out.write(buf, 0, n)
                 }
             }
             out.toByteArray()
         } finally {
+            buf.fill(0)
             inflater.end()
         }
     }
@@ -165,9 +171,12 @@ object CndbCrypto {
         if (version != CNDB_VERSION || flags != FLAG_KEYFILE) {
             throw SecurityException("Unsupported CNDB version=$version flags=$flags")
         }
+        val bodyLen = raw.size - HMAC_LEN
+        if (docCount < 0 || blockCount < 0 || indexCtLen <= 0 || HEADER_SIZE.toLong() + indexCtLen.toLong() > bodyLen.toLong()) {
+            throw SecurityException("Corrupt CNDB header bounds")
+        }
 
         val kMac = hkdfSha512(masterKey, salt, "CNDBv2-FILE-HMAC-SHA512".toByteArray(), 64)
-        val bodyLen = raw.size - HMAC_LEN
         val computedMac = hmacSha512(kMac, raw, 0, bodyLen)
         val storedMac = raw.copyOfRange(bodyLen, raw.size)
         if (!MessageDigest.isEqual(computedMac, storedMac)) {

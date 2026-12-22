@@ -13,8 +13,10 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionLayout
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -97,6 +99,7 @@ class MainActivity : FragmentActivity() {
     private var pendingAdd by mutableStateOf<String?>(null) // from a shortcut: SHORTCUT_ADD, "scan" or "tap"
     private var backgroundedAt = 0L
     private var pickingAccount = false
+    private var pickingAccountAt = 0L
 
     companion object {
         const val ACTION_ADD_CARD = "com.devanandsb.ccmanager.action.ADD_CARD"
@@ -238,7 +241,7 @@ class MainActivity : FragmentActivity() {
                 val importLog by ledger.importLog.collectAsStateWithLifecycle(initialValue = emptyList())
                 val sync by StatementSync.state.collectAsStateWithLifecycle()
                 val runSync: () -> Unit = {
-                    if (false) {
+                    if (app.prefs.completeDataLockdown) {
                         android.widget.Toast.makeText(
                             this@MainActivity,
                             "Complete Data Lockdown is on. Turn it off in Settings to sync.",
@@ -250,12 +253,18 @@ class MainActivity : FragmentActivity() {
                             "Offline-only mode is on. Turn it off in Settings to sync.",
                             android.widget.Toast.LENGTH_SHORT,
                         ).show()
+                    } else if (BuildConfig.OFFLINE_BUILD) {
+                        android.widget.Toast.makeText(
+                            this@MainActivity,
+                            "Offline build: internet permission and email sync are removed.",
+                            android.widget.Toast.LENGTH_SHORT,
+                        ).show()
                     } else {
                         app.scope.launch { StatementSync.run(app) }
                     }
                 }
                 val pickGoogleAccount: ((String) -> Unit) -> Unit = { cb ->
-                    if (false) {
+                    if (app.prefs.completeDataLockdown) {
                         android.widget.Toast.makeText(
                             this@MainActivity,
                             "Blocked by Complete Data Lockdown.",
@@ -263,6 +272,7 @@ class MainActivity : FragmentActivity() {
                         ).show()
                     } else {
                         pickingAccount = true
+                        pickingAccountAt = SystemClock.elapsedRealtime()
                         onGmailPicked = cb
                         @Suppress("DEPRECATION")
                         val intent = android.accounts.AccountManager.newChooseAccountIntent(
@@ -421,10 +431,22 @@ class MainActivity : FragmentActivity() {
                     }
                 }
                 Box(Modifier.fillMaxSize()) {
-                    // Fluid 120Hz iOS quint-out slide + soft parallax fade for screen transitions.
-                    val ease = androidx.compose.runtime.remember { androidx.compose.animation.core.CubicBezierEasing(0.22f, 1f, 0.36f, 1f) }
-                    val slide = androidx.compose.runtime.remember(ease) { androidx.compose.animation.core.tween<androidx.compose.ui.unit.IntOffset>(260, easing = ease) }
-                    val fade = androidx.compose.runtime.remember(ease) { androidx.compose.animation.core.tween<Float>(220, easing = ease) }
+                    // Unified 300ms FastOutSlowInEasing parallax slide synced with SharedCard bounds:
+                    // the top screen glides cleanly at full opacity (zero ghosting on tap-back or
+                    // predictive back gestures), while the screen underneath dims subtly in parallax.
+                    val navSlide = androidx.compose.runtime.remember {
+                        androidx.compose.animation.core.tween<androidx.compose.ui.unit.IntOffset>(
+                            durationMillis = com.devanandsb.ccmanager.ui.NAV_TRANSITION_MS,
+                            easing = com.devanandsb.ccmanager.ui.NavTransitionEasing,
+                        )
+                    }
+                    val navFade = androidx.compose.runtime.remember {
+                        androidx.compose.animation.core.tween<Float>(
+                            durationMillis = com.devanandsb.ccmanager.ui.NAV_TRANSITION_MS,
+                            easing = com.devanandsb.ccmanager.ui.NavTransitionEasing,
+                        )
+                    }
+                    val popBack: () -> Unit = androidx.compose.runtime.remember(nav) { { nav.popBackStack() } }
                     // While locked the screens stay composed (so navigation and screen state survive), but
                     // they're hidden from accessibility, and sheets/dialogs/menus keep out via LocalLocked.
                     androidx.compose.runtime.CompositionLocalProvider(LocalLocked provides locked) {
@@ -434,14 +456,21 @@ class MainActivity : FragmentActivity() {
                     androidx.compose.runtime.CompositionLocalProvider(LocalSharedTransitionScope provides this@SharedTransitionLayout) {
                     NavHost(
                         nav, startDestination = "home",
+                        modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background),
                         enterTransition = {
-                            androidx.compose.animation.slideInHorizontally(slide) { it } + androidx.compose.animation.fadeIn(fade)
+                            androidx.compose.animation.slideInHorizontally(navSlide) { it }
                         },
                         exitTransition = {
-                            androidx.compose.animation.slideOutHorizontally(slide) { -it / 4 } + androidx.compose.animation.fadeOut(fade)
+                            androidx.compose.animation.slideOutHorizontally(navSlide) { -it / 4 } +
+                                androidx.compose.animation.fadeOut(navFade, targetAlpha = 0.88f)
                         },
-                        popEnterTransition = { androidx.compose.animation.slideInHorizontally(slide) { -it / 4 } + androidx.compose.animation.fadeIn(fade) },
-                        popExitTransition = { androidx.compose.animation.slideOutHorizontally(slide) { it } + androidx.compose.animation.fadeOut(fade) },
+                        popEnterTransition = {
+                            androidx.compose.animation.slideInHorizontally(navSlide) { -it / 4 } +
+                                androidx.compose.animation.fadeIn(navFade, initialAlpha = 0.88f)
+                        },
+                        popExitTransition = {
+                            androidx.compose.animation.slideOutHorizontally(navSlide) { it }
+                        },
                     ) {
                         composable("home") {
                             androidx.compose.runtime.CompositionLocalProvider(LocalNavAnimatedScope provides this) {
@@ -480,7 +509,7 @@ class MainActivity : FragmentActivity() {
                                 openUpload = openUpload,
                                 onOpenStatement = { nav.navigate("statement/$it") },
                                 onImport = { importPdfForCard(id) },
-                                onBack = { nav.popBackStack() },
+                                onBack = popBack,
                                 onEdit = { nav.navigate("edit/$id") },
                             )
                             }
@@ -495,7 +524,7 @@ class MainActivity : FragmentActivity() {
                                 statements = statements,
                                 payments = payments,
                                 liveTxns = liveTxns,
-                                onBack = { nav.popBackStack() },
+                                onBack = popBack,
                                 // Replace this statement rather than stacking: back still returns to where you came from.
                                 onOpenStatement = { id -> nav.navigate("statement/$id") { popUpTo("statement/{id}") { inclusive = true } } },
                             )
@@ -526,7 +555,7 @@ class MainActivity : FragmentActivity() {
                                 expectedLast4 = expLast4,
                                 ledger = ledger,
                                 cards = cardModels,
-                                onBack = { nav.popBackStack() },
+                                onBack = popBack,
                                 onAddCard = {
                                     nav.navigate("edit/0") {
                                         popUpTo(uploadUnlockBaseRoute) { inclusive = true }
@@ -551,7 +580,7 @@ class MainActivity : FragmentActivity() {
                                 sync = sync,
                                 onSync = runSync,
                                 onPickGoogleAccount = pickGoogleAccount,
-                                onBack = { nav.popBackStack() },
+                                onBack = popBack,
                             )
                         }
                         // "start" (optional): "scan" or "tap" opens the camera / NFC sheet once the screen is shown (app shortcuts).
@@ -643,7 +672,7 @@ class MainActivity : FragmentActivity() {
                                 onPasswords = { nav.navigate("passwords") },
                                 onBillReminders = { nav.navigate("bill_reminders") },
                                 onStatementParser = { nav.navigate("statement_parser") },
-                                onBack = { nav.popBackStack() },
+                                onBack = popBack,
                                 onArchived = { nav.navigate("archived") },
                                 archivedCount = archived.size,
                                 onLockdownChanged = { completeDataLockdown = it },
@@ -663,7 +692,7 @@ class MainActivity : FragmentActivity() {
                             PasswordsScreen(
                                 ledger = ledger,
                                 cards = cardModels,
-                                onBack = { nav.popBackStack() },
+                                onBack = popBack,
                             )
                         }
                         composable("bill_reminders") {
@@ -674,7 +703,7 @@ class MainActivity : FragmentActivity() {
                             BillRemindersScreen(
                                 sampleCard = sample,
                                 sampleMinDuePaise = sampleStmt?.minDuePaise,
-                                onBack = { nav.popBackStack() },
+                                onBack = popBack,
                             )
                         }
                         composable("archived") {
@@ -683,7 +712,7 @@ class MainActivity : FragmentActivity() {
                                 onOpen = { nav.navigate("card/$it") },
                                 onRestore = { id -> scope.launch { app.repo.setArchived(id, false) } },
                                 onDelete = { id -> scope.launch { app.repo.delete(id) } },
-                                onBack = { nav.popBackStack() },
+                                onBack = popBack,
                             )
                         }
                     }
@@ -913,7 +942,7 @@ class MainActivity : FragmentActivity() {
         // A PDF shared from another app (e.g. a Gmail attachment). Reject untrusted schemes, internal app files,
         // or any external data when Complete Data Lockdown is active.
         if (intent?.action == Intent.ACTION_SEND && intent.type == "application/pdf") {
-            if (false) {
+            if (CardsApp.from(this).prefs.completeDataLockdown) {
                 android.widget.Toast.makeText(
                     this,
                     "Incoming PDF blocked by Complete Data Lockdown.",
@@ -930,7 +959,10 @@ class MainActivity : FragmentActivity() {
 
     private fun isSafeIncomingPdfUri(uri: android.net.Uri): Boolean {
         val scheme = uri.scheme?.lowercase() ?: return false
-        if (scheme == "content") return uri.authority?.startsWith(packageName) != true
+        if (scheme == "content") {
+            val auth = uri.authority ?: return false
+            return auth != packageName && !auth.startsWith("$packageName.")
+        }
         if (scheme == "file") {
             val path = uri.path ?: return false
             val target = runCatching { java.io.File(path).canonicalPath }.getOrNull() ?: return false
@@ -954,11 +986,14 @@ class MainActivity : FragmentActivity() {
         val timeoutSec = app.prefs.lockTimeoutSec
         if (timeoutSec >= 0) {
             val timeoutMs = timeoutSec * 1000L
-            if (backgroundedAt > 0 && !Auth.inProgress && !pickingAccount && SystemClock.elapsedRealtime() - backgroundedAt >= timeoutMs) {
+            val now = SystemClock.elapsedRealtime()
+            val pickerGraceActive = pickingAccount && pickingAccountAt > 0L && (now - pickingAccountAt) < 120_000L
+            if (backgroundedAt > 0 && !Auth.inProgress && !pickerGraceActive && now - backgroundedAt >= timeoutMs) {
                 locked = true
             }
         }
         pickingAccount = false
+        pickingAccountAt = 0L
         backgroundedAt = 0
     }
 

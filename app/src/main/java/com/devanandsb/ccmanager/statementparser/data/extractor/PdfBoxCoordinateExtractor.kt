@@ -2,6 +2,7 @@ package com.devanandsb.ccmanager.statementparser.data.extractor
 
 import android.content.Context
 import android.net.Uri
+import com.devanandsb.ccmanager.security.SecurityGuard
 import com.devanandsb.ccmanager.statementparser.data.cv.PdfVectorGeometryExtractor
 import com.devanandsb.ccmanager.statementparser.data.cv.TinyCvTableDetector
 import com.devanandsb.ccmanager.statementparser.domain.model.PageGeometry
@@ -63,57 +64,64 @@ class PdfBoxCoordinateExtractor(
                 )
             } ?: return@withContext PdfExtractionOutput.Error("Unable to open selected PDF file.")
 
+            var bytes: ByteArray? = null
             try {
-                stream.use { input ->
-                    PDDocument.load(input, password.orEmpty()).use { document ->
-                        val capturedBlocks = mutableListOf<TextBlock>()
-                        val pageGeometries = mutableListOf<PageGeometry>()
-                        val stripper = object : PDFTextStripper() {
-                            private val pagePositions = mutableListOf<TextPosition>()
+                val pdfBytes = stream.use { input ->
+                    SecurityGuard.readBytesBounded(input, 20_000_000, "PDF")
+                }
+                bytes = pdfBytes
+                PDDocument.load(pdfBytes, password.orEmpty()).use { document ->
+                    val capturedBlocks = mutableListOf<TextBlock>()
+                    val pageGeometries = mutableListOf<PageGeometry>()
+                    val stripper = object : PDFTextStripper() {
+                        private val pagePositions = mutableListOf<TextPosition>()
 
-                            init {
-                                sortByPosition = true
-                            }
-
-                            override fun startPage(page: PDPage) {
-                                super.startPage(page)
-                                pagePositions.clear()
-                            }
-
-                            override fun processTextPosition(text: TextPosition) {
-                                super.processTextPosition(text)
-                                val ch = text.unicode ?: return
-                                if (ch.isEmpty()) return
-                                pagePositions += text
-                            }
-
-                            override fun endPage(page: PDPage) {
-                                super.endPage(page)
-                                val geo = PdfVectorGeometryExtractor.extractPageGeometry(page, currentPageNo)
-                                pageGeometries += geo
-                                val rawPageBlocks = buildPageBlocks(currentPageNo, pagePositions)
-                                capturedBlocks += TinyCvTableDetector.assignBlocksToBoxes(rawPageBlocks, geo.boxes)
-                            }
+                        init {
+                            sortByPosition = true
                         }
 
-                        val rawText = stripper.getText(document)
-                        val dedupedBlocks = deduplicateOverlappingBlocks(capturedBlocks)
-                        val rows = groupBlocksIntoRows(dedupedBlocks)
-                        PdfExtractionOutput.Blocks(
-                            blocks = dedupedBlocks,
-                            rows = rows,
-                            rawText = rawText,
-                            pageCount = document.numberOfPages,
-                            pageGeometries = pageGeometries,
-                        )
+                        override fun startPage(page: PDPage) {
+                            super.startPage(page)
+                            pagePositions.clear()
+                        }
+
+                        override fun processTextPosition(text: TextPosition) {
+                            super.processTextPosition(text)
+                            val ch = text.unicode ?: return
+                            if (ch.isEmpty()) return
+                            pagePositions += text
+                        }
+
+                        override fun endPage(page: PDPage) {
+                            super.endPage(page)
+                            val geo = PdfVectorGeometryExtractor.extractPageGeometry(page, currentPageNo)
+                            pageGeometries += geo
+                            val rawPageBlocks = buildPageBlocks(currentPageNo, pagePositions)
+                            capturedBlocks += TinyCvTableDetector.assignBlocksToBoxes(rawPageBlocks, geo.boxes)
+                        }
                     }
+
+                    val rawText = stripper.getText(document)
+                    val dedupedBlocks = deduplicateOverlappingBlocks(capturedBlocks)
+                    val rows = groupBlocksIntoRows(dedupedBlocks)
+                    PdfExtractionOutput.Blocks(
+                        blocks = dedupedBlocks,
+                        rows = rows,
+                        rawText = rawText,
+                        pageCount = document.numberOfPages,
+                        pageGeometries = pageGeometries,
+                    )
                 }
             } catch (_: InvalidPasswordException) {
                 PdfExtractionOutput.PasswordRequired(incorrectAttempt = !password.isNullOrEmpty())
+            } catch (_: SecurityException) {
+                PdfExtractionOutput.Error("PDF file exceeds maximum supported size.")
             } catch (e: OutOfMemoryError) {
                 PdfExtractionOutput.Error("PDF file is too large to process on device.")
             } catch (_: Exception) {
                 PdfExtractionOutput.Error("Couldn't read this PDF file.")
+            } finally {
+                bytes?.fill(0)
             }
         }
 

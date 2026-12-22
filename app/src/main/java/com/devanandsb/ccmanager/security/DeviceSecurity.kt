@@ -7,13 +7,13 @@ import android.os.Build
 import androidx.biometric.BiometricManager
 
 enum class ProtectionLevel {
-    /** Dedicated discrete hardware security chip / StrongBox HSM (Titan M/M2, Knox Vault, SPU). */
+    /** Priority 1: Dedicated discrete hardware security chip / StrongBox HSM (Titan M/M2, Knox Vault, SPU). */
     HARDWARE_CHIP,
 
-    /** Hardware Trusted Execution Environment (ARM TrustZone, Knox TEE, ThinkShield TEE). */
+    /** Priority 2: Hardware Trusted Execution Environment / OEM enclave (Knox TEE, ThinkShield TEE, ARM TrustZone). */
     HARDWARE_TEE,
 
-    /** Software-only Keystore hardened with HKDF-SHA256 + AES-256-GCM multi-layer envelope. */
+    /** Priority 3: Software-only Keystore hardened with per-card HKDF-SHA256 + AES-256-GCM envelope. */
     SOFTWARE,
 }
 
@@ -56,8 +56,8 @@ data class DeviceSecurityProfile(
             providerName = "StrongBox Chip",
             badgeLabel = "Secured by StrongBox",
             levelTag = "Hardware Chip",
-            chipDetail = "StrongBox Security Chip",
-            encryptionSpec = "AES-256-GCM + AAD · SQLCipher 256-bit",
+            chipDetail = "Priority 1: StrongBox Security Chip",
+            encryptionSpec = "Per-Card DEK · StrongBox AES-256-GCM + AAD · SQLCipher 256-bit",
             fileBasedEncryption = true,
             verifiedBootState = "green",
             strongBiometricAvailable = true,
@@ -68,9 +68,11 @@ data class DeviceSecurityProfile(
 }
 
 /**
- * Inspects real hardware Keystore backing (StrongBox chip vs TEE vs Software) and OEM platform
- * security capabilities (Samsung Knox, Google Titan M/M2, Motorola ThinkShield, or best-case
- * hardware TEE / software enclave fallback).
+ * Inspects real hardware Keystore backing using `KeyInfo.securityLevel` (never trusting feature flags alone)
+ * and maps strictly by priority:
+ *   Priority 1: Physical Security Chip (StrongBox KeyMint/Keymaster HSM: Knox Vault, Titan M/M2, Qualcomm SPU).
+ *   Priority 2: Hardware / OEM Security Enclave (TEE: Knox TIMA, Motorola ThinkShield, ARM TrustZone).
+ *   Priority 3: Software Vault fallback (per-card random DEK + HKDF-SHA256 + AES-256-GCM — reported honestly).
  */
 object DeviceSecurity {
     private val PIXEL_TENSOR_HARDWARE = setOf(
@@ -126,16 +128,18 @@ object DeviceSecurity {
     }
 
     private fun detectStaticHardware(context: Context): StaticHardwareInfo {
-        // Ensure the primary database KEK exists so KeyInfo reflects real Keymaster/KeyMint backing.
         try { Keys.getOrCreate(DbKey.ALIAS, requireAuth = false, preferStrongBox = true) } catch (_: Exception) {}
+        val vaultKekLevel = Keys.securityLevelOf(context, Vault.MASTER_KEK_V5_ALIAS)
         val dbKeyLevel = Keys.securityLevelOf(context, DbKey.ALIAS)
         val stateKeyLevel = Keys.securityLevelOf(context, EncryptedStateStore.MASTER_KEY_ALIAS)
 
+        // Reflect the actual Vault KEK backing first if it already exists; otherwise probe DB/State keys.
+        val levels = listOf(vaultKekLevel, dbKeyLevel, stateKeyLevel).filter { it != HardwareSecurityLevel.MISSING }
         val effectiveLevel = when {
-            (dbKeyLevel == HardwareSecurityLevel.STRONGBOX) || (stateKeyLevel == HardwareSecurityLevel.STRONGBOX) ->
-                ProtectionLevel.HARDWARE_CHIP
-            (dbKeyLevel == HardwareSecurityLevel.TEE) || (stateKeyLevel == HardwareSecurityLevel.TEE) ->
-                ProtectionLevel.HARDWARE_TEE
+            levels.isEmpty() -> ProtectionLevel.SOFTWARE
+            vaultKekLevel != HardwareSecurityLevel.MISSING -> levelFromHardware(vaultKekLevel)
+            levels.contains(HardwareSecurityLevel.STRONGBOX) -> ProtectionLevel.HARDWARE_CHIP
+            levels.contains(HardwareSecurityLevel.TEE) -> ProtectionLevel.HARDWARE_TEE
             else -> ProtectionLevel.SOFTWARE
         }
 
@@ -148,21 +152,21 @@ object DeviceSecurity {
         val verifiedBoot = systemProperty("ro.boot.verifiedbootstate").ifBlank { null }
 
         val isSamsung = manufacturer.equals("samsung", ignoreCase = true) || brand.equals("samsung", ignoreCase = true)
+        // Require real Knox/VaultKeeper/TIMA/OneUI signals rather than assuming every Samsung release build has Knox.
         val hasKnoxSignals = isSamsung && (
             hasOneUiField() ||
                 hasFeature(pm, "com.samsung.feature.samsung_experience_mobile") ||
                 hasFeature(pm, "com.samsung.android.knox.knoxsdk") ||
                 systemProperty("ro.config.tima") == "1" ||
                 systemProperty("ro.security.vaultkeeper.feature") == "1" ||
-                systemProperty("ro.security.keystore.keytype").isNotEmpty() ||
-                Build.TAGS?.contains("test-keys") != true
+                systemProperty("ro.security.keystore.keytype").isNotEmpty()
             )
         val isMotorola = manufacturer.equals("motorola", ignoreCase = true) ||
             brand.equals("motorola", ignoreCase = true) ||
             systemProperty("ro.mot.build.customerid").isNotEmpty() ||
             hasFeature(pm, "com.motorola.software.thinkshield")
 
-        val unlockedSupported = Keys.isUnlockedDeviceRequiredSupported("cc_vault_number_v4")
+        val unlockedSupported = Keys.isUnlockedDeviceRequiredSupported(Vault.MASTER_KEK_V5_ALIAS)
 
         return classifyStaticHardware(
             effectiveLevel = effectiveLevel,
@@ -176,6 +180,12 @@ object DeviceSecurity {
             verifiedBootState = verifiedBoot,
             unlockedDeviceRequiredSupported = unlockedSupported,
         )
+    }
+
+    private fun levelFromHardware(hw: HardwareSecurityLevel): ProtectionLevel = when (hw) {
+        HardwareSecurityLevel.STRONGBOX -> ProtectionLevel.HARDWARE_CHIP
+        HardwareSecurityLevel.TEE -> ProtectionLevel.HARDWARE_TEE
+        else -> ProtectionLevel.SOFTWARE
     }
 
     internal fun classify(
@@ -250,18 +260,18 @@ object DeviceSecurity {
         }
 
         val encSpec = when (effectiveLevel) {
-            ProtectionLevel.HARDWARE_CHIP -> "StrongBox AES-256-GCM + AAD · SQLCipher 256-bit"
-            ProtectionLevel.HARDWARE_TEE -> "TEE AES-256-GCM + AAD · SQLCipher 256-bit"
-            ProtectionLevel.SOFTWARE -> "AES-256-GCM + HKDF-SHA256 Envelope · SQLCipher 256-bit"
+            ProtectionLevel.HARDWARE_CHIP -> "Per-Card DEK · StrongBox AES-256-GCM + AAD · SQLCipher 256-bit"
+            ProtectionLevel.HARDWARE_TEE -> "Per-Card DEK · TEE AES-256-GCM + AAD · SQLCipher 256-bit"
+            ProtectionLevel.SOFTWARE -> "Per-Card DEK · Software AES-256-GCM + HKDF-SHA256 · SQLCipher 256-bit"
         }
 
         return when {
             isSamsung && hasKnoxSignals -> {
                 val badge = if (effectiveLevel == ProtectionLevel.HARDWARE_CHIP) "Secured by Knox Vault" else "Secured by Knox"
                 val detail = when (effectiveLevel) {
-                    ProtectionLevel.HARDWARE_CHIP -> "Samsung Knox Vault (StrongBox HSM)"
-                    ProtectionLevel.HARDWARE_TEE -> "Samsung Knox (Hardware TEE · TIMA)"
-                    ProtectionLevel.SOFTWARE -> "Samsung Knox (Software Vault + HKDF)"
+                    ProtectionLevel.HARDWARE_CHIP -> "Priority 1: Samsung Knox Vault (StrongBox HSM)"
+                    ProtectionLevel.HARDWARE_TEE -> "Priority 2: Samsung Knox (Hardware TEE · TIMA)"
+                    ProtectionLevel.SOFTWARE -> "Priority 3: Software Vault (No hardware chip detected)"
                 }
                 StaticHardwareInfo(
                     level = effectiveLevel,
@@ -287,7 +297,7 @@ object DeviceSecurity {
                     providerName = "Google $titanGen",
                     badgeLabel = "Secured by Google Titan",
                     levelTag = levelTag,
-                    chipDetail = "Google $titanGen Security Chip (StrongBox)",
+                    chipDetail = "Priority 1: Google $titanGen Security Chip (StrongBox)",
                     encryptionSpec = encSpec,
                     verifiedBootState = verifiedBootState,
                     unlockedDeviceRequiredSupported = unlockedDeviceRequiredSupported,
@@ -302,9 +312,9 @@ object DeviceSecurity {
                     badgeLabel = "Secured by ThinkShield",
                     levelTag = levelTag,
                     chipDetail = when (effectiveLevel) {
-                        ProtectionLevel.HARDWARE_CHIP -> "Motorola ThinkShield (StrongBox HSM)"
-                        ProtectionLevel.HARDWARE_TEE -> "Motorola ThinkShield (Hardware TEE)"
-                        ProtectionLevel.SOFTWARE -> "Motorola ThinkShield (Software Vault)"
+                        ProtectionLevel.HARDWARE_CHIP -> "Priority 1: Motorola ThinkShield (StrongBox HSM)"
+                        ProtectionLevel.HARDWARE_TEE -> "Priority 2: Motorola ThinkShield (Hardware TEE)"
+                        ProtectionLevel.SOFTWARE -> "Priority 3: ThinkShield Software Vault (HKDF Envelope)"
                     },
                     encryptionSpec = encSpec,
                     verifiedBootState = verifiedBootState,
@@ -314,8 +324,8 @@ object DeviceSecurity {
 
             effectiveLevel == ProtectionLevel.HARDWARE_CHIP -> {
                 val (socLabel, badge) = when {
-                    isQualcomm -> "Qualcomm SPU · StrongBox" to "Secured by Qualcomm Security Chip"
-                    isMediaTek -> "MediaTek StrongBox HSM" to "Secured by MediaTek Security Chip"
+                    isQualcomm -> "Qualcomm SPU · StrongBox" to "Secured by StrongBox"
+                    isMediaTek -> "MediaTek StrongBox HSM" to "Secured by StrongBox"
                     else -> "StrongBox Security Chip" to "Secured by StrongBox"
                 }
                 StaticHardwareInfo(
@@ -324,7 +334,7 @@ object DeviceSecurity {
                     providerName = "StrongBox Chip",
                     badgeLabel = badge,
                     levelTag = levelTag,
-                    chipDetail = "$socLabel (Discrete Hardware Chip)",
+                    chipDetail = "Priority 1: $socLabel (Discrete Hardware Chip)",
                     encryptionSpec = encSpec,
                     verifiedBootState = verifiedBootState,
                     unlockedDeviceRequiredSupported = unlockedDeviceRequiredSupported,
@@ -332,18 +342,18 @@ object DeviceSecurity {
             }
 
             effectiveLevel == ProtectionLevel.HARDWARE_TEE -> {
-                val (socLabel, badge) = when {
-                    isQualcomm -> "Qualcomm Snapdragon TrustZone TEE" to "Secured by Qualcomm Security Chip"
-                    isMediaTek -> "MediaTek TrustZone TEE" to "Secured by MediaTek Security Chip"
-                    else -> "ARM TrustZone / Keymaster Hardware TEE" to "Secured by Hardware TEE"
+                val socLabel = when {
+                    isQualcomm -> "Qualcomm Snapdragon TrustZone TEE"
+                    isMediaTek -> "MediaTek TrustZone TEE"
+                    else -> "ARM TrustZone / Keymaster Hardware TEE"
                 }
                 StaticHardwareInfo(
                     level = effectiveLevel,
                     vendor = SecurityVendor.HARDWARE_TEE,
                     providerName = "Hardware TEE",
-                    badgeLabel = badge,
+                    badgeLabel = "Secured by Hardware TEE",
                     levelTag = levelTag,
-                    chipDetail = socLabel,
+                    chipDetail = "Priority 2: $socLabel",
                     encryptionSpec = encSpec,
                     verifiedBootState = verifiedBootState,
                     unlockedDeviceRequiredSupported = unlockedDeviceRequiredSupported,
@@ -351,18 +361,14 @@ object DeviceSecurity {
             }
 
             else -> {
-                val badge = when {
-                    isQualcomm -> "Secured by Qualcomm Security Chip"
-                    isMediaTek -> "Secured by MediaTek Security Chip"
-                    else -> "Secured by Software Vault"
-                }
+                // Never misrepresent a software-only Keystore as a hardware chip.
                 StaticHardwareInfo(
                     level = ProtectionLevel.SOFTWARE,
                     vendor = SecurityVendor.SOFTWARE_VAULT,
                     providerName = "Software Vault",
-                    badgeLabel = badge,
+                    badgeLabel = "Secured by Software Vault",
                     levelTag = levelTag,
-                    chipDetail = "Best-Case Software Enclave (AES-256-GCM + HKDF-SHA256)",
+                    chipDetail = "Priority 3: Software Enclave (No StrongBox or TEE detected — AES-256-GCM + HKDF-SHA256)",
                     encryptionSpec = encSpec,
                     verifiedBootState = verifiedBootState,
                     unlockedDeviceRequiredSupported = unlockedDeviceRequiredSupported,

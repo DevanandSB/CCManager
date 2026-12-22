@@ -62,7 +62,7 @@ fun ArchivedScreen(
             Modifier.fillMaxSize().padding(pad),
             contentPadding = PaddingValues(start = Gutter, end = Gutter, top = 12.dp, bottom = 32.dp),
         ) {
-            if (cards.isEmpty()) item {
+            if (cards.isEmpty()) item(key = "empty", contentType = "empty") {
                 VaultCardContainer(
                     shape = MaterialTheme.shapes.extraLarge,
                     contentPadding = PaddingValues(horizontal = 24.dp, vertical = 32.dp),

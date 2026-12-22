@@ -87,26 +87,6 @@ fun PendingBillsLayout(
     }
 
     Column(Modifier.fillMaxWidth()) {
-        // Carousel Header
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .padding(start = Gutter, end = Gutter, top = 8.dp, bottom = 14.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                "YOUR ${cards.size} CARDS",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Text(
-                "Swipe →",
-                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                color = MaterialTheme.colorScheme.primary
-            )
-        }
-
         // Tag Filters
         if (availableTags.isNotEmpty()) {
             Row(
@@ -160,6 +140,7 @@ fun PendingBillsLayout(
                         totalCardsCount = cards.size,
                         modifier = Modifier
                             .fillMaxWidth()
+                            .sharedCard(cw.card.id)
                             .combinedClickable(
                                 onClickLabel = "Open card",
                                 onLongClickLabel = "Card actions",

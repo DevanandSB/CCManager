@@ -19,15 +19,25 @@ data class SecurityReport(
     val integrityWarning: String?,
     val runtimeIntegrity: RuntimeIntegrityReport,
     val deviceSecurity: DeviceSecurityProfile,
+    val stateCorruptionDetected: Boolean = false,
 ) {
     val fullyProtected: Boolean
-        get() = deviceLockEnabled && appLockEnabled && hardwareBacked && unlockedDeviceRequired && integrityWarning == null
+        get() = deviceLockEnabled &&
+            appLockEnabled &&
+            hardwareBacked &&
+            unlockedDeviceRequired &&
+            integrityWarning == null &&
+            !stateCorruptionDetected
 }
 
 object SecurityAudit {
     fun inspect(context: Context, prefs: Prefs, connectedMailCount: Int): SecurityReport {
         val profile = DeviceSecurity.inspect(context)
         val runtime = SecurityGuard.inspectRuntime(context)
+        val stateCorrupted = EncryptedStateStore.anyCorruptionDetected
+        val warning = runtime.primaryWarning ?: if (stateCorrupted) {
+            "Encrypted app settings failed integrity verification and may have been altered."
+        } else null
 
         return SecurityReport(
             deviceLockEnabled = profile.deviceLockEnabled,
@@ -38,9 +48,10 @@ object SecurityAudit {
             strongBiometricReady = profile.strongBiometricAvailable,
             hardwareBacked = profile.isHardwareBacked,
             unlockedDeviceRequired = profile.unlockedDeviceRequiredSupported,
-            integrityWarning = runtime.primaryWarning,
+            integrityWarning = warning,
             runtimeIntegrity = runtime,
             deviceSecurity = profile,
+            stateCorruptionDetected = stateCorrupted,
         )
     }
 }

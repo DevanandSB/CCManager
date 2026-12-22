@@ -31,6 +31,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
@@ -53,7 +54,7 @@ fun FlipCard(
     cw: CardWithDue,
     revealed: SecretDraft?,
     stored: StoredFields,
-    progress: Float,
+    progressProvider: () -> Float,
     onCopy: (label: String, value: String) -> Unit,
     modifier: Modifier = Modifier,
     totalCardsCount: Int = 2,
@@ -71,7 +72,7 @@ fun FlipCard(
         },
     ) {
         if (showFront) CardFace(cw, totalCardsCount = totalCardsCount)
-        else Box(Modifier.graphicsLayer { rotationY = 180f }) { CardBack(cw, shown, stored, progress, onCopy) }
+        else Box(Modifier.graphicsLayer { rotationY = 180f }) { CardBack(cw, shown, stored, progressProvider, onCopy) }
     }
 }
 
@@ -104,12 +105,12 @@ fun LandingFlip(cw: CardWithDue, p: FlipBack.Pending, modifier: Modifier = Modif
         },
     ) {
         if (showFront) CardFace(cw, ownShadow = false, totalCardsCount = totalCardsCount)
-        else Box(Modifier.graphicsLayer { rotationY = 180f }) { CardBack(cw, p.shown, p.stored, 0f) { _, _ -> } }
+        else Box(Modifier.graphicsLayer { rotationY = 180f }) { CardBack(cw, p.shown, p.stored, { 0f }) { _, _ -> } }
     }
 }
 
 @Composable
-private fun CardBack(cw: CardWithDue, s: SecretDraft?, stored: StoredFields, progress: Float, onCopy: (String, String) -> Unit) {
+private fun CardBack(cw: CardWithDue, s: SecretDraft?, stored: StoredFields, progressProvider: () -> Float, onCopy: (String, String) -> Unit) {
     val c = cw.card
     val ink = remember(c.color, c.art, c.issuer, c.nickname) { cardInkFor(c) }
     val rim = remember(ink) {
@@ -157,8 +158,12 @@ private fun CardBack(cw: CardWithDue, s: SecretDraft?, stored: StoredFields, pro
         Box(
             Modifier
                 .align(Alignment.BottomStart)
-                .fillMaxWidth(progress.coerceIn(0f, 1f))
+                .fillMaxWidth()
                 .height(3.5.dp)
+                .graphicsLayer {
+                    scaleX = progressProvider().coerceIn(0f, 1f)
+                    transformOrigin = TransformOrigin(0f, 0.5f)
+                }
                 .clip(CircleShape)
                 .background(ink.copy(alpha = 0.65f)),
         )

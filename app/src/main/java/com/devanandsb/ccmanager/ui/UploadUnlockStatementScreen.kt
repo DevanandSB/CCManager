@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.input.TextObfuscationMode
+import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Visibility
@@ -67,6 +68,8 @@ fun UploadUnlockStatementScreen(
     }
 
     val submitUnlock: () -> Unit = {
+        val pw = passwordState.text.toString().trim()
+        passwordState.clearText()
         scope.launch {
             busy = true
             error = null
@@ -76,7 +79,7 @@ fun UploadUnlockStatementScreen(
                 res = StatementSync.fix(
                     context = context,
                     key = pendingKey,
-                    password = passwordState.text.toString().trim(),
+                    password = pw,
                     cardId = preferredCardId,
                     remember = rememberForCard,
                     prefillOnly = prefillOnly,
@@ -104,8 +107,12 @@ fun UploadUnlockStatementScreen(
     }
 
     AlertDialog(
-        onDismissRequest = onBack,
+        onDismissRequest = {
+            passwordState.clearText()
+            onBack()
+        },
         title = {
+            SecureDialogWindow()
             Text(
                 text = if (rejected) "Statement Rejected" else "Enter Statement Password",
                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),

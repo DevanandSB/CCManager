@@ -310,6 +310,7 @@ class Repo(
     suspend fun delete(id: Long) {
         Reminders.cancel(context, id)
         dao.delete(id)
+        com.devanandsb.ccmanager.security.Vault.shredCardKey(id)
     }
 
     suspend fun setCardTag(cardId: Long, tagId: Long?) {
@@ -494,6 +495,22 @@ class Repo(
 
     suspend fun applyReminderTimeToAll(hour: Int, minute: Int) {
         dao.setReminderTimeForAll(hour.coerceIn(0, 23), minute.coerceIn(0, 59))
+        Reminders.rescheduleAll(context)
+    }
+
+    /** Updates every card that uses the default notification time, leaving custom overrides untouched. */
+    suspend fun applyReminderTimeToDefaults(hour: Int, minute: Int, customCardIds: Set<Long>) {
+        val safeH = hour.coerceIn(0, 23)
+        val safeM = minute.coerceIn(0, 59)
+        if (customCardIds.isEmpty()) {
+            dao.setReminderTimeForAll(safeH, safeM)
+        } else {
+            dao.cards().forEach { card ->
+                if (card.id !in customCardIds && (card.reminderHour != safeH || card.reminderMinute != safeM)) {
+                    dao.update(card.copy(reminderHour = safeH, reminderMinute = safeM))
+                }
+            }
+        }
         Reminders.rescheduleAll(context)
     }
 

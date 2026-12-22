@@ -85,6 +85,7 @@ import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.room.withTransaction
+import com.devanandsb.ccmanager.BuildConfig
 import com.devanandsb.ccmanager.CardsApp
 import com.devanandsb.ccmanager.catalog.CatalogSyncWorker
 import com.devanandsb.ccmanager.data.MailCrypt
@@ -147,7 +148,6 @@ fun SettingsScreen(
     var reminderHour by remember { mutableIntStateOf(prefs.defaultReminderHour) }
     var reminderMinute by remember { mutableIntStateOf(prefs.defaultReminderMinute) }
     var reminderConfigured by remember { mutableStateOf(prefs.reminderTimeConfigured) }
-    var sameTimeForAll by remember { mutableStateOf(prefs.sameReminderTimeForAll) }
     var lastBackup by remember { mutableLongStateOf(prefs.lastBackupAt) }
     var confirmWipe by remember { mutableStateOf(false) }
     var wiping by remember { mutableStateOf(false) }
@@ -431,7 +431,7 @@ fun SettingsScreen(
                             )
 
                             RowDivider(inset = true)
-                            val toggleCompleteLockdown: (Boolean) -> Unit = { enable ->
+                            val applyCompleteLockdown: (Boolean) -> Unit = { enable ->
                                 completeLockdown = enable
                                 prefs.completeDataLockdown = enable
                                 onLockdownChanged(enable)
@@ -442,6 +442,20 @@ fun SettingsScreen(
                                     Notifications.cancelAll(context)
                                 } else {
                                     if (!offlineOnly && connectedAccounts.isNotEmpty()) SyncWorker.enable(context)
+                                }
+                            }
+                            val toggleCompleteLockdown: (Boolean) -> Unit = { enable ->
+                                if (enable || !deviceSecure || activity == null) {
+                                    applyCompleteLockdown(enable)
+                                } else {
+                                    scope.launch {
+                                        val ok = Auth.authenticate(
+                                            activity,
+                                            "Turn off Complete Data Lockdown",
+                                            "Confirm your screen lock to allow sync, imports, backups & copy",
+                                        )
+                                        if (ok) applyCompleteLockdown(false)
+                                    }
                                 }
                             }
                             SettingsSwitchRow(
@@ -531,7 +545,7 @@ fun SettingsScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.weight(1f),
                             )
-                            if (connectedAccounts.isNotEmpty()) {
+                            if (!BuildConfig.OFFLINE_BUILD && connectedAccounts.isNotEmpty()) {
                                 if (mailSyncRunning) {
                                     CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
                                 } else {
@@ -545,8 +559,43 @@ fun SettingsScreen(
                                 }
                             }
                         }
-                        
-                        if (connectedAccounts.isEmpty()) {
+
+                        if (BuildConfig.OFFLINE_BUILD) {
+                            VaultCardContainer(contentPadding = PaddingValues(18.dp)) {
+                                Row(
+                                    Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                ) {
+                                    Box(
+                                        Modifier
+                                            .size(42.dp)
+                                            .clip(RoundedCornerShape(13.dp))
+                                            .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            Icons.Outlined.WifiOff,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                    }
+                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(
+                                            "OS-Enforced Offline Build",
+                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                        )
+                                        Text(
+                                            "INTERNET permission, IMAP sync, OTA updates & Play Integrity are compiled out. Import PDFs locally anytime.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                            }
+                        } else if (connectedAccounts.isEmpty()) {
                             VaultCardContainer(contentPadding = PaddingValues(18.dp)) {
                                 Row(
                                     Modifier.fillMaxWidth(),
@@ -594,7 +643,7 @@ fun SettingsScreen(
                             }
                         }
 
-                        Panel(padded = false) {
+                        if (!BuildConfig.OFFLINE_BUILD) Panel(padded = false) {
                             SettingsSwitchRow(
                                 icon = Icons.Outlined.WifiOff,
                                 title = "100% offline mode",
@@ -718,9 +767,8 @@ fun SettingsScreen(
                                     )
                                     Text(
                                         when {
-                                            !reminderConfigured -> "Select your notification time below"
-                                            sameTimeForAll -> "All cards notify at ${ReminderTime.format(reminderHour, reminderMinute)}"
-                                            else -> "New cards default to ${ReminderTime.format(reminderHour, reminderMinute)}"
+                                            !reminderConfigured -> "Set a universal notification time below"
+                                            else -> "Default time: ${ReminderTime.format(reminderHour, reminderMinute)} (cards can override)"
                                         },
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -748,23 +796,6 @@ fun SettingsScreen(
                             }
                             RowDivider(inset = false)
                             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                ReminderTimeModeToggle(
-                                    applyToAll = sameTimeForAll,
-                                    onSelectApplyToAll = { sameAll ->
-                                        sameTimeForAll = sameAll
-                                        prefs.sameReminderTimeForAll = sameAll
-                                        if (sameAll && reminderConfigured && !inspection) {
-                                            scope.launch(Dispatchers.IO) {
-                                                CardsApp.from(context).repo.applyReminderTimeToAll(reminderHour, reminderMinute)
-                                            }
-                                            Toast.makeText(
-                                                context,
-                                                "All cards set to ${ReminderTime.format(reminderHour, reminderMinute)}",
-                                                Toast.LENGTH_SHORT,
-                                            ).show()
-                                        }
-                                    },
-                                )
                                 VaultReminderClock(
                                     hour24 = reminderHour,
                                     minute = reminderMinute,
@@ -776,22 +807,20 @@ fun SettingsScreen(
                                         prefs.defaultReminderHour = h
                                         prefs.defaultReminderMinute = m
                                         prefs.reminderTimeConfigured = true
-                                        if (sameTimeForAll && !inspection) {
+                                        if (!inspection) {
+                                            val customIds = prefs.customReminderCardIds.mapNotNull { it.toLongOrNull() }.toSet()
                                             scope.launch(Dispatchers.IO) {
-                                                CardsApp.from(context).repo.applyReminderTimeToAll(h, m)
+                                                CardsApp.from(context).repo.applyReminderTimeToDefaults(h, m, customIds)
                                             }
                                         }
                                     },
-                                    title = if (sameTimeForAll) "Reminder time (all cards)" else "Default reminder time",
-                                    subtitle = if (sameTimeForAll) {
-                                        "Every card uses this exact time"
-                                    } else {
-                                        "Cards can also keep individual times"
-                                    },
+                                    title = "Default notification time",
+                                    subtitle = "Used by every card unless overridden in Alerts",
                                 )
-                                if (!sameTimeForAll && reminderConfigured) {
+                                if (reminderConfigured) {
                                     TextButton(
                                         onClick = {
+                                            prefs.customReminderCardIds = emptySet()
                                             if (!inspection) {
                                                 scope.launch(Dispatchers.IO) {
                                                     CardsApp.from(context).repo.applyReminderTimeToAll(reminderHour, reminderMinute)
@@ -806,7 +835,7 @@ fun SettingsScreen(
                                         modifier = Modifier.align(Alignment.End),
                                     ) {
                                         Text(
-                                            "Apply ${ReminderTime.format(reminderHour, reminderMinute)} to all existing cards",
+                                            "Reset all cards to ${ReminderTime.format(reminderHour, reminderMinute)}",
                                             style = MaterialTheme.typography.labelLarge,
                                         )
                                     }

@@ -50,13 +50,15 @@ object StatementSync {
                 RunResult(res.summary, res.retryable)
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: javax.mail.AuthenticationFailedException) {
-                RunResult("Sign-in failed. Check the email and app password.", false)
             } catch (e: Exception) {
-                RunResult(
-                    "Sync failed. Check your connection and try again.",
-                    e is java.io.IOException || e is javax.mail.MessagingException,
-                )
+                if (MailSyncBackend.isAuthFailure(e)) {
+                    RunResult("Sign-in failed. Check the email and app password.", false)
+                } else {
+                    RunResult(
+                        "Sync failed. Check your connection and try again.",
+                        MailSyncBackend.isNetworkFailure(e),
+                    )
+                }
             }
             withContext(NonCancellable) {
                 runCatching { CardsApp.from(context).repo.ledger.recordSync(runOut.message) }
@@ -71,14 +73,19 @@ object StatementSync {
 
     /** Connects and reports which folder would be searched. */
     suspend fun test(context: Context, host: String, port: Int, user: String, password: String): String = withContext(Dispatchers.IO) {
+        if (!MailSyncBackend.isAvailable) {
+            return@withContext "Email sync is disabled in the Offline build."
+        }
         try {
-            "Connected. Searching “${MailClient(context, host, port, user, password.replace(" ", "")).test()}”."
+            "Connected. Searching “${MailSyncBackend.test(context, host, port, user, password.replace(" ", ""))}”."
         } catch (_: SecurityException) {
             "Connection blocked by security or offline settings."
-        } catch (_: javax.mail.AuthenticationFailedException) {
-            "Sign-in failed. Gmail needs an app password, not your normal password."
-        } catch (_: Exception) {
-            "Couldn't connect. Check your email, app password, and internet connection."
+        } catch (e: Exception) {
+            if (MailSyncBackend.isAuthFailure(e)) {
+                "Sign-in failed. Gmail needs an app password, not your normal password."
+            } else {
+                "Couldn't connect. Check your email, app password, and internet connection."
+            }
         }
     }
 
@@ -89,8 +96,11 @@ object StatementSync {
     )
 
     private suspend fun doRun(context: Context): SyncSummary {
+        if (!MailSyncBackend.isAvailable) {
+            return SyncSummary("Offline build — email sync is compiled out.")
+        }
         val app = CardsApp.from(context)
-        if (false) {
+        if (app.prefs.completeDataLockdown) {
             return SyncSummary("Complete Data Lockdown is active.")
         }
         if (app.prefs.offlineOnlyMode) {
@@ -148,8 +158,17 @@ object StatementSync {
             var acctProblems = 0
 
             try {
-                val client = MailClient(context, src.host, src.port, src.user, password)
-                val found = client.fetchStatements(since, exact, domains, skip = { key -> ledger.alreadySeen(key) }) { i, total, mail, failure ->
+                val found = MailSyncBackend.fetchStatements(
+                    context = context,
+                    host = src.host,
+                    port = src.port,
+                    user = src.user,
+                    password = password,
+                    since = since,
+                    exact = exact,
+                    domains = domains,
+                    skip = { key -> ledger.alreadySeen(key) },
+                ) { i, total, mail, failure ->
                     _state.value = SyncState(true, "${prefix}Reading statement ${i + 1} of $total…")
                     val res = if (failure != null) {
                         logError(ledger, mail, failure) to null
@@ -181,16 +200,18 @@ object StatementSync {
                 ledger.recordSync(src.id, acctMsg)
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: javax.mail.AuthenticationFailedException) {
-                authFailures++
-                ledger.recordSync(src.id, "Sign-in failed. Check email and app password.")
             } catch (e: Exception) {
-                val netErr = e is java.io.IOException || e is javax.mail.MessagingException
-                if (netErr) retryableFailures++ else problems++
-                ledger.recordSync(
-                    src.id,
-                    "Sync failed. Check your connection and try again.",
-                )
+                if (MailSyncBackend.isAuthFailure(e)) {
+                    authFailures++
+                    ledger.recordSync(src.id, "Sign-in failed. Check email and app password.")
+                } else {
+                    val netErr = MailSyncBackend.isNetworkFailure(e)
+                    if (netErr) retryableFailures++ else problems++
+                    ledger.recordSync(
+                        src.id,
+                        "Sync failed. Check your connection and try again.",
+                    )
+                }
             }
         }
 
@@ -432,7 +453,7 @@ object StatementSync {
     ): Outcome = mutex.withLock {
         withContext(Dispatchers.IO) {
             val app = CardsApp.from(context)
-            if (false) {
+            if (app.prefs.completeDataLockdown) {
                 return@withContext Outcome(
                     "error",
                     "Blocked by Complete Data Lockdown. Turn it off in Settings to import PDFs.",

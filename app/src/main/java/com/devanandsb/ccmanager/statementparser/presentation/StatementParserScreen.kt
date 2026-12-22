@@ -158,7 +158,7 @@ fun StatementParserScreen(
             contentPadding = PaddingValues(horizontal = Gutter, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            item("picker_card") {
+            item(key = "picker_card", contentType = "picker_card") {
                 VaultCardContainer {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Row(
@@ -196,7 +196,7 @@ fun StatementParserScreen(
 
                         Button(
                             onClick = {
-                                if (false) {
+                                if (CardsApp.from(context).prefs.completeDataLockdown) {
                                     Toast.makeText(
                                         context,
                                         "PDF import is blocked by Complete Data Lockdown.",
@@ -227,7 +227,7 @@ fun StatementParserScreen(
             }
 
             if (uiState.isLoading) {
-                item("loading_card") {
+                item(key = "loading_card", contentType = "loading_card") {
                     VaultCardContainer {
                         Row(
                             modifier = Modifier
@@ -255,7 +255,7 @@ fun StatementParserScreen(
             }
 
             uiState.errorMessage?.let { msg ->
-                item("error_card") {
+                item(key = "error_card", contentType = "error_card") {
                     Surface(
                         shape = MaterialTheme.shapes.medium,
                         color = Danger.copy(alpha = 0.12f),
@@ -283,7 +283,7 @@ fun StatementParserScreen(
             }
 
             uiState.result?.let { parsed ->
-                item("status_badges") {
+                item(key = "status_badges", contentType = "status_badges") {
                     ParsedHeaderDangergesCard(
                         result = parsed,
                         onCopyJson = {
@@ -300,11 +300,11 @@ fun StatementParserScreen(
                     )
                 }
 
-                item("summary_card") {
+                item(key = "summary_card", contentType = "summary_card") {
                     StatementSummaryDashboardCard(parsed)
                 }
 
-                item("txns_header") {
+                item(key = "txns_header", contentType = "txns_header") {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -326,7 +326,7 @@ fun StatementParserScreen(
                 }
 
                 if (parsed.transactions.isEmpty()) {
-                    item("no_txns") {
+                    item(key = "no_txns", contentType = "no_txns") {
                         VaultCardContainer {
                             Text(
                                 text = "Summary found, but no individual transactions could be read.",
@@ -336,7 +336,7 @@ fun StatementParserScreen(
                         }
                     }
                 } else {
-                    item("txn_summary_table") {
+                    item(key = "txn_summary_table", contentType = "txn_summary_table") {
                         StatementTransactionSummaryTable(
                             transactions = parsed.transactions,
                             totalDebits = parsed.totalDebits,

@@ -1,19 +1,23 @@
 package com.devanandsb.ccmanager.security
 
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.app.Activity
 import android.content.Context
 import android.content.pm.ApplicationInfo
+import android.hardware.display.DisplayManager
 import android.media.AudioManager
 import android.os.Build
 import android.os.Debug
+import android.provider.Settings
 import android.telephony.TelephonyManager
+import android.view.Display
 import android.view.Window
 import android.view.WindowManager
+import android.view.accessibility.AccessibilityManager
 import com.devanandsb.ccmanager.data.Prefs
-import com.google.android.play.core.integrity.IntegrityManagerFactory
-import com.google.android.play.core.integrity.IntegrityTokenRequest
-import kotlinx.coroutines.tasks.await
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.InputStream
 
 data class RuntimeIntegrityReport(
     val debuggerDetected: Boolean,
@@ -22,9 +26,13 @@ data class RuntimeIntegrityReport(
     val hookingDetected: Boolean,
     val unofficialBuild: Boolean,
     val findings: List<String>,
+    val screenMirroringActive: Boolean = false,
+    val adbEnabled: Boolean = false,
+    val activeAccessibilityCount: Int = 0,
+    val activeAccessibilityPackages: List<String> = emptyList(),
 ) {
     val isClean: Boolean
-        get() = !debuggerDetected && !rootDetected && !hookingDetected && !unofficialBuild
+        get() = !debuggerDetected && !rootDetected && !hookingDetected && !unofficialBuild && !screenMirroringActive
 
     val primaryWarning: String?
         get() = findings.firstOrNull()
@@ -39,8 +47,11 @@ sealed interface IntegrityTokenResult {
 /**
  * Runtime Device Integrity & Anti-Tamper Hardening (PCI-DSS v4.0 / RBI Controls).
  *
- * - Enforces FLAG_SECURE & Recents screenshot protection on sensitive activities.
- * - Detects debuggers, emulators, root indicators, and dynamic hooking frameworks (Frida/Xposed).
+ * - Enforces FLAG_SECURE, Recents screenshot protection, Android 12+ overlay hiding
+ *   (`setHideOverlayWindows(true)`), and tapjacking touch filtering (`filterTouchesWhenObscured`).
+ * - Detects debuggers, emulators, root indicators, dynamic hooking (Frida/Xposed),
+ *   active screen-mirroring/virtual displays, USB debugging (ADB), and active accessibility services.
+ * - Provides bounded stream reading to prevent unbounded OOM DoS on untrusted PDFs/backups.
  * - Requests Google Play Integrity tokens before sensitive server-verified operations (while
  *   strictly respecting Complete Data Lockdown / Offline-only network blocks).
  */
@@ -67,7 +78,32 @@ object SecurityGuard {
         "com.saurik.substrate.MS",
     )
 
-    /** Blocks or allows screenshots, screen recording, and task-switcher previews on sensitive screens. */
+    /** Reads at most [maxBytes] from [input]; throws [SecurityException] immediately if exceeded. */
+    fun readBytesBounded(input: InputStream, maxBytes: Int, label: String = "File"): ByteArray {
+        require(maxBytes > 0) { "maxBytes must be positive" }
+        val buf = ByteArray(8192)
+        val out = ByteArrayOutputStream()
+        var total = 0
+        return try {
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                total += n
+                if (total > maxBytes) {
+                    throw SecurityException("$label exceeds maximum allowed size (${maxBytes / 1_048_576} MB).")
+                }
+                out.write(buf, 0, n)
+            }
+            out.toByteArray()
+        } finally {
+            buf.fill(0)
+        }
+    }
+
+    /**
+     * Blocks or allows screenshots, screen recording, and task-switcher previews on sensitive screens.
+     * Always enforces Android 12+ anti-overlay hiding and tapjacking touch filtering.
+     */
     fun enforceScreenProtection(activity: Activity, allowScreenshots: Boolean = false) {
         enforceWindowProtection(activity.window, allowScreenshots)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -75,7 +111,10 @@ object SecurityGuard {
         }
     }
 
-    /** Enforces or clears FLAG_SECURE on an Activity or Dialog window. */
+    /**
+     * Enforces FLAG_SECURE (unless [allowScreenshots] is true), plus unconditional anti-tapjacking
+     * overlay hiding (`setHideOverlayWindows(true)`) and obscured-touch rejection on [window].
+     */
     fun enforceWindowProtection(window: Window?, allowScreenshots: Boolean) {
         window ?: return
         if (allowScreenshots) {
@@ -85,6 +124,17 @@ object SecurityGuard {
                 WindowManager.LayoutParams.FLAG_SECURE,
                 WindowManager.LayoutParams.FLAG_SECURE,
             )
+        }
+        // Always block non-system floating overlays (tapjacking / fake PIN overlays) on Android 12+.
+        try {
+            window.setHideOverlayWindows(true)
+        } catch (_: SecurityException) {
+            // Gracefully degrade only if a custom ROM strips HIDE_OVERLAY_WINDOWS.
+        }
+        // Reject touch events that pass through another app's obscured window.
+        runCatching {
+            window.decorView.filterTouchesWhenObscured = true
+            window.decorView.findViewById<android.view.View>(android.R.id.content)?.filterTouchesWhenObscured = true
         }
     }
 
@@ -108,6 +158,30 @@ object SecurityGuard {
         }
         return false
     }
+
+    /** Detects active secondary/virtual/presentation displays (screen casting, scrcpy, remote control). */
+    fun hasActiveScreenMirroring(context: Context): Boolean = runCatching {
+        val dm = context.applicationContext.getSystemService(DisplayManager::class.java) ?: return false
+        dm.displays.any { d ->
+            d.displayId != Display.DEFAULT_DISPLAY &&
+                (d.flags and Display.FLAG_PRESENTATION != 0 || d.state == Display.STATE_ON)
+        }
+    }.getOrDefault(false)
+
+    /** Detects whether USB debugging (ADB) is enabled in global settings. */
+    fun isAdbEnabled(context: Context): Boolean = runCatching {
+        Settings.Global.getInt(context.contentResolver, Settings.Global.ADB_ENABLED, 0) != 0
+    }.getOrDefault(false)
+
+    /** Lists enabled Accessibility Services (which can read on-screen card details even when this app is offline). */
+    fun enabledAccessibilityPackages(context: Context): List<String> = runCatching {
+        val am = context.applicationContext.getSystemService(AccessibilityManager::class.java) ?: return emptyList()
+        if (!am.isEnabled) return emptyList()
+        am.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
+            .mapNotNull { it.resolveInfo?.serviceInfo?.packageName }
+            .filter { it != context.packageName }
+            .distinct()
+    }.getOrDefault(emptyList())
 
     fun inspectRuntime(context: Context): RuntimeIntegrityReport {
         val findings = mutableListOf<String>()
@@ -133,6 +207,21 @@ object SecurityGuard {
             findings += "This phone is running an unofficial system build."
         }
 
+        val mirroring = hasActiveScreenMirroring(context)
+        if (mirroring) {
+            findings += "An external or virtual display is active (possible screen mirroring or casting)."
+        }
+
+        val adb = isAdbEnabled(context)
+        if (adb && !isDebuggableBuild) {
+            findings += "USB debugging (ADB) is enabled, which widens local attack surface."
+        }
+
+        val a11yPkgs = enabledAccessibilityPackages(context)
+        if (a11yPkgs.isNotEmpty()) {
+            findings += "${a11yPkgs.size} accessibility service${if (a11yPkgs.size == 1) " is" else "s are"} active and may be able to read on-screen text."
+        }
+
         val emulator = isRunningOnEmulator()
         if (emulator && !isDebuggableBuild) {
             findings += "Running inside an emulated environment."
@@ -145,6 +234,10 @@ object SecurityGuard {
             hookingDetected = hooking,
             unofficialBuild = unofficial,
             findings = findings,
+            screenMirroringActive = mirroring,
+            adbEnabled = adb,
+            activeAccessibilityCount = a11yPkgs.size,
+            activeAccessibilityPackages = a11yPkgs,
         )
     }
 
@@ -267,27 +360,15 @@ object SecurityGuard {
     ): IntegrityTokenResult {
         val appContext = context.applicationContext
         val prefs = runCatching { Prefs(appContext) }.getOrNull()
-        if (false) {
+        if (prefs?.completeDataLockdown == true) {
             return IntegrityTokenResult.BlockedByLockdown("Blocked by Complete Data Lockdown")
         }
         if (prefs?.offlineOnlyMode == true) {
             return IntegrityTokenResult.BlockedByLockdown("Blocked by Offline-only mode")
         }
-        return try {
-            val manager = IntegrityManagerFactory.create(appContext)
-            val reqBuilder = IntegrityTokenRequest.builder().setNonce(nonceBase64Url)
-            if (cloudProjectNumber > 0L) {
-                reqBuilder.setCloudProjectNumber(cloudProjectNumber)
-            }
-            val response = manager.requestIntegrityToken(reqBuilder.build()).await()
-            val token = response.token()
-            if (token.isNullOrBlank()) {
-                IntegrityTokenResult.Unavailable("Empty Play Integrity token returned.")
-            } else {
-                IntegrityTokenResult.Token(token)
-            }
-        } catch (t: Throwable) {
-            IntegrityTokenResult.Unavailable(t.message ?: "Play Integrity service unavailable.")
+        if (!PlayIntegrityBackend.isAvailable) {
+            return IntegrityTokenResult.BlockedByLockdown("Play Integrity is compiled out in the Offline build.")
         }
+        return PlayIntegrityBackend.requestIntegrityToken(appContext, nonceBase64Url, cloudProjectNumber)
     }
 }

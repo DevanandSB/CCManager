@@ -15,12 +15,29 @@ import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import kotlinx.coroutines.suspendCancellableCoroutine
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.resume
 
 object Auth {
-    /** True while a system auth UI is up, so the app lock ignores the resulting onStop. */
-    @Volatile var inProgress = false
-        private set
+    private val activePrompts = AtomicInteger(0)
+
+    /** True while at least one system auth UI is up, so the app lock ignores the resulting onStop. */
+    val inProgress: Boolean
+        get() = activePrompts.get() > 0
+
+    private fun enterAuth(): AtomicBoolean {
+        activePrompts.incrementAndGet()
+        return AtomicBoolean(false)
+    }
+
+    private fun exitAuth(doneFlag: AtomicBoolean) {
+        if (doneFlag.compareAndSet(false, true)) {
+            if (activePrompts.decrementAndGet() < 0) {
+                activePrompts.set(0)
+            }
+        }
+    }
 
     fun deviceSecure(context: Context): Boolean = try {
         context.getSystemService(KeyguardManager::class.java)?.isDeviceSecure == true
@@ -37,18 +54,18 @@ object Auth {
     /** Shows the system biometric / PIN prompt. Returns true on success. Main thread only. */
     suspend fun authenticate(activity: FragmentActivity, title: String, subtitle: String? = null): Boolean =
         suspendCancellableCoroutine { cont ->
-            inProgress = true
+            val finished = enterAuth()
             val prompt = BiometricPrompt(
                 activity,
                 ContextCompat.getMainExecutor(activity),
                 object : BiometricPrompt.AuthenticationCallback() {
                     override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
-                        inProgress = false
+                        exitAuth(finished)
                         if (cont.isActive) cont.resume(true)
                     }
 
                     override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
-                        inProgress = false
+                        exitAuth(finished)
                         if (cont.isActive) cont.resume(false)
                     }
                 },
@@ -59,11 +76,18 @@ object Auth {
                 .setAllowedAuthenticators(authenticators())
                 .build()
             cont.invokeOnCancellation {
-                inProgress = false
+                exitAuth(finished)
                 // On rotation the prompt survives and reconnects to the new activity's callback; leave it up.
-                if (!activity.isChangingConfigurations) prompt.cancelAuthentication()
+                if (!activity.isChangingConfigurations) {
+                    try { prompt.cancelAuthentication() } catch (_: Throwable) {}
+                }
             }
-            prompt.authenticate(info)
+            try {
+                prompt.authenticate(info)
+            } catch (_: Throwable) {
+                exitAuth(finished)
+                if (cont.isActive) cont.resume(false)
+            }
         }
 
     /**
@@ -81,10 +105,6 @@ object Auth {
     /**
      * Always prompts, then runs [block] (for flows that must confirm the user every time). Returns null if
      * the user cancelled.
-     *
-     * API 26-29 can't combine BIOMETRIC_STRONG with DEVICE_CREDENTIAL, so the prompt may accept a weak
-     * biometric (e.g. face) that doesn't unlock timed Keystore keys. If the keys still refuse after a
-     * "successful" prompt, confirm the PIN / pattern / password through the keyguard, which always does.
      */
     suspend fun <T : Any> unlockVault(
         activity: FragmentActivity, title: String, subtitle: String? = null, block: suspend () -> T,
@@ -105,17 +125,26 @@ object Auth {
         val intent = activity.getSystemService(KeyguardManager::class.java)
             .createConfirmDeviceCredentialIntent(title, subtitle) ?: return false
         return suspendCancellableCoroutine { cont ->
-            inProgress = true
-            lateinit var launcher: ActivityResultLauncher<Intent>
+            val finished = enterAuth()
+            var launcher: ActivityResultLauncher<Intent>? = null
             launcher = activity.activityResultRegistry.register(
                 "cards_confirm_credential_${System.nanoTime()}", ActivityResultContracts.StartActivityForResult(),
             ) { r ->
-                inProgress = false
-                launcher.unregister()
+                exitAuth(finished)
+                launcher?.unregister()
                 if (cont.isActive) cont.resume(r.resultCode == Activity.RESULT_OK)
             }
-            cont.invokeOnCancellation { inProgress = false; launcher.unregister() }
-            launcher.launch(intent)
+            cont.invokeOnCancellation {
+                exitAuth(finished)
+                try { launcher.unregister() } catch (_: Throwable) {}
+            }
+            try {
+                launcher.launch(intent)
+            } catch (_: Throwable) {
+                exitAuth(finished)
+                try { launcher.unregister() } catch (_: Throwable) {}
+                if (cont.isActive) cont.resume(false)
+            }
         }
     }
 }

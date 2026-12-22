@@ -188,7 +188,7 @@ fun rememberExportBackup(onSaved: () -> Unit = {}): () -> Unit {
         }
     }
     return {
-        if (false) {
+        if (app.prefs.completeDataLockdown) {
             toast(context, "Backup export is blocked by Complete Data Lockdown.")
         } else {
             exporting = true
@@ -212,8 +212,14 @@ fun rememberRestoreBackup(onRestored: (Int) -> Unit = {}): () -> Unit {
     var busy by remember { mutableStateOf(false) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) scope.launch {
-            opening = withContext(Dispatchers.IO) { runCatching { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull() }
-            if (opening == null) toast(context, "Couldn't read that file")
+            opening = withContext(Dispatchers.IO) {
+                runCatching {
+                    context.contentResolver.openInputStream(uri)?.use {
+                        SecurityGuard.readBytesBounded(it, 64 * 1024 * 1024, "Backup file")
+                    }
+                }.getOrNull()
+            }
+            if (opening == null) toast(context, "Couldn't read that file (or it exceeds 64 MB)")
         }
     }
 
@@ -304,7 +310,7 @@ fun rememberRestoreBackup(onRestored: (Int) -> Unit = {}): () -> Unit {
         )
     }
     return {
-        if (false) {
+        if (app.prefs.completeDataLockdown) {
             toast(context, "Backup restore is blocked by Complete Data Lockdown.")
         } else {
             picker.launch(arrayOf("*/*"))

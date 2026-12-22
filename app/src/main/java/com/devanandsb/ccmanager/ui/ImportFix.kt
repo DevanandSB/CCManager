@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextObfuscationMode
+import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CreditCard
@@ -100,16 +101,23 @@ fun ImportFixDialog(
     EditSheet(
         title = if (locked) "Unlock statement" else "Which card?",
         note = if (locked) null else entry.subject.ifBlank { "(no subject)" },
-        onDismiss = { if (!busy) onDismiss() },
+        onDismiss = {
+            if (!busy) {
+                passwordState.clearText()
+                onDismiss()
+            }
+        },
         confirmLabel = if (busy) "Trying…" else if (locked) "Unlock & import statement" else "Import",
         confirmEnabled = !busy && (if (locked) passwordState.text.isNotBlank() else cardId != null),
         onConfirm = {
+            val pw = passwordState.text.toString().takeIf { locked }
+            passwordState.clearText()
             busy = true
             scope.launch {
                 loading?.begin(scope, entry.subject)
                 var res: StatementSync.Outcome? = null
                 val r = try {
-                    res = StatementSync.fix(context, entry.key, passwordState.text.toString().takeIf { locked }, cardId, remember = rememberPassword)
+                    res = StatementSync.fix(context, entry.key, pw, cardId, remember = rememberPassword)
                     res
                 } finally {
                     loading?.end(scope, success = res?.statementId != null)
@@ -297,7 +305,7 @@ fun rememberPdfImporterWithExpected(
         }
     }
     return { cid, expIssuer, expLast4 ->
-        if (false) {
+        if (com.devanandsb.ccmanager.CardsApp.from(context).prefs.completeDataLockdown) {
             android.widget.Toast.makeText(
                 context,
                 "Blocked by Complete Data Lockdown. Turn it off in Settings to import PDFs.",
@@ -323,7 +331,7 @@ suspend fun importUri(
     expectedIssuer: String? = null,
     expectedLast4: String? = null,
 ): StatementSync.Outcome {
-    if (false) {
+    if (com.devanandsb.ccmanager.CardsApp.from(context).prefs.completeDataLockdown) {
         return StatementSync.Outcome("error", "Blocked by Complete Data Lockdown. Turn it off in Settings to import PDFs.")
     }
     val read = withContext(Dispatchers.IO) {
@@ -331,12 +339,13 @@ suspend fun importUri(
             val name = context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
                 if (c.moveToFirst()) c.getString(0) else null
             } ?: "statement.pdf"
-            val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: error("empty")
+            val bytes = context.contentResolver.openInputStream(uri)?.use {
+                com.devanandsb.ccmanager.security.SecurityGuard.readBytesBounded(it, 20_000_000, "PDF")
+            } ?: error("empty")
             name to bytes
         }.getOrNull()
-    } ?: return StatementSync.Outcome("error", "Couldn't read that file.")
+    } ?: return StatementSync.Outcome("error", "Couldn't read that file (or it exceeds 20 MB).")
     val (fileName, bytes) = read
-    if (bytes.size > 20_000_000) return StatementSync.Outcome("error", "That PDF is too large.")
 
     var trackingActive = false
     val beginLoading: () -> Unit = {

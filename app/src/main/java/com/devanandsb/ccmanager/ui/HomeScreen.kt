@@ -399,31 +399,15 @@ fun HomeScreen(
                             }
 
                             item(key = "tag_filters", contentType = "tag_filters") {
-                                Column(Modifier.fillMaxWidth().padding(top = 8.dp)) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth().padding(horizontal = Gutter).padding(bottom = 8.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text(
-                                            "YOUR ${cards.size} CARDS",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                        Text(
-                                            "FILTER BY TAG",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.primary
-                                        )
-                                    }
-                                    Row(
-                                        Modifier
-                                            .fillMaxWidth()
-                                            .horizontalScroll(rememberScrollState())
-                                            .padding(horizontal = Gutter),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
+                                Row(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 8.dp)
+                                        .horizontalScroll(rememberScrollState())
+                                        .padding(horizontal = Gutter),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
                                         VaultFilterChip(
                                             label = "All (${cards.size})",
                                             selected = selectedTagId == null,
@@ -447,7 +431,6 @@ fun HomeScreen(
                                             leadingIcon = Icons.Filled.Add,
                                             onClick = { showCreateTagSheet = true },
                                         )
-                                    }
                                 }
                             }
 
@@ -769,23 +752,12 @@ private fun WealthEditorialHeader(credit: List<CardWithDue>, onOpen: (Long) -> U
                     modifier = Modifier.size(24.dp)
                 )
             }
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                    "ALL CLEAR",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-                Text(
-                    "All payments completed",
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                Text(
-                    "All cards settled for this cycle.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
+            Text(
+                "All payments completed",
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.weight(1f),
+            )
         }
     } else {
         Row(
@@ -1576,7 +1548,7 @@ fun TagEditorSheet(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    items(filteredIcons, key = { it.id }) { iconSpec ->
+                    items(filteredIcons, key = { it.id }, contentType = { "icon" }) { iconSpec ->
                         val isSelected = selectedIcon == iconSpec.id
                         Box(
                             modifier = Modifier
@@ -1656,6 +1628,7 @@ fun RearrangeCardsSheet(
                     val item = mutable.removeAt(idxFrom)
                     mutable.add(idxTo, item)
                     displayCards = mutable
+                    onReorder(mutable.map { it.card.id })
                     true
                 } else {
                     false
@@ -1672,7 +1645,6 @@ fun RearrangeCardsSheet(
         },
         onDragEnd = {
             try { haptic(Haptic.Snap) } catch (_: Exception) {}
-            onReorder(displayCards.map { it.card.id })
         },
     )
 
@@ -1680,13 +1652,10 @@ fun RearrangeCardsSheet(
     val holdingKey = dragDropState.holdingItemKey
     val anySelected = selectedKey != null
 
-    val saveAndClose = {
-        onReorder(displayCards.map { it.card.id })
-        onDismiss()
-    }
+    val close = onDismiss
 
     ModalBottomSheet(
-        onDismissRequest = saveAndClose,
+        onDismissRequest = close,
         sheetState = sheetState,
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
@@ -1715,7 +1684,7 @@ fun RearrangeCardsSheet(
                     color = MaterialTheme.colorScheme.onSurface,
                 )
                 Button(
-                    onClick = saveAndClose,
+                    onClick = close,
                     shape = CircleShape,
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
                     modifier = Modifier.height(34.dp),
@@ -1738,6 +1707,7 @@ fun RearrangeCardsSheet(
                 color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
             )
 
+            val cardShape = remember { RoundedCornerShape(14.dp) }
             LazyColumn(
                 state = listState,
                 modifier = Modifier
@@ -1755,12 +1725,12 @@ fun RearrangeCardsSheet(
                     items = displayCards,
                     key = { _, cw -> "card_${cw.card.id}" },
                     contentType = { _, _ -> "rearrange_card" },
-                ) { index, cw ->
+                ) { _, cw ->
                     val itemKey = "card_${cw.card.id}"
                     val isSelected = selectedKey == itemKey
                     val isHolding = holdingKey == itemKey
 
-                    val cardScale by animateFloatAsState(
+                    val cardScaleState = animateFloatAsState(
                         targetValue = when {
                             isSelected -> 1.025f
                             isHolding -> 0.985f
@@ -1773,12 +1743,12 @@ fun RearrangeCardsSheet(
                         ),
                         label = "rearrangeScale",
                     )
-                    val cardAlpha by animateFloatAsState(
+                    val cardAlphaState = animateFloatAsState(
                         targetValue = if (anySelected && !isSelected) 0.62f else 1f,
                         animationSpec = tween(durationMillis = 140),
                         label = "rearrangeAlpha",
                     )
-                    val cardElevation by animateDpAsState(
+                    val cardElevationState = animateDpAsState(
                         targetValue = if (isSelected) 14.dp else 0.dp,
                         animationSpec = spring(
                             dampingRatio = Spring.DampingRatioNoBouncy,
@@ -1815,8 +1785,6 @@ fun RearrangeCardsSheet(
                         animationSpec = tween(durationMillis = 120),
                         label = "rearrangeCardBg",
                     )
-                    val cardShape = RoundedCornerShape(14.dp)
-                    val accentColor = remember(cw.card.color) { cardBase(cw.card.color) }
 
                     Surface(
                         shape = cardShape,
@@ -1837,11 +1805,12 @@ fun RearrangeCardsSheet(
                                 },
                             )
                             .graphicsLayer {
+                                val sc = cardScaleState.value
                                 translationY = dragDropState.translationYFor(itemKey)
-                                scaleX = cardScale
-                                scaleY = cardScale
-                                alpha = cardAlpha
-                                shadowElevation = cardElevation.toPx()
+                                scaleX = sc
+                                scaleY = sc
+                                alpha = cardAlphaState.value
+                                shadowElevation = cardElevationState.value.toPx()
                                 shape = cardShape
                                 clip = false
                             }
@@ -1850,36 +1819,11 @@ fun RearrangeCardsSheet(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(24.dp)
-                                    .clip(CircleShape)
-                                    .background(
-                                        if (isSelected) primary
-                                        else MaterialTheme.colorScheme.surfaceContainerHighest,
-                                    ),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = "${index + 1}",
-                                    style = MonoSmall.copy(fontWeight = FontWeight.Bold),
-                                    color = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-
-                            Box(
-                                modifier = Modifier
-                                    .width(3.dp)
-                                    .height(26.dp)
-                                    .clip(CircleShape)
-                                    .background(accentColor),
-                            )
-
-                            BankBadge(cw.card.issuer, size = 30.dp)
+                            BankBadge(cw.card.issuer, size = 32.dp)
 
                             Column(
                                 modifier = Modifier.weight(1f),

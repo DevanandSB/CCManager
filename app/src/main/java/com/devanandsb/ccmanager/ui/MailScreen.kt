@@ -142,6 +142,23 @@ fun MailScreen(
                 .padding(top = 12.dp, bottom = 36.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            if (com.devanandsb.ccmanager.BuildConfig.OFFLINE_BUILD) {
+                VaultCardContainer(contentPadding = PaddingValues(18.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            "OS-Enforced Offline Build",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                        )
+                        Text(
+                            "INTERNET permission and IMAP email sync are compiled out of this build. You can still import PDF statements locally.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                NeedsYouSection(needsYou) { fixing = it }
+                return@Column
+            }
             if (connected) {
                 StatusCard(connectedAccounts, sync, onSync, onImport)
                 ConnectedAccountsSection(
@@ -360,7 +377,7 @@ private fun Setup(
             Step(1, "Create an app password", "Google account → Security → App passwords", reached = true) {
                 InlineAction("Open Google App Passwords") {
                     val lockdown = runCatching { com.devanandsb.ccmanager.CardsApp.from(context).prefs.completeDataLockdown }.getOrDefault(false)
-                    if (false) {
+                    if (lockdown) {
                         android.widget.Toast.makeText(context, "Blocked by Complete Data Lockdown.", android.widget.Toast.LENGTH_SHORT).show()
                     } else {
                         openedGoogle = true
@@ -456,7 +473,7 @@ private fun Setup(
         modifier = Modifier.fillMaxWidth(),
         onClick = {
             val prefs = com.devanandsb.ccmanager.CardsApp.from(context).prefs
-            if (false) {
+            if (prefs.completeDataLockdown) {
                 status = "Blocked by Complete Data Lockdown."
                 return@VaultPrimaryButton
             }
@@ -775,7 +792,7 @@ private fun AccountEditorRow(
                 }) { Text("Save") }
                 OutlinedButton(enabled = !busy, shape = CircleShape, onClick = {
                     val prefs = com.devanandsb.ccmanager.CardsApp.from(context).prefs
-                    if (false) {
+                    if (prefs.completeDataLockdown) {
                         status = "Blocked by Complete Data Lockdown."
                         return@OutlinedButton
                     }

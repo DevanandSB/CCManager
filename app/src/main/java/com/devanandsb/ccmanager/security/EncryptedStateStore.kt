@@ -14,8 +14,8 @@ import java.util.concurrent.ConcurrentHashMap
 import javax.crypto.SecretKey
 
 /**
- * Hardware-backed (StrongBox / Knox / Titan / ThinkShield / TEE) encrypted key-value store for
- * all app preferences, UI state, reminder state, and database wrapping metadata.
+ * Hardware-backed (StrongBox / Knox Vault / Titan / ThinkShield / TEE) encrypted key-value store
+ * for all app preferences, UI state, per-card wrapped DEKs, and database wrapping metadata.
  *
  * When a device lacks hardware security (software-only Keystore), automatically layers an inner
  * HKDF-SHA256 + AES-256-GCM envelope bound to the app signing digest and an install-bound secret.
@@ -30,6 +30,10 @@ class EncryptedStateStore private constructor(
     private val values = LinkedHashMap<String, Any>()
     private var loaded = false
 
+    @Volatile
+    var corruptedOnLoad: Boolean = false
+        private set
+
     private fun storeDir(): File = File(context.noBackupFilesDir, STORE_DIR).apply { mkdirs() }
     private fun storeFile(): File = File(storeDir(), "$name.enc")
     private fun aad(): ByteArray = "CCManager:state:$name:v1".toByteArray(Charsets.UTF_8)
@@ -40,11 +44,15 @@ class EncryptedStateStore private constructor(
             if (loaded) return
             val file = storeFile()
             if (file.exists()) {
-                try { loadFromDisk(file) } catch (_: Exception) {}
+                try {
+                    loadFromDisk(file)
+                } catch (_: Exception) {
+                    corruptedOnLoad = true
+                    anyCorruptionDetected = true
+                }
             } else if (legacyPrefsName != null) {
                 migrateFromLegacy(legacyPrefsName)
             }
-            // Clean up any leftover plaintext SharedPreferences XML even if empty.
             if (legacyPrefsName != null) {
                 deleteLegacyPrefsFiles(context, legacyPrefsName)
             }
@@ -54,24 +62,30 @@ class EncryptedStateStore private constructor(
 
     private fun loadFromDisk(file: File) {
         val raw = file.readBytes()
-        if (raw.size <= HEADER_LEN) return
-        for (i in MAGIC.indices) if (raw[i] != MAGIC[i]) return
+        if (raw.size <= HEADER_LEN) throw SecurityException("Truncated encrypted state store: $name")
+        for (i in MAGIC.indices) {
+            if (raw[i] != MAGIC[i]) throw SecurityException("Invalid state store header: $name")
+        }
         val mode = raw[MAGIC.size]
         val payload = raw.copyOfRange(HEADER_LEN, raw.size)
         val masterKey = Keys.getOrCreate(MASTER_KEY_ALIAS, requireAuth = false, preferStrongBox = true)
-        val plainBytes = when (mode) {
-            MODE_HARDWARE -> Keys.decrypt(masterKey, payload, aad())
-            MODE_SOFTWARE_ENVELOPE -> {
-                val outerDecrypted = Keys.decrypt(masterKey, payload, aad())
-                val envKey = deriveSoftwareEnvelopeKey(context, masterKey)
-                try {
-                    Keys.decryptWithRawKey(envKey, outerDecrypted, aad())
-                } finally {
-                    envKey.fill(0)
-                    outerDecrypted.fill(0)
+        val plainBytes = try {
+            when (mode) {
+                MODE_HARDWARE -> Keys.decrypt(masterKey, payload, aad())
+                MODE_SOFTWARE_ENVELOPE -> {
+                    val outerDecrypted = Keys.decrypt(masterKey, payload, aad())
+                    val envKey = deriveSoftwareEnvelopeKey(context, masterKey)
+                    try {
+                        Keys.decryptWithRawKey(envKey, outerDecrypted, aad())
+                    } finally {
+                        envKey.fill(0)
+                        outerDecrypted.fill(0)
+                    }
                 }
+                else -> throw SecurityException("Unknown state store mode: $mode")
             }
-            else -> return
+        } finally {
+            payload.fill(0)
         }
         try {
             val root = JSONObject(String(plainBytes, Charsets.UTF_8))
@@ -163,17 +177,35 @@ class EncryptedStateStore private constructor(
         val dir = storeDir()
         val target = File(dir, "$name.enc")
         val tmp = File(dir, "$name.enc.tmp")
-        FileOutputStream(tmp).use { out ->
-            out.write(MAGIC)
-            out.write(byteArrayOf(modeByte))
-            out.write(encryptedPayload)
-            out.fd.sync()
+        try {
+            FileOutputStream(tmp).use { out ->
+                out.write(MAGIC)
+                out.write(byteArrayOf(modeByte))
+                out.write(encryptedPayload)
+                out.fd.sync()
+            }
+            if (!tmp.renameTo(target)) {
+                FileOutputStream(target).use { out ->
+                    out.write(MAGIC)
+                    out.write(byteArrayOf(modeByte))
+                    out.write(encryptedPayload)
+                    out.fd.sync()
+                }
+            }
+        } finally {
+            if (tmp.exists()) secureDeleteFile(tmp)
+            encryptedPayload.fill(0)
         }
-        if (!tmp.renameTo(target)) {
-            target.writeBytes(MAGIC + byteArrayOf(modeByte) + encryptedPayload)
-            tmp.delete()
+    }
+
+    /** Securely wipes all in-memory entries and deletes the backing encrypted file. */
+    fun secureClear() {
+        synchronized(lock) {
+            values.clear()
+            loaded = true
+            corruptedOnLoad = false
+            secureDeleteFile(storeFile())
         }
-        encryptedPayload.fill(0)
     }
 
     fun contains(key: String): Boolean {
@@ -273,7 +305,7 @@ class EncryptedStateStore private constructor(
 
     companion object {
         const val MASTER_KEY_ALIAS = "cc_state_master_v1"
-        private const val SESSION_BUNDLE_ALIAS = "cc_session_state_v1"
+        const val SESSION_BUNDLE_ALIAS = "cc_session_state_v1"
         private const val STORE_DIR = "cc_vault_state"
         private const val ENV_SEED_FILE = "_env_seed.bin"
         private val MAGIC = byteArrayOf('C'.code.toByte(), 'C'.code.toByte(), 'S'.code.toByte(), 'T'.code.toByte(), '1'.code.toByte())
@@ -286,6 +318,10 @@ class EncryptedStateStore private constructor(
         private const val TYPE_LONG = "l"
         private const val TYPE_STRING = "s"
         private const val TYPE_STRING_SET = "ss"
+
+        @Volatile
+        var anyCorruptionDetected: Boolean = false
+            private set
 
         private val instances = ConcurrentHashMap<String, EncryptedStateStore>()
 
@@ -399,17 +435,20 @@ class EncryptedStateStore private constructor(
             val activeSeed = seed ?: ByteArray(32).also {
                 SecureRandom().nextBytes(it)
                 val wrapped = Keys.encrypt(masterKey, it, envAad)
+                val tmp = File(dir, "$ENV_SEED_FILE.tmp")
                 try {
-                    val tmp = File(dir, "$ENV_SEED_FILE.tmp")
                     FileOutputStream(tmp).use { out ->
                         out.write(wrapped)
                         out.fd.sync()
                     }
                     if (!tmp.renameTo(seedFile)) {
-                        seedFile.writeBytes(wrapped)
-                        tmp.delete()
+                        FileOutputStream(seedFile).use { out ->
+                            out.write(wrapped)
+                            out.fd.sync()
+                        }
                     }
                 } finally {
+                    if (tmp.exists()) secureDeleteFile(tmp)
                     wrapped.fill(0)
                 }
             }

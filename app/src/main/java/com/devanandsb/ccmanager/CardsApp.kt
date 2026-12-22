@@ -48,6 +48,7 @@ class CardsApp : Application() {
     override fun onCreate() {
         super.onCreate()
         MlKitOcrFallbackExtractor.purgeOrphanedTempFiles(this)
+        com.devanandsb.ccmanager.security.Vault.init(this)
         prefs = Prefs(this)
         // Installs from before onboarding existed: a database already on disk means it isn't a first run.
         // Checked before the database is opened (opening creates it).
@@ -65,7 +66,7 @@ class CardsApp : Application() {
             BinLookup.seed(this@CardsApp)
             ensureParserUpgraded()
             Reminders.rescheduleAll(this@CardsApp)
-            if (prefs.isNetworkBlocked) {
+            if (BuildConfig.OFFLINE_BUILD || prefs.isNetworkBlocked) {
                 SyncWorker.disable(this@CardsApp)
                 com.devanandsb.ccmanager.catalog.CatalogSyncWorker.disable(this@CardsApp)
             } else if (repo.ledger.connectedMailSourcesOnce().isNotEmpty()) {

@@ -11,6 +11,7 @@ import android.os.ParcelFileDescriptor
 import androidx.core.graphics.createBitmap
 import com.devanandsb.ccmanager.ingest.PageLayout
 import com.devanandsb.ccmanager.ingest.TextSpan
+import com.devanandsb.ccmanager.security.SecurityGuard
 import com.devanandsb.ccmanager.statementparser.data.cv.TinyCvTableDetector
 import com.devanandsb.ccmanager.statementparser.domain.model.PageGeometry
 import com.devanandsb.ccmanager.statementparser.domain.model.RegionBox
@@ -43,10 +44,16 @@ class MlKitOcrFallbackExtractor(
     suspend fun extract(uri: Uri, password: String? = null): PdfExtractionOutput =
         withContext(Dispatchers.IO) {
             val bytes = runCatching {
-                context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                context.contentResolver.openInputStream(uri)?.use {
+                    SecurityGuard.readBytesBounded(it, 20_000_000, "PDF")
+                }
             }.getOrNull() ?: return@withContext PdfExtractionOutput.Error("Unable to open this PDF file.")
 
-            extractFromBytes(bytes, listOf(password.orEmpty()), hadExplicitAttempt = !password.isNullOrEmpty())
+            try {
+                extractFromBytes(bytes, listOf(password.orEmpty()), hadExplicitAttempt = !password.isNullOrEmpty())
+            } finally {
+                bytes.fill(0)
+            }
         }
 
     private data class OcrBudget(

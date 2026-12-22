@@ -178,6 +178,12 @@ fun DetailScreen(
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { resumed = true }
     LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { resumed = false; tiltPromptDir = null; revealed = null }
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { revealed = null }
+    DisposableEffect(Unit) {
+        onDispose {
+            revealed = null
+            tiltPromptDir = null
+        }
+    }
 
     if (cw == null) {
         Scaffold(containerColor = MaterialTheme.colorScheme.background) { Column(Modifier.padding(it)) {} }
@@ -201,8 +207,9 @@ fun DetailScreen(
     val modalOpen by rememberUpdatedState(unlocking || menu || confirmDelete || payDialog || balanceDialog || confirmDeletePayment != null)
     val isRevealed by rememberUpdatedState(revealed != null)
     val revealDetectAfter by rememberUpdatedState(revealDetectAfterMs)
-    DisposableEffect(c.id, hasSecrets, locked, resumed) {
-        val sm = if (hasSecrets && !locked && resumed) context.getSystemService(SensorManager::class.java) else null
+    var exiting by remember { mutableStateOf(false) }
+    DisposableEffect(c.id, hasSecrets, locked, resumed, exiting) {
+        val sm = if (hasSecrets && !locked && resumed && !exiting) context.getSystemService(SensorManager::class.java) else null
         val sensor = sm?.let { it.getDefaultSensor(Sensor.TYPE_GRAVITY) ?: it.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) }
         if (sm == null || sensor == null) {
             onDispose {}
@@ -265,6 +272,7 @@ fun DetailScreen(
 
     fun reveal() = scope.launch { unlock("Reveal card details")?.let { revealed = it } }
     fun back() {
+        exiting = true
         revealed?.let { r ->
             FlipBack.start(FlipBack.Pending(c.id, r, StoredFields(s?.numberEnc != null, s?.expiryEnc != null, s?.cvvEnc != null, s?.holderEnc != null)))
         }
@@ -367,13 +375,13 @@ fun DetailScreen(
                 }
 
                 // 1. Physical Card Hero (Interactive 3D FlipCard) + inline Reveal/Action Dock
-                val progress by animateFloatAsState(
+                val progressState = animateFloatAsState(
                     if (revealed == null) 0f else revealLeft / REVEAL_SECONDS.toFloat(), tween(1000), label = "reveal",
                 )
                 FlipCard(
                     cw, revealed,
                     StoredFields(s?.numberEnc != null, s?.expiryEnc != null, s?.cvvEnc != null, s?.holderEnc != null),
-                    progress,
+                    progressProvider = { progressState.value },
                     onCopy = { label, value -> copySensitiveText(context, label, value) },
                     modifier = Modifier.sharedCard(c.id),
                 )

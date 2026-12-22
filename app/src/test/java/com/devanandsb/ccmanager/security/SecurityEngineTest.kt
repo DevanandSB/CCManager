@@ -1,5 +1,6 @@
 package com.devanandsb.ccmanager.security
 
+import com.devanandsb.ccmanager.catalog.CndbCrypto
 import com.devanandsb.ccmanager.data.CardSecret
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -9,23 +10,32 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.ByteArrayInputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.zip.Deflater
 import javax.crypto.AEADBadTagException
 import javax.crypto.SecretKey
 import javax.crypto.spec.SecretKeySpec
 
 class SecurityEngineTest {
 
-    private class InMemoryVaultBackend : Vault.CryptoBackend {
+    private class InMemoryVaultBackend(
+        private val tier: HardwareSecurityLevel = HardwareSecurityLevel.STRONGBOX,
+    ) : Vault.CryptoBackend {
         private val keys = HashMap<String, SecretKey>()
 
-        override fun getOrCreate(
+        override fun getOrCreateWithTier(
             alias: String,
             requireAuth: Boolean,
             preferStrongBox: Boolean,
             unlockedDeviceRequired: Boolean,
-        ): SecretKey = keys.getOrPut(alias) {
-            val material = ByteArray(32) { idx -> ((alias.hashCode() + idx * 17) and 0xFF).toByte() }
-            SecretKeySpec(material, "AES")
+        ): Pair<SecretKey, HardwareSecurityLevel> {
+            val key = keys.getOrPut(alias) {
+                val material = ByteArray(32) { idx -> ((alias.hashCode() + idx * 17) and 0xFF).toByte() }
+                SecretKeySpec(material, "AES")
+            }
+            return key to tier
         }
 
         override fun encrypt(key: SecretKey, plain: ByteArray, aad: ByteArray?): ByteArray =
@@ -41,6 +51,22 @@ class SecurityEngineTest {
         override fun isInvalidated(e: Throwable): Boolean = false
     }
 
+    private fun withInMemoryVault(
+        tier: HardwareSecurityLevel = HardwareSecurityLevel.STRONGBOX,
+        block: () -> Unit,
+    ) {
+        val originalBackend = Vault.backend
+        val originalStore = Vault.dekStore
+        Vault.backend = InMemoryVaultBackend(tier)
+        Vault.dekStore = Vault.InMemoryCardDekStore()
+        try {
+            block()
+        } finally {
+            Vault.backend = originalBackend
+            Vault.dekStore = originalStore
+        }
+    }
+
     @Test
     fun `samsung knox detected for hardware chip, tee, and software`() {
         val chip = DeviceSecurity.classify(
@@ -48,7 +74,7 @@ class SecurityEngineTest {
             manufacturer = "samsung",
             hasKnoxSignals = true,
         )
-        assertEquals("Secured by Knox", chip.badgeLabel)
+        assertEquals("Secured by Knox Vault", chip.badgeLabel)
         assertEquals("Hardware Chip", chip.levelTag)
         assertEquals(SecurityVendor.SAMSUNG_KNOX, chip.vendor)
         assertTrue(chip.isHardwareBacked)
@@ -113,7 +139,7 @@ class SecurityEngineTest {
     }
 
     @Test
-    fun `generic oem fallback picks strongbox, tee, or software vault`() {
+    fun `generic oem fallback reports strongbox, tee, or honest software vault`() {
         val strongBox = DeviceSecurity.classify(
             effectiveLevel = ProtectionLevel.HARDWARE_CHIP,
             manufacturer = "OnePlus",
@@ -126,17 +152,21 @@ class SecurityEngineTest {
         val tee = DeviceSecurity.classify(
             effectiveLevel = ProtectionLevel.HARDWARE_TEE,
             manufacturer = "Xiaomi",
+            socManufacturer = "Qualcomm",
         )
         assertEquals("Secured by Hardware TEE", tee.badgeLabel)
         assertEquals("Hardware TEE", tee.levelTag)
+        assertTrue(tee.chipDetail.contains("Priority 2"))
 
         val software = DeviceSecurity.classify(
             effectiveLevel = ProtectionLevel.SOFTWARE,
             manufacturer = "Generic",
+            socManufacturer = "Qualcomm",
         )
         assertEquals("Secured by Software Vault", software.badgeLabel)
         assertEquals("Software", software.levelTag)
         assertFalse(software.isHardwareBacked)
+        assertTrue(software.chipDetail.contains("Priority 3"))
     }
 
     @Test
@@ -168,83 +198,93 @@ class SecurityEngineTest {
     }
 
     @Test
-    fun `vault binds cardId in gcm aad and rejects cross-card ciphertext swap`() {
-        val originalBackend = Vault.backend
-        Vault.backend = InMemoryVaultBackend()
+    fun `vault v5 uses per-card dek, binds cardId and tier, and rejects swaps`() = withInMemoryVault {
+        val draft = SecretDraft("4111111111111111", "12/29", "742", "DEV ANAND")
+        val encCard101 = Vault.encrypt(cardId = 101L, d = draft, requireAuth = true)
+        val encCard202 = Vault.encrypt(cardId = 202L, d = draft, requireAuth = true)
+        val secretCard101 = CardSecret(101L, encCard101.number, encCard101.expiry, encCard101.cvv, encCard101.holder)
+        val secretCard202 = CardSecret(202L, encCard202.number, encCard202.expiry, encCard202.cvv, encCard202.holder)
+
+        val decrypted = Vault.decryptSensitive(cardId = 101L, s = secretCard101, deviceSecure = true)
         try {
-            val draft = SecretDraft("4111111111111111", "12/29", "742", "DEV ANAND")
-            val encV4 = Vault.encrypt(cardId = 101L, d = draft, requireAuth = true)
-            val secretCard101 = CardSecret(101L, encV4.number, encV4.expiry, encV4.cvv, encV4.holder)
-
-            val decrypted = Vault.decryptSensitive(cardId = 101L, s = secretCard101, deviceSecure = true)
-            try {
-                assertEquals("4111111111111111", String(decrypted.number))
-                assertEquals("12/29", String(decrypted.expiry))
-                assertEquals("742", String(decrypted.cvv))
-                assertEquals("DEV ANAND", String(decrypted.holder))
-            } finally {
-                decrypted.wipe()
-            }
-            assertTrue(decrypted.number.all { it == '\u0000' })
-            assertTrue(decrypted.cvv.all { it == '\u0000' })
-
-            // Swapping Card 101's ciphertexts into Card 202 must fail GCM AAD verification.
-            val swappedNumberSecret = CardSecret(202L, encV4.number, null, null, null)
-            val ex = assertThrows(Vault.KeyLost::class.java) {
-                Vault.decrypt(cardId = 202L, s = swappedNumberSecret, deviceSecure = true)
-            }
-            assertTrue(ex.cause is AEADBadTagException)
-
-            val swappedCvvSecret = CardSecret(202L, null, null, encV4.cvv, null)
-            assertThrows(Vault.KeyLost::class.java) {
-                Vault.decrypt(cardId = 202L, s = swappedCvvSecret, deviceSecure = true)
-            }
-
-            // V2 unauthenticated blobs also bind cardId in AAD.
-            val encV2 = Vault.encrypt(cardId = 101L, d = draft, requireAuth = false)
-            val swappedV2 = CardSecret(202L, encV2.number, null, null, null)
-            assertThrows(Vault.KeyLost::class.java) {
-                Vault.decrypt(cardId = 202L, s = swappedV2, deviceSecure = false)
-            }
+            assertEquals("4111111111111111", String(decrypted.number))
+            assertEquals("12/29", String(decrypted.expiry))
+            assertEquals("742", String(decrypted.cvv))
+            assertEquals("DEV ANAND", String(decrypted.holder))
         } finally {
-            Vault.backend = originalBackend
+            decrypted.wipe()
+        }
+        assertTrue(decrypted.number.all { it == '\u0000' })
+        assertTrue(decrypted.cvv.all { it == '\u0000' })
+
+        // Card 101 and Card 202 ciphertexts must be distinct under per-card DEKs.
+        assertFalse(encCard101.number.contentEquals(encCard202.number))
+
+        // Swapping Card 101's ciphertexts into Card 202 must fail GCM AAD / DEK verification.
+        val swappedNumberSecret = CardSecret(202L, encCard101.number, null, null, null)
+        val ex = assertThrows(Vault.IntegrityViolation::class.java) {
+            Vault.decrypt(cardId = 202L, s = swappedNumberSecret, deviceSecure = true)
+        }
+        assertTrue(ex.cause is AEADBadTagException)
+
+        // Swapping CVV ciphertext into number field must fail field-specific HKDF + AAD.
+        val swappedFieldSecret = CardSecret(101L, encCard101.cvv, null, null, null)
+        assertThrows(Vault.IntegrityViolation::class.java) {
+            Vault.decrypt(cardId = 101L, s = swappedFieldSecret, deviceSecure = true)
+        }
+
+        // Tampering with the tier header byte (STRONGBOX -> SOFTWARE) must fail authentication.
+        val downgradedTier = encCard101.number!!.copyOf()
+        downgradedTier[8] = HardwareSecurityLevel.SOFTWARE.tierByte
+        assertThrows(Vault.IntegrityViolation::class.java) {
+            Vault.decrypt(cardId = 101L, s = CardSecret(101L, downgradedTier, null, null, null), deviceSecure = true)
+        }
+
+        // Crypto-shredding Card 101 permanently destroys Card 101 while Card 202 remains intact.
+        Vault.shredCardKey(101L)
+        assertThrows(Vault.KeyLost::class.java) {
+            Vault.decrypt(cardId = 101L, s = secretCard101, deviceSecure = true)
+        }
+        val stillReadable = Vault.decrypt(cardId = 202L, s = secretCard202, deviceSecure = true)
+        assertEquals("4111111111111111", stillReadable.number)
+    }
+
+    @Test
+    fun `vault rejects unauthenticated downgrade on secure device unless migrating`() = withInMemoryVault {
+        val draft = SecretDraft("4111111111111111", "08/30", "123", "")
+        val encOpen = Vault.encrypt(cardId = 7L, d = draft, requireAuth = false)
+        val downgradedSecret = CardSecret(7L, encOpen.number, encOpen.expiry, encOpen.cvv, encOpen.holder)
+
+        // On a secure device, decrypt without explicit migration must reject open V5 blob.
+        assertThrows(SecurityException::class.java) {
+            Vault.decrypt(cardId = 7L, s = downgradedSecret, deviceSecure = true, allowLegacyMigration = false)
+        }
+
+        // Explicit migration path decrypts and re-seals into auth-bound V5 envelope.
+        val migratedDraft = Vault.decryptSensitive(
+            cardId = 7L,
+            s = downgradedSecret,
+            deviceSecure = true,
+            allowLegacyMigration = true,
+        )
+        try {
+            val upgraded = Vault.upgradeIfNeeded(7L, downgradedSecret, migratedDraft, deviceSecure = true)
+            assertNotNull(upgraded)
+            val upgradedSecret = CardSecret(7L, upgraded!!.number, upgraded.expiry, upgraded.cvv, upgraded.holder)
+            assertFalse(Vault.needsAuthUpgrade(upgradedSecret, deviceSecure = true))
+            val reopened = Vault.decrypt(cardId = 7L, s = upgradedSecret, deviceSecure = true, allowLegacyMigration = false)
+            assertEquals("4111111111111111", reopened.number)
+            assertEquals("123", reopened.cvv)
+        } finally {
+            migratedDraft.wipe()
         }
     }
 
     @Test
-    fun `vault rejects unauthenticated downgrade on secure device unless migrating`() {
-        val originalBackend = Vault.backend
-        Vault.backend = InMemoryVaultBackend()
-        try {
-            val draft = SecretDraft("4111111111111111", "08/30", "123", "")
-            val encV2 = Vault.encrypt(cardId = 7L, d = draft, requireAuth = false)
-            val downgradedSecret = CardSecret(7L, encV2.number, encV2.expiry, encV2.cvv, encV2.holder)
-
-            // On a secure device, decrypt without explicit migration must reject V2 blob.
-            assertThrows(SecurityException::class.java) {
-                Vault.decrypt(cardId = 7L, s = downgradedSecret, deviceSecure = true, allowLegacyMigration = false)
-            }
-
-            // Explicit migration path decrypts and re-seals into cardId-bound V4.
-            val migratedDraft = Vault.decryptSensitive(
-                cardId = 7L,
-                s = downgradedSecret,
-                deviceSecure = true,
-                allowLegacyMigration = true,
-            )
-            try {
-                val upgraded = Vault.upgradeIfNeeded(7L, downgradedSecret, migratedDraft, deviceSecure = true)
-                assertNotNull(upgraded)
-                val upgradedSecret = CardSecret(7L, upgraded!!.number, upgraded.expiry, upgraded.cvv, upgraded.holder)
-                val reopened = Vault.decrypt(cardId = 7L, s = upgradedSecret, deviceSecure = true, allowLegacyMigration = false)
-                assertEquals("4111111111111111", reopened.number)
-                assertEquals("123", reopened.cvv)
-            } finally {
-                migratedDraft.wipe()
-            }
-        } finally {
-            Vault.backend = originalBackend
-        }
+    fun `db key hex encoding produces exact lowercase ascii without string allocation`() {
+        val sample = byteArrayOf(0x00, 0x0A, 0x5F.toByte(), 0xFF.toByte())
+        val hex = DbKey.toAsciiHexBytes(sample)
+        assertArrayEquals("000a5fff".toByteArray(Charsets.US_ASCII), hex)
     }
 
     @Test
@@ -258,7 +298,7 @@ class SecurityEngineTest {
     }
 
     @Test
-    fun `security report requires unlockedDeviceRequired for fullyProtected`() {
+    fun `security report requires unlockedDeviceRequired and clean state store`() {
         val profile = DeviceSecurity.classify(ProtectionLevel.HARDWARE_CHIP, manufacturer = "Google", unlockedDeviceRequiredSupported = false)
         assertFalse(profile.unlockedDeviceRequiredSupported)
         val reportWithoutUnlockedReq = SecurityReport(
@@ -276,6 +316,7 @@ class SecurityEngineTest {
         )
         assertFalse(reportWithoutUnlockedReq.fullyProtected)
         assertTrue(reportWithoutUnlockedReq.copy(unlockedDeviceRequired = true).fullyProtected)
+        assertFalse(reportWithoutUnlockedReq.copy(unlockedDeviceRequired = true, stateCorruptionDetected = true).fullyProtected)
     }
 
     @Test
@@ -329,5 +370,59 @@ class SecurityEngineTest {
         )
         assertFalse(hooked.isClean)
         assertEquals("Runtime instrumentation or hooking activity was detected.", hooked.primaryWarning)
+    }
+
+    @Test
+    fun `readBytesBounded enforces strict byte cap`() {
+        val ok = SecurityGuard.readBytesBounded(ByteArrayInputStream(ByteArray(16) { 0x2A }), maxBytes = 16, label = "Test")
+        assertEquals(16, ok.size)
+
+        assertThrows(SecurityException::class.java) {
+            SecurityGuard.readBytesBounded(ByteArrayInputStream(ByteArray(17) { 0x2A }), maxBytes = 16, label = "Test")
+        }
+    }
+
+    @Test
+    fun `cndb inflateZlib rejects decompression bombs`() {
+        val raw = ByteArray(10_000) { 'A'.code.toByte() }
+        val deflater = Deflater()
+        deflater.setInput(raw)
+        deflater.finish()
+        val buf = ByteArray(1024)
+        val compressedLen = deflater.deflate(buf)
+        deflater.end()
+        val compressed = buf.copyOf(compressedLen)
+
+        assertArrayEquals(raw, CndbCrypto.inflateZlib(compressed, maxBytes = 10_000))
+        assertThrows(SecurityException::class.java) {
+            CndbCrypto.inflateZlib(compressed, maxBytes = 1024)
+        }
+    }
+
+    @Test
+    fun `cndb checkHeaderAndMac rejects negative or overflowing indexCtLen`() {
+        fun buildHeader(docCount: Int, blockCount: Int, indexCtLen: Int): ByteArray {
+            val total = 52 + 64 + 32
+            val raw = ByteArray(total)
+            val bb = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN)
+            bb.put(byteArrayOf('C'.code.toByte(), 'N'.code.toByte(), 'D'.code.toByte(), 'B'.code.toByte()))
+            bb.putShort(2) // version
+            bb.putShort(1) // flags = FLAG_KEYFILE
+            bb.putInt(docCount)
+            bb.putInt(blockCount)
+            bb.putInt(indexCtLen)
+            return raw
+        }
+
+        val key = ByteArray(32) { 1 }
+        assertThrows(SecurityException::class.java) {
+            CndbCrypto.checkHeaderAndMac(buildHeader(1, 1, -5), key)
+        }
+        assertThrows(SecurityException::class.java) {
+            CndbCrypto.checkHeaderAndMac(buildHeader(1, 1, Int.MAX_VALUE), key)
+        }
+        assertThrows(SecurityException::class.java) {
+            CndbCrypto.checkHeaderAndMac(buildHeader(-1, 1, 16), key)
+        }
     }
 }

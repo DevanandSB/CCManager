@@ -65,6 +65,11 @@ class Prefs(context: Context) {
         get() = sp.getBoolean("same_reminder_time_all", false)
         set(v) = sp.edit { putBoolean("same_reminder_time_all", v) }
 
+    /** Card IDs (as strings) that override the universal default notification time. */
+    var customReminderCardIds: Set<String>
+        get() = sp.getStringSet("custom_reminder_card_ids", emptySet()).toSet()
+        set(v) = sp.edit { putStringSet("custom_reminder_card_ids", v.toSet()) }
+
     /** Parser generation the stored statements were last refreshed with (see Ledger.PARSER_VERSION). */
     var parserVersion: Int
         get() = sp.getInt("parser_version", 1)

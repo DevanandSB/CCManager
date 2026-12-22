@@ -1,9 +1,13 @@
 package com.devanandsb.ccmanager.security
 
+import android.content.Context
+import android.util.Base64
 import com.devanandsb.ccmanager.data.CardSecret
 import java.nio.ByteBuffer
 import java.nio.CharBuffer
 import java.nio.charset.CodingErrorAction
+import java.security.SecureRandom
+import java.util.concurrent.ConcurrentHashMap
 import javax.crypto.AEADBadTagException
 import javax.crypto.SecretKey
 
@@ -81,31 +85,67 @@ data class EncryptedDraft(
 }
 
 /**
- * Field-level encryption for card secrets.
+ * Field-level per-card envelope encryption for card secrets.
  *
- * V4 blobs (`CCV4\0\0\0\2`) use hardware-backed (StrongBox chip / Knox / Titan / ThinkShield / TEE),
- * unlocked-device-required, user-authenticated keys with GCM AAD bound to both `cardId` and `field`
- * (`"CCManager:vault:$cardId:$field:v4"`). Unauthenticated V2 blobs (`CCV2\0\0\0\2`) also bind GCM AAD
- * (`"CCManager:vault:$cardId:$field:v2"`). Legacy V1/V2/V3 and unbound V4 blobs remain readable only
- * during explicit migration (`allowLegacyMigration = true`) and are re-sealed into `cardId`-bound V4
- * blobs by [upgradeIfNeeded].
+ * V5 blobs (`CCV5\0\0\0\1` auth-bound, `CCV5\0\0\0\2` open/no-screen-lock):
+ * - Format: `TAG(8) || TIER(1) || IV(12) || AES-256-GCM(ciphertext + 128-bit tag)`.
+ * - Every card gets its own unique random 256-bit Data Encryption Key (DEK), wrapped under the
+ *   device's highest-priority hardware Key-Encryption Key (KEK):
+ *     1. Priority 1 (`0x01`): Discrete physical security chip (StrongBox HSM — Titan M/M2, Knox Vault, SPU).
+ *     2. Priority 2 (`0x02`): Hardware / OEM TEE (Knox TEE, ThinkShield TEE, ARM TrustZone).
+ *     3. Priority 3 (`0x03`): Software Keystore hardened with double-layer HKDF-SHA256 envelope.
+ * - Wrapping per-card DEKs avoids StrongBox hardware key-slot exhaustion while giving every card
+ *   its own isolated cryptographic key and instant crypto-shredding via [shredCardKey] on delete.
+ * - Each field (`number`, `expiry`, `cvv`, `holder`) uses a distinct HKDF-SHA256 subkey bound to
+ *   `(cardId, field, tier)`, and GCM AAD binds `(mode, cardId, field, tier)` to block card-swap,
+ *   field-swap, and tier-downgrade attacks.
+ *
+ * Legacy V1/V2/V3/V4 blobs remain readable only during explicit migration
+ * (`allowLegacyMigration = true`) and are re-sealed into V5 envelopes by [upgradeIfNeeded].
  */
 object Vault {
+    const val MASTER_KEK_V5_ALIAS = "cc_vault_master_kek_v5"
+    const val OPEN_KEK_V5_ALIAS = "cc_vault_open_kek_v5"
+
     /** The vault keys died (screen lock removed or changed): what was stored with them is unreadable for good. */
-    class KeyLost(cause: Throwable? = null) :
-        Exception("Stored card details can't be read after the screen lock was changed. Re-enter them or restore a backup.", cause)
+    open class KeyLost(
+        message: String = "Stored card details can't be read after the screen lock was changed. Re-enter them or restore a backup.",
+        cause: Throwable? = null,
+    ) : Exception(message, cause)
+
+    /** GCM authentication tag verification failed (tampering, cross-card swap, or corrupted ciphertext). */
+    class IntegrityViolation(cause: Throwable? = null) :
+        KeyLost("Stored card data failed integrity verification and may have been altered.", cause)
 
     internal interface CryptoBackend {
-        fun getOrCreate(alias: String, requireAuth: Boolean, preferStrongBox: Boolean, unlockedDeviceRequired: Boolean): SecretKey
+        fun getOrCreateWithTier(
+            alias: String,
+            requireAuth: Boolean,
+            preferStrongBox: Boolean,
+            unlockedDeviceRequired: Boolean,
+        ): Pair<SecretKey, HardwareSecurityLevel>
+
         fun encrypt(key: SecretKey, plain: ByteArray, aad: ByteArray?): ByteArray
         fun decrypt(key: SecretKey, blob: ByteArray, aad: ByteArray?): ByteArray
         fun delete(alias: String)
         fun isInvalidated(e: Throwable): Boolean
     }
 
+    internal interface CardDekStore {
+        fun get(key: String): ByteArray?
+        fun put(key: String, value: ByteArray)
+        fun remove(key: String)
+        fun clear()
+    }
+
     private object AndroidCryptoBackend : CryptoBackend {
-        override fun getOrCreate(alias: String, requireAuth: Boolean, preferStrongBox: Boolean, unlockedDeviceRequired: Boolean): SecretKey =
-            Keys.getOrCreate(alias, requireAuth, preferStrongBox, unlockedDeviceRequired)
+        override fun getOrCreateWithTier(
+            alias: String,
+            requireAuth: Boolean,
+            preferStrongBox: Boolean,
+            unlockedDeviceRequired: Boolean,
+        ): Pair<SecretKey, HardwareSecurityLevel> =
+            Keys.getOrCreateWithTier(alias, requireAuth, preferStrongBox, unlockedDeviceRequired)
 
         override fun encrypt(key: SecretKey, plain: ByteArray, aad: ByteArray?): ByteArray =
             Keys.encrypt(key, plain, aad)
@@ -118,14 +158,74 @@ object Vault {
         override fun isInvalidated(e: Throwable): Boolean = Keys.isInvalidated(e)
     }
 
+    internal class InMemoryCardDekStore : CardDekStore {
+        private val map = ConcurrentHashMap<String, ByteArray>()
+        override fun get(key: String): ByteArray? = map[key]?.copyOf()
+        override fun put(key: String, value: ByteArray) {
+            map[key] = value.copyOf()
+        }
+        override fun remove(key: String) {
+            map.remove(key)?.fill(0)
+        }
+        override fun clear() {
+            map.values.forEach { it.fill(0) }
+            map.clear()
+        }
+    }
+
+    private class AndroidCardDekStore(context: Context) : CardDekStore {
+        private val store = EncryptedStateStore.get(context.applicationContext, DEK_STORE_NAME)
+
+        override fun get(key: String): ByteArray? =
+            store.getString(key, null)?.let { runCatching { Base64.decode(it, Base64.NO_WRAP) }.getOrNull() }
+
+        override fun put(key: String, value: ByteArray) {
+            store.edit { putString(key, Base64.encodeToString(value, Base64.NO_WRAP)) }
+        }
+
+        override fun remove(key: String) {
+            store.edit { remove(key) }
+        }
+
+        override fun clear() {
+            store.secureClear()
+        }
+    }
+
+    private const val DEK_STORE_NAME = "vault_card_deks"
+    private const val DEK_LEN = 32
+    private const val V5_MODE_AUTH = "auth"
+    private const val V5_MODE_OPEN = "open"
+
     @Volatile
     internal var backend: CryptoBackend = AndroidCryptoBackend
+
+    @Volatile
+    internal var dekStore: CardDekStore = InMemoryCardDekStore()
+
+    @Volatile
+    private var initialized = false
+
+    private val dekLock = Any()
+
+    /** Binds the persistent encrypted per-card DEK store. Safe to call repeatedly from Application.onCreate. */
+    fun init(context: Context) {
+        if (initialized) return
+        synchronized(dekLock) {
+            if (!initialized) {
+                dekStore = AndroidCardDekStore(context.applicationContext)
+                initialized = true
+            }
+        }
+    }
 
     private val V2_LEGACY_TAG = byteArrayOf('C'.code.toByte(), 'C'.code.toByte(), 'V'.code.toByte(), '2'.code.toByte(), 0, 0, 0, 1)
     private val V2_TAG = byteArrayOf('C'.code.toByte(), 'C'.code.toByte(), 'V'.code.toByte(), '2'.code.toByte(), 0, 0, 0, 2)
     private val V3_TAG = byteArrayOf('C'.code.toByte(), 'C'.code.toByte(), 'V'.code.toByte(), '3'.code.toByte(), 0, 0, 0, 1)
     private val V4_LEGACY_TAG = byteArrayOf('C'.code.toByte(), 'C'.code.toByte(), 'V'.code.toByte(), '4'.code.toByte(), 0, 0, 0, 1)
     private val V4_TAG = byteArrayOf('C'.code.toByte(), 'C'.code.toByte(), 'V'.code.toByte(), '4'.code.toByte(), 0, 0, 0, 2)
+    private val V5_TAG = byteArrayOf('C'.code.toByte(), 'C'.code.toByte(), 'V'.code.toByte(), '5'.code.toByte(), 0, 0, 0, 1)
+    private val V5_OPEN_TAG = byteArrayOf('C'.code.toByte(), 'C'.code.toByte(), 'V'.code.toByte(), '5'.code.toByte(), 0, 0, 0, 2)
     private val FIELDS = listOf("number", "expiry", "cvv", "holder")
 
     private fun v1Alias(field: String) = "duely_vault_${field}_v1"
@@ -136,16 +236,32 @@ object Vault {
     private fun v2Aad(cardId: Long, field: String) = "CCManager:vault:$cardId:$field:v2".toByteArray(Charsets.UTF_8)
     private fun v4Aad(cardId: Long, field: String) = "CCManager:vault:$cardId:$field:v4".toByteArray(Charsets.UTF_8)
     private fun legacyV4Aad(field: String) = "CCManager:vault:$field:v4".toByteArray(Charsets.UTF_8)
+    private fun v5Aad(mode: String, cardId: Long, field: String, tierByte: Byte) =
+        "CCManager:vault:v5:$mode:$cardId:$field:$tierByte".toByteArray(Charsets.UTF_8)
+    private fun dekAad(mode: String, cardId: Long) =
+        "CCManager:dek:v5:$mode:$cardId".toByteArray(Charsets.UTF_8)
 
-    private fun v1Key(field: String) = backend.getOrCreate(v1Alias(field), requireAuth = true, preferStrongBox = false, unlockedDeviceRequired = false)
-    private fun v2Key(field: String) = backend.getOrCreate(v2Alias(field), requireAuth = false, preferStrongBox = true, unlockedDeviceRequired = false)
-    private fun v3Key(field: String) = backend.getOrCreate(v3Alias(field), requireAuth = true, preferStrongBox = true, unlockedDeviceRequired = false)
-    private fun v4Key(field: String) = backend.getOrCreate(
-        v4Alias(field),
-        requireAuth = true,
-        preferStrongBox = true,
-        unlockedDeviceRequired = true,
-    )
+    private fun v1Key(field: String) = backend.getOrCreateWithTier(v1Alias(field), requireAuth = true, preferStrongBox = false, unlockedDeviceRequired = false).first
+    private fun v2Key(field: String) = backend.getOrCreateWithTier(v2Alias(field), requireAuth = false, preferStrongBox = true, unlockedDeviceRequired = false).first
+    private fun v3Key(field: String) = backend.getOrCreateWithTier(v3Alias(field), requireAuth = true, preferStrongBox = true, unlockedDeviceRequired = false).first
+    private fun v4Key(field: String) = backend.getOrCreateWithTier(v4Alias(field), requireAuth = true, preferStrongBox = true, unlockedDeviceRequired = true).first
+
+    private fun v5Kek(requireAuth: Boolean): Pair<SecretKey, HardwareSecurityLevel> =
+        if (requireAuth) {
+            backend.getOrCreateWithTier(
+                MASTER_KEK_V5_ALIAS,
+                requireAuth = true,
+                preferStrongBox = true,
+                unlockedDeviceRequired = true,
+            )
+        } else {
+            backend.getOrCreateWithTier(
+                OPEN_KEK_V5_ALIAS,
+                requireAuth = false,
+                preferStrongBox = true,
+                unlockedDeviceRequired = false,
+            )
+        }
 
     /** Runs [op] with an auth-bound key. A dead key is deleted (so the next use makes a fresh one) and reported as [KeyLost]. */
     private fun <T> withAuthKey(alias: String, keyProvider: () -> SecretKey, op: (SecretKey) -> T): T =
@@ -154,8 +270,16 @@ object Vault {
         } catch (e: Exception) {
             if (!backend.isInvalidated(e)) throw e
             backend.delete(alias)
-            throw KeyLost(e)
+            throw KeyLost(cause = e)
         }
+
+    private fun deriveFieldSubkey(cardDek: ByteArray, cardId: Long, field: String, tierByte: Byte): ByteArray =
+        Keys.hkdfSha256(
+            ikm = cardDek,
+            salt = "CCManager:card:$cardId".toByteArray(Charsets.UTF_8),
+            info = "CCManager:v5:$field:$tierByte".toByteArray(Charsets.UTF_8),
+            length = 32,
+        )
 
     private fun hasTag(blob: ByteArray, tag: ByteArray): Boolean {
         if (blob.size <= tag.size) return false
@@ -163,7 +287,87 @@ object Vault {
         return true
     }
 
-    private fun isAnyV4Tagged(blob: ByteArray): Boolean = hasTag(blob, V4_TAG) || hasTag(blob, V4_LEGACY_TAG)
+    private fun isAuthV5(blob: ByteArray): Boolean = hasTag(blob, V5_TAG)
+    private fun isAuthProtected(blob: ByteArray): Boolean =
+        hasTag(blob, V5_TAG) || hasTag(blob, V4_TAG) || hasTag(blob, V4_LEGACY_TAG)
+
+    private fun getOrCreateCardDek(cardId: Long, requireAuth: Boolean): Pair<ByteArray, HardwareSecurityLevel> {
+        val mode = if (requireAuth) V5_MODE_AUTH else V5_MODE_OPEN
+        val storeKey = "$mode:$cardId"
+        val kekAlias = if (requireAuth) MASTER_KEK_V5_ALIAS else OPEN_KEK_V5_ALIAS
+        val aad = dekAad(mode, cardId)
+        synchronized(dekLock) {
+            val (kek, tier) = v5Kek(requireAuth)
+            val existing = dekStore.get(storeKey)
+            if (existing != null) {
+                return try {
+                    val unwrapped = backend.decrypt(kek, existing, aad)
+                    existing.fill(0)
+                    unwrapped to tier
+                } catch (e: Exception) {
+                    existing.fill(0)
+                    if (backend.isInvalidated(e)) {
+                        // Lock screen was removed & re-enabled; recreate KEK and card DEK for fresh writes.
+                        backend.delete(kekAlias)
+                        dekStore.remove(storeKey)
+                        val (newKek, newTier) = v5Kek(requireAuth)
+                        val freshDek = ByteArray(DEK_LEN).also { SecureRandom().nextBytes(it) }
+                        val wrapped = backend.encrypt(newKek, freshDek, aad)
+                        try {
+                            dekStore.put(storeKey, wrapped)
+                        } finally {
+                            wrapped.fill(0)
+                        }
+                        freshDek to newTier
+                    } else if (e is AEADBadTagException) {
+                        throw IntegrityViolation(e)
+                    } else {
+                        throw e
+                    }
+                }
+            }
+            val freshDek = ByteArray(DEK_LEN).also { SecureRandom().nextBytes(it) }
+            val wrapped = try {
+                backend.encrypt(kek, freshDek, aad)
+            } catch (e: Exception) {
+                freshDek.fill(0)
+                if (!backend.isInvalidated(e)) throw e
+                backend.delete(kekAlias)
+                val (newKek, newTier) = v5Kek(requireAuth)
+                val retryDek = ByteArray(DEK_LEN).also { SecureRandom().nextBytes(it) }
+                val retryWrapped = backend.encrypt(newKek, retryDek, aad)
+                try {
+                    dekStore.put(storeKey, retryWrapped)
+                } finally {
+                    retryWrapped.fill(0)
+                }
+                return retryDek to newTier
+            }
+            try {
+                dekStore.put(storeKey, wrapped)
+            } finally {
+                wrapped.fill(0)
+            }
+            return freshDek to tier
+        }
+    }
+
+    private fun unwrapCardDek(cardId: Long, requireAuth: Boolean): ByteArray {
+        val mode = if (requireAuth) V5_MODE_AUTH else V5_MODE_OPEN
+        val storeKey = "$mode:$cardId"
+        val kekAlias = if (requireAuth) MASTER_KEK_V5_ALIAS else OPEN_KEK_V5_ALIAS
+        val aad = dekAad(mode, cardId)
+        val wrapped = dekStore.get(storeKey) ?: throw KeyLost("Card encryption key missing. Re-enter details or restore a backup.")
+        return try {
+            withAuthKey(kekAlias, { v5Kek(requireAuth).first }) { kek ->
+                backend.decrypt(kek, wrapped, aad)
+            }
+        } catch (e: AEADBadTagException) {
+            throw IntegrityViolation(e)
+        } finally {
+            wrapped.fill(0)
+        }
+    }
 
     private fun encodeTrimmedCharsToUtf8(chars: CharArray, digitsOnly: Boolean): ByteArray? {
         if (chars.isEmpty()) return null
@@ -231,23 +435,28 @@ object Vault {
 
     private fun encChars(cardId: Long, field: String, chars: CharArray, digitsOnly: Boolean, requireAuth: Boolean): ByteArray? {
         val plain = encodeTrimmedCharsToUtf8(chars, digitsOnly) ?: return null
+        val mode = if (requireAuth) V5_MODE_AUTH else V5_MODE_OPEN
+        val tag = if (requireAuth) V5_TAG else V5_OPEN_TAG
+        val (cardDek, tier) = try {
+            getOrCreateCardDek(cardId, requireAuth)
+        } catch (t: Throwable) {
+            plain.fill(0)
+            throw t
+        }
+        val tierByte = tier.tierByte
+        val subkey = deriveFieldSubkey(cardDek, cardId, field, tierByte)
         return try {
-            if (!requireAuth) {
-                V2_TAG + backend.encrypt(v2Key(field), plain, v2Aad(cardId, field))
-            } else {
-                val alias = v4Alias(field)
-                val aad = v4Aad(cardId, field)
-                try {
-                    V4_TAG + backend.encrypt(v4Key(field), plain, aad)
-                } catch (e: Exception) {
-                    if (!backend.isInvalidated(e)) throw e
-                    // Previous key was invalidated (e.g. lock screen removed & re-enabled); recreate for new writes.
-                    backend.delete(alias)
-                    V4_TAG + backend.encrypt(v4Key(field), plain, aad)
-                }
-            }
+            val cipherBlob = Keys.encryptWithRawKey(subkey, plain, v5Aad(mode, cardId, field, tierByte))
+            val out = ByteArray(tag.size + 1 + cipherBlob.size)
+            System.arraycopy(tag, 0, out, 0, tag.size)
+            out[tag.size] = tierByte
+            System.arraycopy(cipherBlob, 0, out, tag.size + 1, cipherBlob.size)
+            cipherBlob.fill(0)
+            out
         } finally {
             plain.fill(0)
+            subkey.fill(0)
+            cardDek.fill(0)
         }
     }
 
@@ -259,16 +468,18 @@ object Vault {
         allowLegacyMigration: Boolean,
     ): CharArray? {
         if (blob == null) return null
-        if (deviceSecure && !isAnyV4Tagged(blob) && !allowLegacyMigration) {
+        if (deviceSecure && !isAuthProtected(blob) && !allowLegacyMigration) {
             throw SecurityException("Unauthenticated vault blob requires explicit migration via Vault.upgradeIfNeeded")
         }
         val plain = when {
+            hasTag(blob, V5_TAG) -> decryptV5(V5_MODE_AUTH, V5_TAG, cardId, field, blob, requireAuth = true)
+            hasTag(blob, V5_OPEN_TAG) -> decryptV5(V5_MODE_OPEN, V5_OPEN_TAG, cardId, field, blob, requireAuth = false)
             hasTag(blob, V4_TAG) -> {
                 val payload = blob.copyOfRange(V4_TAG.size, blob.size)
                 try {
                     withAuthKey(v4Alias(field), { v4Key(field) }) { backend.decrypt(it, payload, v4Aad(cardId, field)) }
                 } catch (e: AEADBadTagException) {
-                    throw KeyLost(e)
+                    throw IntegrityViolation(e)
                 } finally {
                     payload.fill(0)
                 }
@@ -281,7 +492,7 @@ object Vault {
                 try {
                     withAuthKey(v4Alias(field), { v4Key(field) }) { backend.decrypt(it, payload, legacyV4Aad(field)) }
                 } catch (e: AEADBadTagException) {
-                    throw KeyLost(e)
+                    throw IntegrityViolation(e)
                 } finally {
                     payload.fill(0)
                 }
@@ -294,7 +505,7 @@ object Vault {
                 try {
                     withAuthKey(v3Alias(field), { v3Key(field) }) { backend.decrypt(it, payload, null) }
                 } catch (e: AEADBadTagException) {
-                    throw KeyLost(e)
+                    throw IntegrityViolation(e)
                 } finally {
                     payload.fill(0)
                 }
@@ -304,7 +515,7 @@ object Vault {
                 try {
                     backend.decrypt(v2Key(field), payload, v2Aad(cardId, field))
                 } catch (e: AEADBadTagException) {
-                    throw KeyLost(e)
+                    throw IntegrityViolation(e)
                 } finally {
                     payload.fill(0)
                 }
@@ -317,7 +528,7 @@ object Vault {
                 try {
                     backend.decrypt(v2Key(field), payload, null)
                 } catch (e: AEADBadTagException) {
-                    throw KeyLost(e)
+                    throw IntegrityViolation(e)
                 } finally {
                     payload.fill(0)
                 }
@@ -329,7 +540,7 @@ object Vault {
                 try {
                     withAuthKey(v1Alias(field), { v1Key(field) }) { backend.decrypt(it, blob, null) }
                 } catch (e: AEADBadTagException) {
-                    throw KeyLost(e)
+                    throw IntegrityViolation(e)
                 }
             }
         }
@@ -337,6 +548,31 @@ object Vault {
             decodeUtf8ToChars(plain)
         } finally {
             plain.fill(0)
+        }
+    }
+
+    private fun decryptV5(
+        mode: String,
+        tag: ByteArray,
+        cardId: Long,
+        field: String,
+        blob: ByteArray,
+        requireAuth: Boolean,
+    ): ByteArray {
+        val headerLen = tag.size + 1
+        if (blob.size <= headerLen) throw IntegrityViolation()
+        val tierByte = blob[tag.size]
+        val cardDek = unwrapCardDek(cardId, requireAuth)
+        val subkey = deriveFieldSubkey(cardDek, cardId, field, tierByte)
+        val payload = blob.copyOfRange(headerLen, blob.size)
+        return try {
+            Keys.decryptWithRawKey(subkey, payload, v5Aad(mode, cardId, field, tierByte))
+        } catch (e: AEADBadTagException) {
+            throw IntegrityViolation(e)
+        } finally {
+            payload.fill(0)
+            subkey.fill(0)
+            cardDek.fill(0)
         }
     }
 
@@ -405,31 +641,46 @@ object Vault {
         val blobs = listOfNotNull(s.numberEnc, s.expiryEnc, s.cvvEnc, s.holderEnc)
         if (blobs.isEmpty()) return false
         return if (deviceSecure) {
-            blobs.any { !hasTag(it, V4_TAG) }
+            blobs.any { !isAuthV5(it) }
         } else {
-            blobs.any { !hasTag(it, V2_TAG) && !hasTag(it, V4_TAG) }
+            blobs.any { !hasTag(it, V5_OPEN_TAG) && !isAuthV5(it) }
         }
     }
 
-    /** Re-seals legacy V1/V2/V3 or unbound V4 blobs into `cardId`-bound V4 chip-hardened auth-bound blobs while authenticated. */
+    /** Re-seals legacy V1/V2/V3/V4 blobs into V5 per-card hardware-wrapped envelopes while authenticated. */
     fun upgradeIfNeeded(cardId: Long, s: CardSecret, draft: SensitiveDraft, deviceSecure: Boolean): EncryptedDraft? {
         if (!needsAuthUpgrade(s, deviceSecure) || draft.isEmpty) return null
         return encrypt(cardId, draft, requireAuth = deviceSecure)
     }
 
-    /** Re-seals legacy V1/V2/V3 or unbound V4 blobs into `cardId`-bound V4 chip-hardened auth-bound blobs while authenticated. */
+    /** Re-seals legacy V1/V2/V3/V4 blobs into V5 per-card hardware-wrapped envelopes while authenticated. */
     fun upgradeIfNeeded(cardId: Long, s: CardSecret, draft: SecretDraft, deviceSecure: Boolean): EncryptedDraft? {
         if (!needsAuthUpgrade(s, deviceSecure) || draft.isEmpty) return null
         return encrypt(cardId, draft, requireAuth = deviceSecure)
     }
 
-    /** Cryptographically destroys all vault keys during full local wipe. */
+    /** Cryptographically shreds a single card's per-card DEK upon card deletion. */
+    fun shredCardKey(cardId: Long) {
+        synchronized(dekLock) {
+            dekStore.remove("$V5_MODE_AUTH:$cardId")
+            dekStore.remove("$V5_MODE_OPEN:$cardId")
+        }
+    }
+
+    /** Cryptographically destroys all vault keys (V1-V5), wrapped card DEKs, session keys, and probes. */
     fun destroyAllKeys() {
+        synchronized(dekLock) {
+            dekStore.clear()
+        }
         for (f in FIELDS) {
             backend.delete(v1Alias(f))
             backend.delete(v2Alias(f))
             backend.delete(v3Alias(f))
             backend.delete(v4Alias(f))
         }
+        backend.delete(MASTER_KEK_V5_ALIAS)
+        backend.delete(OPEN_KEK_V5_ALIAS)
+        backend.delete(EncryptedStateStore.SESSION_BUNDLE_ALIAS)
+        Keys.deleteInternalProbes()
     }
 }

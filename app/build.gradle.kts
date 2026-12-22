@@ -91,8 +91,8 @@ android {
 
         val releaseTaskRequested = gradle.startParameter.taskNames.any { raw ->
             val name = raw.substringAfterLast(':')
-            name.equals("assembleRelease", ignoreCase = true) ||
-                name.equals("bundleRelease", ignoreCase = true)
+            (name.startsWith("assemble", ignoreCase = true) || name.startsWith("bundle", ignoreCase = true)) &&
+                name.endsWith("Release", ignoreCase = true)
         }
         if (releaseTaskRequested) {
             validateReleaseSigning()
@@ -100,10 +100,10 @@ android {
         gradle.taskGraph.whenReady {
             val runningReleaseBuild = allTasks.any { task ->
                 task.project == project && (
-                    task.name == "assembleRelease" ||
-                        task.name == "bundleRelease" ||
-                        task.name == "packageRelease" ||
-                        task.name == "signReleaseBundle"
+                    (task.name.startsWith("assemble") && task.name.endsWith("Release")) ||
+                        (task.name.startsWith("bundle") && task.name.endsWith("Release")) ||
+                        (task.name.startsWith("package") && task.name.endsWith("Release")) ||
+                        (task.name.startsWith("sign") && task.name.endsWith("ReleaseBundle"))
                     )
             }
             if (runningReleaseBuild) {
@@ -121,7 +121,7 @@ android {
                     storePassword = storePass
                     keyAlias = alias
                     keyPassword = keyPass
-                    enableV1Signing = true
+                    enableV1Signing = false
                     enableV2Signing = true
                 }
             }
@@ -142,7 +142,24 @@ android {
         }
     }
 
-    buildFeatures { compose = true }
+    flavorDimensions += "network"
+    productFlavors {
+        create("full") {
+            dimension = "network"
+            isDefault = true
+            buildConfigField("boolean", "OFFLINE_BUILD", "false")
+        }
+        create("offline") {
+            dimension = "network"
+            versionNameSuffix = "-offline"
+            buildConfigField("boolean", "OFFLINE_BUILD", "true")
+        }
+    }
+
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -185,7 +202,7 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.11.1")
     implementation("androidx.navigation:navigation-compose:2.10.2")
     implementation("androidx.biometric:biometric:1.4.0")
-    implementation("com.google.android.play:integrity:1.7.0")
+    "fullImplementation"("com.google.android.play:integrity:1.7.0")
     implementation("androidx.work:work-runtime-ktx:2.12.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.11.0")
@@ -197,16 +214,16 @@ dependencies {
     implementation("net.zetetic:sqlcipher-android:4.22.0@aar")
     implementation("androidx.sqlite:sqlite-ktx:2.7.1")
 
-    // v1.1 statement ingestion
-    implementation("com.sun.mail:android-mail:1.6.8")
-    implementation("com.sun.mail:android-activation:1.6.8")
+    // v1.1 statement ingestion (IMAP libraries compiled into `full` flavor only; `offline` is PDF-only).
+    "fullImplementation"("com.sun.mail:android-mail:1.6.8")
+    "fullImplementation"("com.sun.mail:android-activation:1.6.8")
     implementation("com.tom-roush:pdfbox-android:2.0.27.0")
 
-    // On-device camera & unbundled offline ML Kit OCR (Play Services pre-fetches OCR model on install).
+    // On-device camera & bundled 100% offline ML Kit OCR (model ships inside the APK; zero Play Services IPC).
     implementation("androidx.camera:camera-camera2:1.7.0")
     implementation("androidx.camera:camera-lifecycle:1.7.0")
     implementation("androidx.camera:camera-view:1.7.0")
-    implementation("com.google.android.gms:play-services-mlkit-text-recognition:19.0.2")
+    implementation("com.google.mlkit:text-recognition:16.0.1")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.apache.pdfbox:pdfbox:3.0.8")

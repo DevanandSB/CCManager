@@ -2,6 +2,7 @@ package com.devanandsb.ccmanager.catalog
 
 import android.content.Context
 import android.net.Uri
+import com.devanandsb.ccmanager.security.SecurityGuard
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
@@ -43,8 +44,13 @@ object DevaluationEngine {
     suspend fun extractTextFromPdfUri(context: Context, uri: Uri): String = withContext(Dispatchers.IO) {
         PDFBoxResourceLoader.init(context.applicationContext)
         context.contentResolver.openInputStream(uri)?.use { stream ->
-            PDDocument.load(stream).use { doc ->
-                PDFTextStripper().getText(doc).trim()
+            val bytes = SecurityGuard.readBytesBounded(stream, 20_000_000, "PDF")
+            try {
+                PDDocument.load(bytes).use { doc ->
+                    PDFTextStripper().getText(doc).trim()
+                }
+            } finally {
+                bytes.fill(0)
             }
         } ?: ""
     }

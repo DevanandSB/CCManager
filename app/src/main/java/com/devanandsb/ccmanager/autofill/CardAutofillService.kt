@@ -59,7 +59,7 @@ class CardAutofillService : AutofillService() {
                     }
                     val sender = PendingIntent.getActivity(
                         this@CardAutofillService,
-                        card.id.toInt(),
+                        (card.id.hashCode() and 0x7FFFFFFF),
                         intent,
                         PendingIntent.FLAG_CANCEL_CURRENT or PendingIntent.FLAG_IMMUTABLE,
                     ).intentSender

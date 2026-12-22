@@ -21,14 +21,27 @@ import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
-enum class HardwareSecurityLevel {
-    STRONGBOX,
-    TEE,
-    SOFTWARE,
-    MISSING,
+enum class HardwareSecurityLevel(val tierByte: Byte) {
+    /** Priority 1: Discrete physical security chip / StrongBox HSM (Titan M/M2, Knox Vault, SPU). */
+    STRONGBOX(0x01),
+
+    /** Priority 2: Hardware / OEM Trusted Execution Environment (Knox TEE, ThinkShield TEE, TrustZone). */
+    TEE(0x02),
+
+    /** Priority 3: Software-only Keystore (hardened with multi-layer HKDF-SHA256 envelope). */
+    SOFTWARE(0x03),
+
+    MISSING(0x00),
 }
 
-/** AES-256-GCM keys held in hardware-backed Android Keystore. Blobs are iv(12) || ciphertext+tag. */
+/**
+ * AES-256-GCM keys held in Android Keystore using strict hardware priority:
+ * 1. Discrete Physical Security Chip (StrongBox KeyMint/Keymaster HSM)
+ * 2. Hardware / OEM Trusted Execution Environment (TEE)
+ * 3. Software fallback (verified and surfaced explicitly via [HardwareSecurityLevel])
+ *
+ * Blobs are `iv(12) || ciphertext+tag(16)`.
+ */
 object Keys {
     private const val STORE = "AndroidKeyStore"
     private const val TRANSFORM = "AES/GCM/NoPadding"
@@ -36,41 +49,75 @@ object Keys {
     private const val STRONGBOX_PROBE_ALIAS = "cc_hw_probe_v1"
     private const val UNLOCKED_PROBE_ALIAS = "cc_unlocked_probe_v1"
     private val unlockedDeviceSupport = ConcurrentHashMap<String, Boolean>()
+    private val achievedLevels = ConcurrentHashMap<String, HardwareSecurityLevel>()
 
-    /** Seconds a vault key stays usable after a biometric / device-credential auth. */
-    const val AUTH_WINDOW_SECONDS = 15
+    /**
+     * Seconds a vault key stays usable after a biometric / device-credential auth.
+     * Tightened to 5s to minimize post-auth reuse window while still covering multi-field decrypts.
+     */
+    const val AUTH_WINDOW_SECONDS = 5
 
     fun getOrCreate(
         alias: String,
         requireAuth: Boolean,
         preferStrongBox: Boolean = false,
         unlockedDeviceRequired: Boolean = false,
-    ): SecretKey {
-        val ks = KeyStore.getInstance(STORE).apply { load(null) }
-        (ks.getKey(alias, null) as? SecretKey)?.let { return it }
+    ): SecretKey = getOrCreateWithTier(
+        alias = alias,
+        requireAuth = requireAuth,
+        preferStrongBox = preferStrongBox,
+        unlockedDeviceRequired = unlockedDeviceRequired,
+    ).first
 
+    /**
+     * Retrieves or generates a Keystore key and cryptographically verifies its real backing level
+     * via [KeyInfo.securityLevel] (never trusting feature flags alone).
+     */
+    fun getOrCreateWithTier(
+        alias: String,
+        requireAuth: Boolean,
+        preferStrongBox: Boolean = false,
+        unlockedDeviceRequired: Boolean = false,
+    ): Pair<SecretKey, HardwareSecurityLevel> {
+        val ks = KeyStore.getInstance(STORE).apply { load(null) }
+        (ks.getKey(alias, null) as? SecretKey)?.let { existing ->
+            val level = achievedLevels[alias] ?: inspectKeySecurityLevel(null, existing).also {
+                if (it != HardwareSecurityLevel.MISSING) achievedLevels[alias] = it
+            }
+            return existing to level
+        }
+
+        // Priority 1: Dedicated discrete physical security chip (StrongBox HSM).
         if (preferStrongBox && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             try {
-                return generateWithFallback(
+                val key = generateWithFallback(
                     alias = alias,
                     requireAuth = requireAuth,
                     strongBox = true,
                     unlockedDeviceRequired = unlockedDeviceRequired,
                 )
+                val level = inspectKeySecurityLevel(null, key)
+                achievedLevels[alias] = level
+                return key to level
             } catch (_: StrongBoxUnavailableException) {
-                // Device has no StrongBox chip; fall through to standard hardware TEE.
+                // Device has no StrongBox chip; fall through to Priority 2 (Hardware TEE).
             } catch (_: ProviderException) {
                 // Some OEM Keystore providers throw ProviderException when StrongBox is unavailable.
             } catch (_: InvalidAlgorithmParameterException) {
                 // Some HALs reject parameter combinations under StrongBox.
             }
         }
-        return generateWithFallback(
+
+        // Priority 2 / 3: Hardware TEE (or verified Software fallback if the device lacks TEE).
+        val key = generateWithFallback(
             alias = alias,
             requireAuth = requireAuth,
             strongBox = false,
             unlockedDeviceRequired = unlockedDeviceRequired,
         )
+        val level = inspectKeySecurityLevel(null, key)
+        achievedLevels[alias] = level
+        return key to level
     }
 
     private fun generateWithFallback(
@@ -87,7 +134,6 @@ object Keys {
             } catch (e: StrongBoxUnavailableException) {
                 if (strongBox) throw e
             } catch (e: ProviderException) {
-                // On some devices setUnlockedDeviceRequired(true) raises ProviderException with StrongBox or TEE.
                 if (strongBox) throw e
             } catch (_: InvalidAlgorithmParameterException) {
                 // Retry without unlockedDeviceRequired.
@@ -133,7 +179,8 @@ object Keys {
                 @Suppress("DEPRECATION")
                 spec.setUserAuthenticationValidityDurationSeconds(AUTH_WINDOW_SECONDS)
             }
-            // Enrolling a new fingerprint must not destroy the stored cards.
+            // Trade-off: keep card data readable after user adds a fingerprint, while TransactionSigner
+            // enforces strict invalidation on enrollment for per-action biometric signing keys.
             spec.setInvalidatedByBiometricEnrollment(false)
         }
 
@@ -143,9 +190,19 @@ object Keys {
         }
     }
 
-    fun securityLevelOf(context: Context?, alias: String): HardwareSecurityLevel = runCatching {
-        val ks = KeyStore.getInstance(STORE).apply { load(null) }
-        val key = ks.getKey(alias, null) as? SecretKey ?: return HardwareSecurityLevel.MISSING
+    fun securityLevelOf(context: Context?, alias: String): HardwareSecurityLevel {
+        return try {
+            val ks = KeyStore.getInstance(STORE).apply { load(null) }
+            val key = ks.getKey(alias, null) as? SecretKey ?: return HardwareSecurityLevel.MISSING
+            inspectKeySecurityLevel(context, key).also {
+                if (it != HardwareSecurityLevel.MISSING) achievedLevels[alias] = it
+            }
+        } catch (_: Exception) {
+            HardwareSecurityLevel.MISSING
+        }
+    }
+
+    private fun inspectKeySecurityLevel(context: Context?, key: SecretKey): HardwareSecurityLevel = runCatching {
         val factory = SecretKeyFactory.getInstance(key.algorithm, STORE)
         val info = factory.getKeySpec(key, KeyInfo::class.java) as KeyInfo
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -174,13 +231,15 @@ object Keys {
 
     private fun canUseStrongBoxProbe(): Boolean = runCatching {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return false
-        val ks = KeyStore.getInstance(STORE).apply { load(null) }
-        val key = (ks.getKey(STRONGBOX_PROBE_ALIAS, null) as? SecretKey)
-            ?: generate(STRONGBOX_PROBE_ALIAS, requireAuth = false, strongBox = true, unlockedDeviceRequired = false)
-        val factory = SecretKeyFactory.getInstance(key.algorithm, STORE)
-        val info = factory.getKeySpec(key, KeyInfo::class.java) as KeyInfo
-        @Suppress("DEPRECATION")
-        info.isInsideSecureHardware
+        try {
+            val key = generate(STRONGBOX_PROBE_ALIAS, requireAuth = false, strongBox = true, unlockedDeviceRequired = false)
+            val factory = SecretKeyFactory.getInstance(key.algorithm, STORE)
+            val info = factory.getKeySpec(key, KeyInfo::class.java) as KeyInfo
+            @Suppress("DEPRECATION")
+            info.isInsideSecureHardware
+        } finally {
+            delete(STRONGBOX_PROBE_ALIAS)
+        }
     }.getOrDefault(false)
 
     fun isInsideSecureHardware(alias: String): Boolean =
@@ -191,7 +250,7 @@ object Keys {
 
     /**
      * Reports whether `setUnlockedDeviceRequired(true)` succeeded for [alias] (or is supported by
-     * this device's Keystore HAL when probing a previously generated key).
+     * this device's Keystore HAL). Temporary probe keys are deleted immediately after inspection.
      */
     fun isUnlockedDeviceRequiredSupported(alias: String): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return false
@@ -203,24 +262,25 @@ object Keys {
 
     private fun canUseUnlockedDeviceProbe(): Boolean = runCatching {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return false
-        val ks = KeyStore.getInstance(STORE).apply { load(null) }
-        val existing = ks.getKey(UNLOCKED_PROBE_ALIAS, null) as? SecretKey
-        if (existing != null) {
-            unlockedDeviceSupport[UNLOCKED_PROBE_ALIAS] = true
-            return true
+        try {
+            generate(UNLOCKED_PROBE_ALIAS, requireAuth = false, strongBox = false, unlockedDeviceRequired = true)
+            true
+        } finally {
+            delete(UNLOCKED_PROBE_ALIAS)
         }
-        generate(UNLOCKED_PROBE_ALIAS, requireAuth = false, strongBox = false, unlockedDeviceRequired = true)
-        unlockedDeviceSupport[UNLOCKED_PROBE_ALIAS] = true
-        true
-    }.getOrElse {
-        unlockedDeviceSupport[UNLOCKED_PROBE_ALIAS] = false
-        false
-    }
+    }.getOrDefault(false)
 
     /** Removes a key entry, so the next [getOrCreate] makes a fresh one. */
     fun delete(alias: String) {
         unlockedDeviceSupport.remove(alias)
+        achievedLevels.remove(alias)
         try { KeyStore.getInstance(STORE).apply { load(null) }.deleteEntry(alias) } catch (_: Exception) {}
+    }
+
+    /** Removes any leftover hardware probe keys. */
+    fun deleteInternalProbes() {
+        delete(STRONGBOX_PROBE_ALIAS)
+        delete(UNLOCKED_PROBE_ALIAS)
     }
 
     /**
@@ -287,4 +347,3 @@ object Keys {
         return decrypt(spec, blob, aad)
     }
 }
-

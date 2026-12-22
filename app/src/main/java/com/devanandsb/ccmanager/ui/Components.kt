@@ -3,7 +3,6 @@ package com.devanandsb.ccmanager.ui
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -13,7 +12,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
@@ -25,7 +23,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -66,6 +63,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -74,6 +72,8 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.layout
+import kotlin.math.roundToInt
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
@@ -279,28 +279,39 @@ fun <T> SegmentedPillBar(
     val trackColor = if (isDark) MaterialTheme.colorScheme.surfaceContainerLow else MaterialTheme.colorScheme.surfaceContainer
     val thumbSelected = if (isDark) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.surfaceContainerLowest
     val selectedIndex = items.indexOf(selected).coerceAtLeast(0)
+    val count = items.size.coerceAtLeast(1)
+    val animatedIndexState = animateFloatAsState(
+        targetValue = selectedIndex.toFloat(),
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = Spring.DampingRatioLowBouncy),
+        label = "pillSlide",
+    )
 
-    BoxWithConstraints(
+    Box(
         modifier
             .clip(trackShape)
             .background(trackColor)
             .border(0.7.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f), trackShape)
-            .padding(4.dp)
+            .padding(4.dp),
     ) {
-        val count = items.size.coerceAtLeast(1)
-        val segmentWidth = maxWidth / count
-        val animatedOffset by animateDpAsState(
-            targetValue = segmentWidth * selectedIndex,
-            animationSpec = spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = Spring.DampingRatioLowBouncy),
-            label = "pillSlide",
-        )
-
-        // Smooth sliding background pill
+        // Smooth sliding background pill positioned strictly in the placement phase (no BoxWithConstraints).
         Box(
             Modifier
-                .offset(x = animatedOffset)
-                .width(segmentWidth)
-                .height(44.dp)
+                .matchParentSize()
+                .layout { measurable, constraints ->
+                    val segW = constraints.maxWidth / count
+                    val placeable = measurable.measure(
+                        constraints.copy(
+                            minWidth = segW,
+                            maxWidth = segW,
+                            minHeight = constraints.maxHeight,
+                            maxHeight = constraints.maxHeight,
+                        ),
+                    )
+                    layout(constraints.maxWidth, constraints.maxHeight) {
+                        val x = (segW * animatedIndexState.value).roundToInt()
+                        placeable.placeRelative(x, 0)
+                    }
+                }
                 .then(
                     if (!isDark) Modifier.shadow(3.dp, thumbShape, ambientColor = Color.Black.copy(alpha = 0.12f))
                     else Modifier,
@@ -310,7 +321,7 @@ fun <T> SegmentedPillBar(
                 .then(
                     if (isDark) Modifier.border(0.6.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f), thumbShape)
                     else Modifier,
-                )
+                ),
         )
 
         // Interactive labels over the track
@@ -834,7 +845,7 @@ fun VaultFilterChip(
     val isDark = LocalIsDark.current
     val selectedBg = if (isDark) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
     val selectedFg = if (isDark) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.surface
-    val bg by animateColorAsState(
+    val bgState = animateColorAsState(
         if (selected) selectedBg else Color.Transparent,
         animationSpec = tween(150),
         label = "chipBg",
@@ -849,7 +860,7 @@ fun VaultFilterChip(
     Row(
         modifier
             .clip(CircleShape)
-            .background(bg)
+            .drawBehind { drawRect(bgState.value) }
             .border(0.9.dp, border, CircleShape)
             .clickable(onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 8.dp),
@@ -974,7 +985,7 @@ fun CircularUtilizationGauge(
     strokeWidth: Dp = 6.dp,
 ) {
     val clamped = fraction.coerceIn(0f, 1f)
-    val animated by animateFloatAsState(
+    val animatedState = animateFloatAsState(
         targetValue = clamped,
         animationSpec = tween(durationMillis = 520, easing = VaultEase),
         label = "utilGauge",
@@ -991,6 +1002,7 @@ fun CircularUtilizationGauge(
             val strokePx = strokeWidth.toPx()
             val inset = strokePx / 2f
             val arcSize = Size(this.size.width - strokePx, this.size.height - strokePx)
+            val animated = animatedState.value
             drawArc(
                 color = trackColor,
                 startAngle = 0f,

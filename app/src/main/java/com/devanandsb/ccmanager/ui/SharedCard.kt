@@ -18,9 +18,13 @@ val LocalSharedTransitionScope = staticCompositionLocalOf<SharedTransitionScope?
 /** The nav destination's enter/exit scope, so a card can tell which side of the transition it is on. */
 val LocalNavAnimatedScope = compositionLocalOf<AnimatedVisibilityScope?> { null }
 
+/** Shared duration and curve for screen push/pop and shared card bounds so both land together. */
+const val NAV_TRANSITION_MS = 300
+val NavTransitionEasing = FastOutSlowInEasing
+
 // Same timing as the push/pop slide, so the card lands as the screen does.
 @OptIn(ExperimentalSharedTransitionApi::class)
-private val CardBounds = BoundsTransform { _, _ -> tween(300, easing = FastOutSlowInEasing) }
+private val CardBounds = BoundsTransform { _, _ -> tween(NAV_TRANSITION_MS, easing = NavTransitionEasing) }
 
 /**
  * Marks a card face as the same card on both screens (key per card id): on push it grows from the stack
