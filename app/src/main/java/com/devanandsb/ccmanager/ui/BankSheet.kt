@@ -26,6 +26,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -63,12 +64,14 @@ fun BankSheet(selected: String, onSelect: (String) -> Unit, onDismiss: () -> Uni
         scope.launch { state.hide() }.invokeOnCompletion { if (!state.isVisible) onDismiss() }
     }
 
-    val names = Issuers.all.map { it.name }
-    val known = POPULAR.filter { it in names }
-    val popular = known + listOf(selected).filter { it != OTHER && it !in known && it in names }
-    val az = names.filter { it != OTHER }.sortedBy { it.lowercase() } + names.filter { it == OTHER }
+    val names = remember { Issuers.all.map { it.name } }
+    val known = remember(names) { POPULAR.filter { it in names } }
+    val popular = remember(known, selected, names) {
+        known + listOf(selected).filter { it != OTHER && it !in known && it in names }
+    }
+    val az = remember(names) { names.filter { it != OTHER }.sortedBy { it.lowercase() } + names.filter { it == OTHER } }
     val q = query.trim()
-    val results = if (q.isEmpty()) null else az.filter { it.contains(q, ignoreCase = true) }
+    val results = remember(q, az) { if (q.isEmpty()) null else az.filter { it.contains(q, ignoreCase = true) } }
     // As tall as the list needs, never more than most of the screen.
     val maxHeight = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.height.toDp() * 0.7f }
 
@@ -86,18 +89,18 @@ fun BankSheet(selected: String, onSelect: (String) -> Unit, onDismiss: () -> Uni
             contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 24.dp),
         ) {
             if (results != null) {
-                if (results.isEmpty()) item("none") {
+                if (results.isEmpty()) item(key = "none", contentType = "empty") {
                     Text(
                         "No bank matches \"$q\". Pick Other if it isn't listed.", style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 8.dp, vertical = 16.dp),
                     )
                 }
-                items(results, key = { "r_$it" }) { BankRow(it, it == selected) { pick(it) } }
+                items(results, key = { "r_$it" }, contentType = { "bank_row" }) { BankRow(it, it == selected) { pick(it) } }
             } else {
-                item("h_popular") { SheetSectionLabel("Popular") }
-                items(popular, key = { "p_$it" }) { BankRow(it, it == selected) { pick(it) } }
-                item("h_all") { SheetSectionLabel("All banks") }
-                items(az, key = { "a_$it" }) { BankRow(it, it == selected) { pick(it) } }
+                item(key = "h_popular", contentType = "section") { SheetSectionLabel("Popular") }
+                items(popular, key = { "p_$it" }, contentType = { "bank_row" }) { BankRow(it, it == selected) { pick(it) } }
+                item(key = "h_all", contentType = "section") { SheetSectionLabel("All banks") }
+                items(az, key = { "a_$it" }, contentType = { "bank_row" }) { BankRow(it, it == selected) { pick(it) } }
             }
         }
     }

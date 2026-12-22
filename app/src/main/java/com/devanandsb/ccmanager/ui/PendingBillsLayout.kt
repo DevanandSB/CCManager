@@ -69,9 +69,21 @@ fun PendingBillsLayout(
     onMarkPaid: (CardWithDue) -> Unit,
 ) {
     val haptics = LocalHapticFeedback.current
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val windowWidthPx = androidx.compose.ui.platform.LocalWindowInfo.current.containerSize.width
+    val screenWidthDp = with(density) { windowWidthPx.toDp().value.toInt() }
+    val carouselCardWidth = remember(screenWidthDp) { (screenWidthDp - 56).coerceIn(260, 365).dp }
     val shownCards = remember(cards, selectedTagId) {
         val filtered = selectedTagId?.let { tid -> cards.filter { it.card.hasTag(tid) } } ?: cards
         filtered.distinctBy { it.card.id }
+    }
+    val tagById = remember(availableTags) { availableTags.associateBy { it.id } }
+    val tagCounts = remember(cards, availableTags) {
+        val map = HashMap<Long, Int>(availableTags.size)
+        for (tag in availableTags) {
+            map[tag.id] = cards.count { it.card.hasTag(tag.id) }
+        }
+        map
     }
 
     Column(Modifier.fillMaxWidth()) {
@@ -111,7 +123,7 @@ fun PendingBillsLayout(
                     onClick = { onSelectTag(null) },
                 )
                 availableTags.forEach { tag ->
-                    val count = cards.count { it.card.hasTag(tag.id) }
+                    val count = tagCounts[tag.id] ?: 0
                     VaultFilterChip(
                         label = "${tag.name} ($count)",
                         selected = selectedTagId == tag.id,
@@ -132,14 +144,14 @@ fun PendingBillsLayout(
         LazyRow(
             modifier = Modifier.fillMaxWidth(),
             contentPadding = PaddingValues(horizontal = Gutter),
-            horizontalArrangement = Arrangement.spacedBy(22.dp),
+            horizontalArrangement = Arrangement.spacedBy(18.dp),
         ) {
-            items(shownCards, key = { it.card.id }) { cw ->
-                val cardTags = remember(cw.card.tagIds, cw.card.tagId, availableTags) {
-                    cw.card.tagIdList.mapNotNull { tid -> availableTags.firstOrNull { it.id == tid } }
+            items(shownCards, key = { it.card.id }, contentType = { "carousel_card" }) { cw ->
+                val cardTags = remember(cw.card.tagIds, cw.card.tagId, tagById) {
+                    cw.card.tagIdList.mapNotNull { tid -> tagById[tid] }
                 }
                 Column(
-                    modifier = Modifier.width(365.dp),
+                    modifier = Modifier.width(carouselCardWidth),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     CardFace(

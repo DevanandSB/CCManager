@@ -53,7 +53,7 @@ class CardsApp : Application() {
         // Checked before the database is opened (opening creates it).
         if (!prefs.onboardedKnown) prefs.onboarded = getDatabasePath(AppDatabase.FILE).exists()
         db = AppDatabase.open(this, DbKey.passphrase(this))
-        repo = Repo(db.dao(), db.ledger(), this)
+        repo = Repo(db.dao(), db.ledger(), this, scope)
         Notifications.createChannel(this)
         SweepWorker.enqueue(this)
         MissingStatementWorker.enqueue(this)

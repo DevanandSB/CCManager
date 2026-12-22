@@ -89,6 +89,8 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
+private val MailMonthYearFmt: DateTimeFormatter = DateTimeFormatter.ofPattern("MMMM yyyy", Locale.ENGLISH)
+
 @Composable
 fun MailScreen(
     ledger: Ledger,
@@ -508,10 +510,9 @@ private fun RecentImports(
     } else {
         Panel(padded = false) {
             Column {
-                val fmt = DateTimeFormatter.ofPattern("MMMM yyyy", Locale.ENGLISH)
                 shown.groupBy { YearMonth.from(Instant.ofEpochMilli(it.receivedAt).atZone(ZoneId.systemDefault())) }.forEach { (ym, list) ->
                     Text(
-                        ym.format(fmt), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        ym.format(MailMonthYearFmt), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 4.dp),
                     )
                     list.forEachIndexed { i, e ->

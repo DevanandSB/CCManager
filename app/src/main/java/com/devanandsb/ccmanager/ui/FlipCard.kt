@@ -60,16 +60,17 @@ fun FlipCard(
 ) {
     var shown by remember { mutableStateOf<SecretDraft?>(null) }
     if (revealed != null) shown = revealed
-    val angle by animateFloatAsState(
+    val angleState = animateFloatAsState(
         if (revealed != null) 180f else 0f, tween(FLIP_MS, easing = FastOutSlowInEasing), label = "flip",
     )
+    val showFront by remember { androidx.compose.runtime.derivedStateOf { angleState.value <= 90f } }
     Box(
         modifier.fillMaxWidth().graphicsLayer {
-            rotationY = angle
+            rotationY = angleState.value
             cameraDistance = 16f * density
         },
     ) {
-        if (angle <= 90f) CardFace(cw, totalCardsCount = totalCardsCount)
+        if (showFront) CardFace(cw, totalCardsCount = totalCardsCount)
         else Box(Modifier.graphicsLayer { rotationY = 180f }) { CardBack(cw, shown, stored, progress, onCopy) }
     }
 }
@@ -91,6 +92,7 @@ object FlipBack {
 @Composable
 fun LandingFlip(cw: CardWithDue, p: FlipBack.Pending, modifier: Modifier = Modifier, totalCardsCount: Int = 2) {
     val angle = remember(p) { Animatable(180f) }
+    val showFront by remember(angle) { androidx.compose.runtime.derivedStateOf { angle.value <= 90f } }
     LaunchedEffect(p) {
         angle.animateTo(0f, tween(FLIP_MS, easing = FastOutSlowInEasing))
         FlipBack.done(p)
@@ -101,7 +103,7 @@ fun LandingFlip(cw: CardWithDue, p: FlipBack.Pending, modifier: Modifier = Modif
             cameraDistance = 16f * density
         },
     ) {
-        if (angle.value <= 90f) CardFace(cw, ownShadow = false, totalCardsCount = totalCardsCount)
+        if (showFront) CardFace(cw, ownShadow = false, totalCardsCount = totalCardsCount)
         else Box(Modifier.graphicsLayer { rotationY = 180f }) { CardBack(cw, p.shown, p.stored, 0f) { _, _ -> } }
     }
 }

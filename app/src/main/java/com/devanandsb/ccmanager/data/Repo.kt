@@ -12,28 +12,50 @@ import com.devanandsb.ccmanager.ui.addAppliedUnstmtPayKeys
 import com.devanandsb.ccmanager.ui.clearAppliedUnstmtPayKeys
 import com.devanandsb.ccmanager.ui.getAppliedUnstmtPayKeys
 import com.devanandsb.ccmanager.ui.setPostSpendPaise
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.shareIn
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 
-class Repo(private val dao: CardDao, private val ledgerDao: LedgerDao, private val context: Context) {
+class Repo(
+    private val dao: CardDao,
+    private val ledgerDao: LedgerDao,
+    private val context: Context,
+    scope: CoroutineScope? = null,
+) {
 
     val ledger = Ledger(ledgerDao) { cardId -> syncOutstandingFromStatement(cardId) }
 
     /** Every card, archived included (for history: activity, statements, detail). */
-    val everyCard: Flow<List<CardWithDue>> =
-        combine(dao.observeCards(), dao.observePayments(), ledgerDao.observeStatements(), ledgerDao.observeTxns()) { cards, payments, statements, txns ->
+    private val everyCardRaw: Flow<List<CardWithDue>> =
+        combine(
+            dao.observeCards(),
+            dao.observePayments(),
+            ledgerDao.observeStatementSummaries(),
+            ledgerDao.observeTxns(),
+        ) { cards, payments, statements, txns ->
             val today = LocalDate.now()
             val liveAllowed = false
+            val paymentsByCard = payments.groupBy { it.cardId }
+            val statementsByCard = statements.groupBy { it.cardId }
+            val txnsByCard = txns.groupBy { it.cardId }
             cards.map { c ->
-                val due = Billing.dueInfo(c, payments, today, statements)
+                val cardPayments = paymentsByCard[c.id].orEmpty()
+                val cardStatements = statementsByCard[c.id].orEmpty()
+                val cardTxns = txnsByCard[c.id].orEmpty()
+                val due = Billing.dueInfo(c, cardPayments, today, cardStatements)
                 val pb = computePostBalanceForCard(
                     card = c,
-                    statements = statements,
-                    txns = txns,
+                    statements = cardStatements,
+                    txns = cardTxns,
                     savedPref = com.devanandsb.ccmanager.ui.getPostSpendPaise(context, c.id),
                     livePermitted = liveAllowed,
                 )
@@ -46,14 +68,23 @@ class Repo(private val dao: CardDao, private val ledgerDao: LedgerDao, private v
                         .thenBy { it.card.last4 }
                         .thenBy { it.card.id }
                 )
-        }
+        }.flowOn(Dispatchers.Default)
+
+    val everyCard: Flow<List<CardWithDue>> = if (scope != null) {
+        everyCardRaw.shareIn(scope, SharingStarted.WhileSubscribed(5_000), replay = 1)
+    } else {
+        everyCardRaw
+    }
 
     /** Active cards with their current cycle, pinned first, then soonest due. */
-    val cards: Flow<List<CardWithDue>> = everyCard.map { list -> list.filter { it.card.archivedAt == null } }
+    val cards: Flow<List<CardWithDue>> = everyCard
+        .map { list -> list.filter { it.card.archivedAt == null } }
+        .distinctUntilChanged()
 
     /** Archived cards, most recently archived first. */
-    val archived: Flow<List<CardWithDue>> =
-        everyCard.map { list -> list.filter { it.card.archivedAt != null }.sortedByDescending { it.card.archivedAt } }
+    val archived: Flow<List<CardWithDue>> = everyCard
+        .map { list -> list.filter { it.card.archivedAt != null }.sortedByDescending { it.card.archivedAt } }
+        .distinctUntilChanged()
 
     val payments: Flow<List<Payment>> = dao.observePayments()
 

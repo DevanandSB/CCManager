@@ -98,20 +98,45 @@ private data class CardBackground(val color: Long, val seed: Long) : (CacheDrawS
         val midStop = 0.45f + SOFTNESS * 0.15f
         val w = size.width
         val hgt = size.height
-        val blobs = tones.map { t ->
+        val blobs = Array(tones.size) { i ->
             val center = Offset(rnd.nextFloat() * w, rnd.nextFloat() * hgt)
             val radius = (110f + rnd.nextFloat() * 90f) * (1f + SOFTNESS * 0.6f) / 320f * w
-            Brush.radialGradient(
-                0f to t.copy(alpha = peak), midStop to t.copy(alpha = mid), 1f to t.copy(alpha = 0f),
+            val brush = Brush.radialGradient(
+                0f to tones[i].copy(alpha = peak), midStop to tones[i].copy(alpha = mid), 1f to tones[i].copy(alpha = 0f),
                 center = center, radius = radius,
-            ) to Pair(center, radius)
+            )
+            CachedBlob(brush, center, radius)
         }
         return onDrawBehind {
             drawRect(base)
-            blobs.forEach { (brush, cr) -> drawCircle(brush, radius = cr.second, center = cr.first) }
+            for (i in blobs.indices) {
+                val b = blobs[i]
+                drawCircle(b.brush, radius = b.radius, center = b.center)
+            }
         }
     }
 }
+
+private class CachedBlob(val brush: Brush, val center: Offset, val radius: Float)
+
+private val CardBadgeTextStyle = TextStyle(fontFamily = InstrumentSans, fontSize = 11.sp, fontWeight = FontWeight.SemiBold).tabular
+private val CardTitleTextStyle = TextStyle(fontFamily = Mulish, fontSize = 15.5.sp, fontWeight = FontWeight.Bold)
+private val CardPriorityTextStyle = TextStyle(fontFamily = InstrumentSans, fontSize = 9.sp, fontWeight = FontWeight.SemiBold)
+private val CardSubtitleTextStyle = TextStyle(fontFamily = InstrumentSans, fontSize = 12.sp, fontWeight = FontWeight.Medium).tabular
+private val CardNumberTextStyle = TextStyle(fontFamily = SourceCodePro, fontSize = 15.5.sp, letterSpacing = 1.4.sp, fontWeight = FontWeight.SemiBold).tabular
+private val CardLabelTextStyle = TextStyle(fontFamily = InstrumentSans, fontSize = 9.5.sp, letterSpacing = 1.2.sp, fontWeight = FontWeight.SemiBold)
+private val CardAmountTextStyle = TextStyle(fontFamily = Mulish, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold).tabular
+private val CardDueDateTextStyle = TextStyle(fontFamily = InstrumentSans, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold).tabular
+private val CardKindTextStyle = TextStyle(fontFamily = InstrumentSans, fontSize = 10.sp, letterSpacing = 1.8.sp, fontWeight = FontWeight.SemiBold)
+private val CardKindAltTextStyle = TextStyle(fontFamily = InstrumentSans, fontSize = 10.5.sp, letterSpacing = 2.sp, fontWeight = FontWeight.SemiBold)
+private val CardGlossBrush = Brush.linearGradient(
+    0f to Color.White.copy(alpha = 0.14f),
+    0.42f to Color.White.copy(alpha = 0.02f),
+    1f to Color.Black.copy(alpha = 0.12f),
+)
+private val CardChipMetallicBrush = Brush.linearGradient(
+    listOf(Color(0xFFF5E7BA), Color(0xFFD1AF62), Color(0xFFEDD998), Color(0xFFB89242)),
+)
 
 data class BadgeStyle(val text: String, val bg: Color, val fg: Color)
 
@@ -138,7 +163,7 @@ fun DueBadge(cw: CardWithDue, ink: Color = Color.White) {
     Text(
         s.text,
         color = s.fg,
-        style = TextStyle(fontFamily = InstrumentSans, fontSize = 11.sp, fontWeight = FontWeight.SemiBold).tabular,
+        style = CardBadgeTextStyle,
         modifier = Modifier
             .clip(CircleShape)
             .background(s.bg)
@@ -151,7 +176,7 @@ fun DueBadge(cw: CardWithDue, ink: Color = Color.White) {
 fun CardFace(cw: CardWithDue, modifier: Modifier = Modifier, ownShadow: Boolean = true, totalCardsCount: Int = 2) {
     val c = cw.card
     val onCard = remember(c.color, c.art, c.issuer, c.nickname) { cardInkFor(c) }
-    val dim = onCard.copy(alpha = if (onCard == Color.White) 0.76f else 0.70f)
+    val dim = remember(onCard) { onCard.copy(alpha = if (onCard == Color.White) 0.76f else 0.70f) }
     val specularRim = remember(onCard) {
         Brush.linearGradient(
             listOf(
@@ -161,18 +186,11 @@ fun CardFace(cw: CardWithDue, modifier: Modifier = Modifier, ownShadow: Boolean 
             ),
         )
     }
-    val gloss = remember {
-        Brush.linearGradient(
-            0f to Color.White.copy(alpha = 0.14f),
-            0.42f to Color.White.copy(alpha = 0.02f),
-            1f to Color.Black.copy(alpha = 0.12f),
-        )
-    }
     Box(
         modifier
             .fillMaxWidth()
             .aspectRatio(CARD_RATIO)
-            .then(if (ownShadow) Modifier.shadow(16.dp, CardShape, ambientColor = Color.Black.copy(alpha = 0.40f), spotColor = Color.Black.copy(alpha = 0.50f)) else Modifier)
+            .then(if (ownShadow) Modifier.shadow(14.dp, CardShape, ambientColor = Color.Black.copy(alpha = 0.38f), spotColor = Color.Black.copy(alpha = 0.48f)) else Modifier)
             .clip(CardShape)
             .border(1.dp, specularRim, CardShape)
             .semantics {
@@ -183,7 +201,7 @@ fun CardFace(cw: CardWithDue, modifier: Modifier = Modifier, ownShadow: Boolean 
             },
     ) {
         CardSurface(c, Modifier.matchParentSize())
-        Box(Modifier.matchParentSize().background(gloss))
+        Box(Modifier.matchParentSize().background(CardGlossBrush))
         CappedFontScale {
             Column(Modifier.fillMaxSize().padding(horizontal = 22.dp, vertical = 18.dp)) {
                 Row(Modifier.fillMaxWidth().height(STRIP_HEIGHT - 28.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -193,7 +211,7 @@ fun CardFace(cw: CardWithDue, modifier: Modifier = Modifier, ownShadow: Boolean 
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
                                 c.nickname, color = onCard,
-                                style = TextStyle(fontFamily = Mulish, fontSize = 15.5.sp, fontWeight = FontWeight.Bold),
+                                style = CardTitleTextStyle,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false),
                             )
                             if (totalCardsCount > 1 && (c.priority == com.devanandsb.ccmanager.data.CardPriority.PRIMARY || c.priority == com.devanandsb.ccmanager.data.CardPriority.SECONDARY)) {
@@ -202,7 +220,7 @@ fun CardFace(cw: CardWithDue, modifier: Modifier = Modifier, ownShadow: Boolean 
                                 Text(
                                     label,
                                     color = onCard,
-                                    style = TextStyle(fontFamily = InstrumentSans, fontSize = 9.sp, fontWeight = FontWeight.SemiBold),
+                                    style = CardPriorityTextStyle,
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(4.dp))
                                         .background(onCard.copy(alpha = 0.15f))
@@ -210,7 +228,7 @@ fun CardFace(cw: CardWithDue, modifier: Modifier = Modifier, ownShadow: Boolean 
                                 )
                             }
                         }
-                        Text("${c.issuer} · •• ${c.last4}", color = dim, style = TextStyle(fontFamily = InstrumentSans, fontSize = 12.sp, fontWeight = FontWeight.Medium).tabular, maxLines = 1)
+                        Text("${c.issuer} · •• ${c.last4}", color = dim, style = CardSubtitleTextStyle, maxLines = 1)
                     }
                     if (c.hasDues) DueBadge(cw, onCard)
                 }
@@ -218,39 +236,39 @@ fun CardFace(cw: CardWithDue, modifier: Modifier = Modifier, ownShadow: Boolean 
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         "•••• •••• •••• ${c.last4}", color = onCard,
-                        style = TextStyle(fontFamily = SourceCodePro, fontSize = 15.5.sp, letterSpacing = 1.4.sp, fontWeight = FontWeight.SemiBold).tabular,
+                        style = CardNumberTextStyle,
                     )
                 }
                 Spacer(Modifier.weight(1f))
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.SpaceBetween) {
                     if (c.isCredit && !c.billingSet) {
                         if (cw.totalUsedPaise > 0L) Column {
-                            Text("OUTSTANDING", color = dim, style = TextStyle(fontFamily = InstrumentSans, fontSize = 9.5.sp, letterSpacing = 1.2.sp, fontWeight = FontWeight.SemiBold))
-                            Text(Money.inr(cw.totalUsedPaise), color = onCard, style = TextStyle(fontFamily = Mulish, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold).tabular, maxLines = 1)
+                            Text("OUTSTANDING", color = dim, style = CardLabelTextStyle)
+                            Text(Money.inr(cw.totalUsedPaise), color = onCard, style = CardAmountTextStyle, maxLines = 1)
                         } else {
-                            Text(CardKind.label(c.kind).uppercase(), color = dim, style = TextStyle(fontFamily = InstrumentSans, fontSize = 10.sp, letterSpacing = 1.8.sp, fontWeight = FontWeight.SemiBold))
+                            Text(CardKind.label(c.kind).uppercase(), color = dim, style = CardKindTextStyle)
                         }
                     } else if (c.isCredit) {
                         val isPaid = cw.due.lastCyclePaid && cw.card.outstandingPaise <= 0L
                         if (cw.totalUsedPaise > 0L) {
                             Column {
-                                Text("OUTSTANDING", color = dim, style = TextStyle(fontFamily = InstrumentSans, fontSize = 9.5.sp, letterSpacing = 1.2.sp, fontWeight = FontWeight.SemiBold))
-                                Text(Money.inr(cw.totalUsedPaise), color = onCard, style = TextStyle(fontFamily = Mulish, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold).tabular, maxLines = 1)
+                                Text("OUTSTANDING", color = dim, style = CardLabelTextStyle)
+                                Text(Money.inr(cw.totalUsedPaise), color = onCard, style = CardAmountTextStyle, maxLines = 1)
                             }
                         }
                         if (!isPaid) {
                             Column(horizontalAlignment = if (cw.totalUsedPaise > 0L) Alignment.End else Alignment.Start) {
-                                Text("PAY BY", color = dim, style = TextStyle(fontFamily = InstrumentSans, fontSize = 9.5.sp, letterSpacing = 1.2.sp, fontWeight = FontWeight.SemiBold))
-                                Text(Dates.short(cw.due.dueDate), color = onCard, style = TextStyle(fontFamily = InstrumentSans, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold).tabular, maxLines = 1)
+                                Text("PAY BY", color = dim, style = CardLabelTextStyle)
+                                Text(Dates.short(cw.due.dueDate), color = onCard, style = CardDueDateTextStyle, maxLines = 1)
                             }
                         } else if (cw.totalUsedPaise <= 0L) {
                             Column {
-                                Text("STATUS", color = dim, style = TextStyle(fontFamily = InstrumentSans, fontSize = 9.5.sp, letterSpacing = 1.2.sp, fontWeight = FontWeight.SemiBold))
-                                Text("Bill paid", color = onCard, style = TextStyle(fontFamily = InstrumentSans, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold).tabular, maxLines = 1)
+                                Text("STATUS", color = dim, style = CardLabelTextStyle)
+                                Text("Bill paid", color = onCard, style = CardDueDateTextStyle, maxLines = 1)
                             }
                         }
                     } else {
-                        Text(CardKind.label(c.kind).uppercase(), color = dim, style = TextStyle(fontFamily = InstrumentSans, fontSize = 10.5.sp, letterSpacing = 2.sp, fontWeight = FontWeight.SemiBold))
+                        Text(CardKind.label(c.kind).uppercase(), color = dim, style = CardKindAltTextStyle)
                     }
                     if (!(c.issuer == "Amex" && c.network == "Amex")) NetworkMark(c.network, onDark = true, cardInk = onCard)
                 }
@@ -270,30 +288,38 @@ private const val MAX_CARD_FONT_SCALE = 1.15f
 
 @Composable
 internal fun Chip() {
-    val metallic = remember {
-        Brush.linearGradient(
-            listOf(Color(0xFFF5E7BA), Color(0xFFD1AF62), Color(0xFFEDD998), Color(0xFFB89242)),
-        )
-    }
-    Canvas(
+    Box(
         Modifier
             .size(width = 36.dp, height = 27.dp)
             .clip(RoundedCornerShape(6.dp))
-            .background(metallic)
-            .border(0.5.dp, Color(0x44000000), RoundedCornerShape(6.dp)),
-    ) {
-        val w = size.width
-        val h = size.height
-        val line = Color(0x48000000)
-        val stroke = 1.dp.toPx()
-        drawRoundRect(line, Offset(w * 0.28f, h * 0.18f), androidx.compose.ui.geometry.Size(w * 0.44f, h * 0.64f), CornerRadius(3.dp.toPx()), style = Stroke(stroke))
-        drawLine(line, Offset(0f, h * 0.38f), Offset(w * 0.28f, h * 0.38f), stroke)
-        drawLine(line, Offset(0f, h * 0.62f), Offset(w * 0.28f, h * 0.62f), stroke)
-        drawLine(line, Offset(w * 0.72f, h * 0.38f), Offset(w, h * 0.38f), stroke)
-        drawLine(line, Offset(w * 0.72f, h * 0.62f), Offset(w, h * 0.62f), stroke)
-        drawLine(line, Offset(w * 0.50f, 0f), Offset(w * 0.50f, h * 0.18f), stroke)
-        drawLine(line, Offset(w * 0.50f, h * 0.82f), Offset(w * 0.50f, h), stroke)
-    }
+            .background(CardChipMetallicBrush)
+            .border(0.5.dp, Color(0x44000000), RoundedCornerShape(6.dp))
+            .drawWithCache {
+                val w = size.width
+                val h = size.height
+                val line = Color(0x48000000)
+                val strokeWidth = 1.dp.toPx()
+                val stroke = Stroke(strokeWidth)
+                val cr = CornerRadius(3.dp.toPx())
+                val innerTopLeft = Offset(w * 0.28f, h * 0.18f)
+                val innerSize = androidx.compose.ui.geometry.Size(w * 0.44f, h * 0.64f)
+                val l1s = Offset(0f, h * 0.38f); val l1e = Offset(w * 0.28f, h * 0.38f)
+                val l2s = Offset(0f, h * 0.62f); val l2e = Offset(w * 0.28f, h * 0.62f)
+                val r1s = Offset(w * 0.72f, h * 0.38f); val r1e = Offset(w, h * 0.38f)
+                val r2s = Offset(w * 0.72f, h * 0.62f); val r2e = Offset(w, h * 0.62f)
+                val t1s = Offset(w * 0.50f, 0f); val t1e = Offset(w * 0.50f, h * 0.18f)
+                val b1s = Offset(w * 0.50f, h * 0.82f); val b1e = Offset(w * 0.50f, h)
+                onDrawBehind {
+                    drawRoundRect(line, innerTopLeft, innerSize, cr, style = stroke)
+                    drawLine(line, l1s, l1e, strokeWidth)
+                    drawLine(line, l2s, l2e, strokeWidth)
+                    drawLine(line, r1s, r1e, strokeWidth)
+                    drawLine(line, r2s, r2e, strokeWidth)
+                    drawLine(line, t1s, t1e, strokeWidth)
+                    drawLine(line, b1s, b1e, strokeWidth)
+                }
+            },
+    )
 }
 
 val STRIP_HEIGHT = 64.dp

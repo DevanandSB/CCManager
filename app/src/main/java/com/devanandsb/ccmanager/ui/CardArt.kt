@@ -272,9 +272,10 @@ fun ArtSurface(art: CardArt, modifier: Modifier = Modifier, @Suppress("UNUSED_PA
             val w = size.width
             val h = size.height
             val bg = artBackground(art, w, h)
+            val ops = buildMotifOps(art, w, h)
             onDrawBehind {
                 drawRect(bg)
-                drawMotif(art, w, h)
+                renderMotifOps(ops)
             }
         },
     )
@@ -288,10 +289,47 @@ private fun artBackground(art: CardArt, w: Float, h: Float): Brush {
 
 private fun c(v: Long, a: Float = 1f) = Color(v).copy(alpha = a)
 
-private fun DrawScope.drawMotif(art: CardArt, w: Float, h: Float) {
+private sealed interface MotifOp {
+    class PathOp(val path: Path, val brush: Brush? = null, val color: Color = Color.Unspecified, val alpha: Float = 1f, val stroke: Stroke? = null) : MotifOp
+    class RectOp(val brush: Brush, val topLeft: Offset = Offset.Zero, val size: Size = Size.Unspecified) : MotifOp
+    class CircleOp(val center: Offset, val radius: Float, val brush: Brush? = null, val color: Color = Color.Unspecified, val stroke: Stroke? = null) : MotifOp
+    class LineOp(val color: Color, val start: Offset, val end: Offset, val strokeWidth: Float, val cap: StrokeCap = StrokeCap.Butt) : MotifOp
+    class RoundRectOp(val color: Color, val topLeft: Offset, val size: Size, val cornerRadius: androidx.compose.ui.geometry.CornerRadius) : MotifOp
+    class RotateOp(val degrees: Float, val pivot: Offset, val ops: List<MotifOp>) : MotifOp
+}
+
+private fun DrawScope.renderMotifOps(ops: List<MotifOp>) {
+    for (i in ops.indices) {
+        when (val op = ops[i]) {
+            is MotifOp.PathOp -> when {
+                op.brush != null && op.stroke != null -> drawPath(op.path, op.brush, alpha = op.alpha, style = op.stroke)
+                op.brush != null -> drawPath(op.path, op.brush, alpha = op.alpha)
+                op.stroke != null -> drawPath(op.path, op.color, alpha = op.alpha, style = op.stroke)
+                else -> drawPath(op.path, op.color, alpha = op.alpha)
+            }
+            is MotifOp.RectOp -> {
+                if (op.size == Size.Unspecified) drawRect(op.brush)
+                else drawRect(op.brush, op.topLeft, op.size)
+            }
+            is MotifOp.CircleOp -> when {
+                op.brush != null && op.stroke != null -> drawCircle(op.brush, op.radius, op.center, style = op.stroke)
+                op.brush != null -> drawCircle(op.brush, op.radius, op.center)
+                op.stroke != null -> drawCircle(op.color, op.radius, op.center, style = op.stroke)
+                else -> drawCircle(op.color, op.radius, op.center)
+            }
+            is MotifOp.LineOp -> drawLine(op.color, op.start, op.end, op.strokeWidth, op.cap)
+            is MotifOp.RoundRectOp -> drawRoundRect(op.color, op.topLeft, op.size, op.cornerRadius)
+            is MotifOp.RotateOp -> rotate(op.degrees, op.pivot) { renderMotifOps(op.ops) }
+        }
+    }
+}
+
+private fun buildMotifOps(art: CardArt, w: Float, h: Float): List<MotifOp> {
+    if (w <= 0f || h <= 0f || art.motif == Motif.NONE) return emptyList()
     val a = art.accent
     val a0 = a.getOrElse(0) { 0xFFFFFFFF }
     val a1 = a.getOrElse(1) { a0 }
+    val ops = ArrayList<MotifOp>(16)
     when (art.motif) {
         Motif.NONE -> Unit
 
@@ -303,7 +341,7 @@ private fun DrawScope.drawMotif(art: CardArt, w: Float, h: Float) {
                 cubicTo(0.56f * w, 0.99f * h, 0.28f * w, 0.6f * h, -0.06f * w, 0.94f * h)
                 close()
             }
-            drawPath(p, Brush.horizontalGradient(listOf(c(a0, 0f), c(a0, 0.35f), c(a0, 0f))))
+            ops.add(MotifOp.PathOp(p, brush = Brush.horizontalGradient(listOf(c(a0, 0f), c(a0, 0.35f), c(a0, 0f)))))
             val p2 = Path().apply {
                 moveTo(-0.06f * w, 0.35f * h)
                 cubicTo(0.37f * w, 0.1f * h, 0.62f * w, 0.6f * h, 1.06f * w, 0.2f * h)
@@ -311,20 +349,24 @@ private fun DrawScope.drawMotif(art: CardArt, w: Float, h: Float) {
                 cubicTo(0.62f * w, 0.7f * h, 0.34f * w, 0.2f * h, -0.06f * w, 0.45f * h)
                 close()
             }
-            drawPath(p2, Brush.horizontalGradient(listOf(c(a0, 0f), c(a0, 0.16f), c(a0, 0f))))
+            ops.add(MotifOp.PathOp(p2, brush = Brush.horizontalGradient(listOf(c(a0, 0f), c(a0, 0.16f), c(a0, 0f)))))
         }
 
         Motif.GLOW -> {
             val center = Offset(art.x * w, art.y * h)
-            drawRect(Brush.radialGradient(listOf(c(a0, 0.85f), c(a1, 0.45f), c(a1, 0f)), center, 0.9f * w))
+            ops.add(MotifOp.RectOp(Brush.radialGradient(listOf(c(a0, 0.85f), c(a1, 0.45f), c(a1, 0f)), center, 0.9f * w)))
         }
 
         Motif.RAYS -> {
-            listOf(Triple(0.44f, 0.72f, 0.22f), Triple(0.6f, 0.84f, 0.16f), Triple(0.72f, 0.94f, 0.12f)).forEach { (bot, top, alpha) ->
+            val bots = floatArrayOf(0.44f, 0.6f, 0.72f)
+            val tops = floatArrayOf(0.72f, 0.84f, 0.94f)
+            val alphas = floatArrayOf(0.22f, 0.16f, 0.12f)
+            for (i in 0..2) {
+                val bot = bots[i]; val top = tops[i]
                 val p = Path().apply {
                     moveTo(bot * w, h); lineTo(top * w, 0f); lineTo((top + 0.06f) * w, 0f); lineTo((bot + 0.09f) * w, h); close()
                 }
-                drawPath(p, c(a0, alpha))
+                ops.add(MotifOp.PathOp(p, color = c(a0, alphas[i])))
             }
         }
 
@@ -334,7 +376,7 @@ private fun DrawScope.drawMotif(art: CardArt, w: Float, h: Float) {
                 moveTo(0.76f * w, 0.1f * h); lineTo(cx - 0.04f * w, 0.5f * h); lineTo(0.76f * w, 0.9f * h)
                 lineTo(0.82f * w, 0.9f * h); lineTo(cx + 0.02f * w, 0.5f * h); lineTo(0.82f * w, 0.1f * h); close()
             }
-            drawPath(p, c(a0, 0.45f))
+            ops.add(MotifOp.PathOp(p, color = c(a0, 0.45f)))
         }
 
         Motif.ARROW -> {
@@ -342,14 +384,14 @@ private fun DrawScope.drawMotif(art: CardArt, w: Float, h: Float) {
                 moveTo(0.42f * w, 0.18f * h); lineTo(0.66f * w, 0.5f * h); lineTo(0.42f * w, 0.82f * h)
                 lineTo(0.5f * w, 0.82f * h); lineTo(0.74f * w, 0.5f * h); lineTo(0.5f * w, 0.18f * h); close()
             }
-            drawPath(p, c(a0, 0.9f))
+            ops.add(MotifOp.PathOp(p, color = c(a0, 0.9f)))
         }
 
         Motif.PYRAMID -> {
             val p = Path().apply { moveTo(0.67f * w, 0.09f * h); lineTo(w, h); lineTo(0.34f * w, h); close() }
-            drawPath(p, Brush.linearGradient(listOf(c(a0), c(a1)), Offset(0.5f * w, 0f), Offset(w, h)))
+            ops.add(MotifOp.PathOp(p, brush = Brush.linearGradient(listOf(c(a0), c(a1)), Offset(0.5f * w, 0f), Offset(w, h))))
             val shade = Path().apply { moveTo(0.67f * w, 0.09f * h); lineTo(0.78f * w, h); lineTo(0.34f * w, h); close() }
-            drawPath(shade, Color.Black.copy(alpha = 0.18f))
+            ops.add(MotifOp.PathOp(shade, color = Color.Black.copy(alpha = 0.18f)))
         }
 
         Motif.RIBBON -> {
@@ -363,27 +405,32 @@ private fun DrawScope.drawMotif(art: CardArt, w: Float, h: Float) {
                 cubicTo(0.27f * w, 0.67f * h, 0.22f * w, 0.77f * h, 0.19f * w, 0.84f * h)
                 close()
             }
-            drawPath(p, brush)
+            ops.add(MotifOp.PathOp(p, brush = brush))
         }
 
         Motif.STREAK -> {
             val beam = Brush.horizontalGradient(listOf(c(a0, 0f), c(a0, 0.8f), c(a0, 0.1f)))
-            drawPath(Path().apply { moveTo(0f, 0.35f * h); lineTo(w, 0.05f * h); lineTo(w, 0.11f * h); lineTo(0f, 0.39f * h); close() }, beam)
-            drawPath(Path().apply { moveTo(0f, 0.42f * h); lineTo(w, 0.17f * h); lineTo(w, 0.19f * h); lineTo(0f, 0.43f * h); close() }, beam, alpha = 0.5f)
+            ops.add(MotifOp.PathOp(Path().apply { moveTo(0f, 0.35f * h); lineTo(w, 0.05f * h); lineTo(w, 0.11f * h); lineTo(0f, 0.39f * h); close() }, brush = beam))
+            ops.add(MotifOp.PathOp(Path().apply { moveTo(0f, 0.42f * h); lineTo(w, 0.17f * h); lineTo(w, 0.19f * h); lineTo(0f, 0.43f * h); close() }, brush = beam, alpha = 0.5f))
         }
 
         Motif.ORB, Motif.GLOBE -> {
             val center = Offset(art.x * w, art.y * h)
             val r = 0.4f * h
-            drawCircle(Brush.radialGradient(listOf(c(a0), c(a1)), Offset(center.x - r * 0.3f, center.y - r * 0.3f), r * 1.4f), r, center)
+            ops.add(MotifOp.CircleOp(center, r, brush = Brush.radialGradient(listOf(c(a0), c(a1)), Offset(center.x - r * 0.3f, center.y - r * 0.3f), r * 1.4f)))
             if (art.motif == Motif.GLOBE) {
                 val step = r / 8f
+                val dotColor = Color.Black.copy(alpha = 0.35f)
+                val dotR = step * 0.22f
+                val rSq = r * r
                 var yy = center.y - r
                 while (yy < center.y + r) {
+                    val dy = yy - center.y
                     var xx = center.x - r
                     while (xx < center.x + r) {
-                        if ((xx - center.x) * (xx - center.x) + (yy - center.y) * (yy - center.y) < r * r) {
-                            drawCircle(Color.Black.copy(alpha = 0.35f), step * 0.22f, Offset(xx, yy))
+                        val dx = xx - center.x
+                        if (dx * dx + dy * dy < rSq) {
+                            ops.add(MotifOp.CircleOp(Offset(xx, yy), dotR, color = dotColor))
                         }
                         xx += step
                     }
@@ -395,12 +442,16 @@ private fun DrawScope.drawMotif(art: CardArt, w: Float, h: Float) {
         Motif.DOTS -> {
             val step = w / 40f
             val cx = 0.62f * w; val cy = 0.5f * h; val rx = 0.47f * w; val ry = 0.4f * h
+            val dotColor = c(a0, 0.14f)
+            val dotR = step * 0.13f
             var yy = step / 2
             while (yy < h) {
+                val dy = (yy - cy) / ry
+                val dySq = dy * dy
                 var xx = step / 2
                 while (xx < w) {
-                    val dx = (xx - cx) / rx; val dy = (yy - cy) / ry
-                    if (dx * dx + dy * dy < 1f) drawCircle(c(a0, 0.14f), step * 0.13f, Offset(xx, yy))
+                    val dx = (xx - cx) / rx
+                    if (dx * dx + dySq < 1f) ops.add(MotifOp.CircleOp(Offset(xx, yy), dotR, color = dotColor))
                     xx += step
                 }
                 yy += step
@@ -408,33 +459,36 @@ private fun DrawScope.drawMotif(art: CardArt, w: Float, h: Float) {
         }
 
         Motif.FACETS -> {
-            val pts = listOf(
-                0f to 0f, 0.28f to 0.3f, 0f to 0.6f, 0.56f to 0f, 0.62f to 0.45f, 1f to 0.15f, 1f to 0.7f,
-                0.38f to 0.8f, 0.19f to 1f, 0f to 1f, 0.81f to 1f, 1f to 1f, 1f to 0f, 0.36f to 0.22f,
-            ).map { Offset(it.first * w, it.second * h) }
-            val tris = listOf(
+            val pts = arrayOf(
+                Offset(0f, 0f), Offset(0.28f * w, 0.3f * h), Offset(0f, 0.6f * h), Offset(0.56f * w, 0f),
+                Offset(0.62f * w, 0.45f * h), Offset(w, 0.15f * h), Offset(w, 0.7f * h), Offset(0.38f * w, 0.8f * h),
+                Offset(0.19f * w, h), Offset(0f, h), Offset(0.81f * w, h), Offset(w, h), Offset(w, 0f), Offset(0.36f * w, 0.22f * h),
+            )
+            val tris = arrayOf(
                 intArrayOf(0, 1, 2), intArrayOf(1, 3, 4), intArrayOf(2, 1, 7), intArrayOf(4, 5, 6), intArrayOf(7, 4, 10),
                 intArrayOf(3, 12, 5), intArrayOf(2, 7, 8), intArrayOf(4, 6, 10), intArrayOf(1, 4, 7), intArrayOf(0, 3, 13),
                 intArrayOf(8, 9, 2), intArrayOf(10, 6, 11),
             )
-            val shades = listOf(0.12f, -0.08f, 0.06f, 0.16f, -0.12f, 0.08f, -0.05f, -0.1f, 0.1f, 0.04f, 0.02f, -0.06f)
-            tris.forEachIndexed { i, t ->
+            val shades = floatArrayOf(0.12f, -0.08f, 0.06f, 0.16f, -0.12f, 0.08f, -0.05f, -0.1f, 0.1f, 0.04f, 0.02f, -0.06f)
+            for (i in tris.indices) {
+                val t = tris[i]
                 val p = Path().apply { moveTo(pts[t[0]].x, pts[t[0]].y); lineTo(pts[t[1]].x, pts[t[1]].y); lineTo(pts[t[2]].x, pts[t[2]].y); close() }
                 val s = shades[i]
-                drawPath(p, if (s > 0) Color.White.copy(alpha = s) else Color.Black.copy(alpha = -s))
+                ops.add(MotifOp.PathOp(p, color = if (s > 0) Color.White.copy(alpha = s) else Color.Black.copy(alpha = -s)))
             }
         }
 
         Motif.PIXELS -> {
             val cell = 0.045f * w
             val gap = 0.011f * w
+            val cellSize = Size(cell, cell)
             val brush = Brush.linearGradient(listOf(c(a0), c(a1)), Offset(0f, 0f), Offset(0.45f * w, h))
             val rnd = java.util.Random(art.id.hashCode().toLong())
             for (row in 0 until 7) for (col in 0 until 6) {
                 if (rnd.nextFloat() < 0.5f) {
                     val x = 0.075f * w + col * (cell + gap)
                     val y = 0.2f * h + row * (cell + gap)
-                    drawRect(brush, Offset(x, y), Size(cell, cell))
+                    ops.add(MotifOp.RectOp(brush, Offset(x, y), cellSize))
                 }
             }
         }
@@ -447,49 +501,53 @@ private fun DrawScope.drawMotif(art: CardArt, w: Float, h: Float) {
                 cubicTo(0.37f * w, 0.69f * h, 0.25f * w, 0.69f * h, 0.12f * w, 0.74f * h)
                 close()
             }
-            drawPath(p, Brush.linearGradient(listOf(c(a0, 0.95f), c(a1, 0.9f)), Offset(0.1f * w, 0f), Offset(0.8f * w, h)))
+            ops.add(MotifOp.PathOp(p, brush = Brush.linearGradient(listOf(c(a0, 0.95f), c(a1, 0.9f)), Offset(0.1f * w, 0f), Offset(0.8f * w, h))))
             val s = Path().apply { moveTo(0.22f * w, 0.79f * h); cubicTo(0.38f * w, 0.5f * h, 0.56f * w, 0.4f * h, 0.75f * w, 0.42f * h) }
-            drawPath(s, c(a0, 0.35f), style = Stroke(0.006f * w, cap = StrokeCap.Round))
+            ops.add(MotifOp.PathOp(s, color = c(a0, 0.35f), stroke = Stroke(0.006f * w, cap = StrokeCap.Round)))
         }
 
         Motif.BAND -> {
-            drawRect(Brush.horizontalGradient(listOf(Color.Transparent, c(a0, 0.0f), c(a0, 0.9f), c(a1)), 0.45f * w, w))
+            ops.add(MotifOp.RectOp(Brush.horizontalGradient(listOf(Color.Transparent, c(a0, 0.0f), c(a0, 0.9f), c(a1)), 0.45f * w, w)))
             val p = Path().apply { moveTo(0.69f * w, 0f); lineTo(0.81f * w, 0f); lineTo(0.62f * w, h); lineTo(0.53f * w, h); close() }
-            drawPath(p, c(a1, 0.18f))
+            ops.add(MotifOp.PathOp(p, color = c(a1, 0.18f)))
         }
 
         Motif.LINES -> {
             val step = w / 22f
-            rotate(35f, Offset(w / 2, h / 2)) {
-                var x = -w
-                while (x < 2 * w) {
-                    drawLine(c(a0, 0.12f), Offset(x, -h), Offset(x, 2 * h), strokeWidth = step * 0.14f)
-                    x += step
-                }
+            val sw = step * 0.14f
+            val lineColor = c(a0, 0.12f)
+            val lines = ArrayList<MotifOp>(64)
+            var x = -w
+            while (x < 2 * w) {
+                lines.add(MotifOp.LineOp(lineColor, Offset(x, -h), Offset(x, 2 * h), sw))
+                x += step
             }
+            ops.add(MotifOp.RotateOp(35f, Offset(w / 2, h / 2), lines))
         }
 
         Motif.BRUSHED -> {
             val rnd = java.util.Random(art.id.hashCode().toLong())
+            val sw = h / 180f
+            val stepY = h / 70f
             var y = 0f
             while (y < h) {
-                drawLine(c(a0, 0.03f + rnd.nextFloat() * 0.05f), Offset(0f, y), Offset(w, y), strokeWidth = h / 180f)
-                y += h / 70f
+                ops.add(MotifOp.LineOp(c(a0, 0.03f + rnd.nextFloat() * 0.05f), Offset(0f, y), Offset(w, y), sw))
+                y += stepY
             }
-            drawRect(Brush.linearGradient(listOf(c(a0, 0f), c(a0, 0.1f), c(a0, 0f)), Offset(0.2f * w, 0f), Offset(0.8f * w, h)))
+            ops.add(MotifOp.RectOp(Brush.linearGradient(listOf(c(a0, 0f), c(a0, 0.1f), c(a0, 0f)), Offset(0.2f * w, 0f), Offset(0.8f * w, h))))
         }
 
         Motif.RIPPLES -> {
             val center = Offset(art.x * w, art.y * h)
+            val stroke = Stroke(0.008f * w)
             for (i in 1..9) {
-                val r = i * 0.075f * w
-                drawCircle(c(a0, 0.55f - i * 0.05f), r, center, style = Stroke(0.008f * w))
+                ops.add(MotifOp.CircleOp(center, i * 0.075f * w, color = c(a0, 0.55f - i * 0.05f), stroke = stroke))
             }
         }
 
         Motif.RINGS -> {
-            drawCircle(c(a0, 0.85f), 0.2f * h * 1.5f, Offset(0.62f * w, 0.55f * h), style = Stroke(0.09f * h))
-            drawCircle(c(a0, 0.7f), 0.16f * h * 1.5f, Offset(0.86f * w, 0.42f * h), style = Stroke(0.08f * h))
+            ops.add(MotifOp.CircleOp(Offset(0.62f * w, 0.55f * h), 0.2f * h * 1.5f, color = c(a0, 0.85f), stroke = Stroke(0.09f * h)))
+            ops.add(MotifOp.CircleOp(Offset(0.86f * w, 0.42f * h), 0.16f * h * 1.5f, color = c(a0, 0.7f), stroke = Stroke(0.08f * h)))
         }
 
         Motif.SPARKLE -> {
@@ -497,8 +555,10 @@ private fun DrawScope.drawMotif(art: CardArt, w: Float, h: Float) {
             repeat(140) {
                 val x = rnd.nextFloat() * w
                 val y = rnd.nextFloat() * h
-                val bias = x / w // denser and brighter toward the right
-                if (rnd.nextFloat() < 0.35f + bias * 0.6f) drawCircle(c(a0, 0.25f + bias * 0.6f), w * (0.002f + rnd.nextFloat() * 0.004f), Offset(x, y))
+                val bias = x / w
+                if (rnd.nextFloat() < 0.35f + bias * 0.6f) {
+                    ops.add(MotifOp.CircleOp(Offset(x, y), w * (0.002f + rnd.nextFloat() * 0.004f), color = c(a0, 0.25f + bias * 0.6f)))
+                }
             }
         }
 
@@ -506,12 +566,16 @@ private fun DrawScope.drawMotif(art: CardArt, w: Float, h: Float) {
             val cols = a.ifEmpty { listOf(0xFFFFFFFF) }
             val rnd = java.util.Random(art.id.hashCode().toLong())
             val cell = 0.11f * w
+            val rectSize = Size(cell * 0.86f, cell * 0.86f)
+            val cr = androidx.compose.ui.geometry.CornerRadius(cell * 0.18f, cell * 0.18f)
             var i = 0
             var y = 0.08f * h
             while (y < h) {
                 var x = 0.52f * w
                 while (x < w) {
-                    if (rnd.nextFloat() < 0.6f) drawRoundRectSafe(c(cols[i++ % cols.size], 0.55f), Offset(x, y), Size(cell * 0.86f, cell * 0.86f), cell * 0.18f)
+                    if (rnd.nextFloat() < 0.6f) {
+                        ops.add(MotifOp.RoundRectOp(c(cols[i++ % cols.size], 0.55f), Offset(x, y), rectSize, cr))
+                    }
                     x += cell
                 }
                 y += cell
@@ -519,11 +583,10 @@ private fun DrawScope.drawMotif(art: CardArt, w: Float, h: Float) {
         }
 
         Motif.SPLIT -> {
-            drawPath(Path().apply { moveTo(0f, h); lineTo(w, 0.2f * h); lineTo(w, h); close() }, c(a0, 0.25f))
+            ops.add(MotifOp.PathOp(Path().apply { moveTo(0f, h); lineTo(w, 0.2f * h); lineTo(w, h); close() }, color = c(a0, 0.25f)))
         }
 
         Motif.HALF_SPLIT -> {
-            // Iconic Jupiter Edge+ CSB Bank vertical-curve split: translucent/dark left + vibrant saffron right.
             val splitPath = Path().apply {
                 moveTo(0.56f * w, 0f)
                 lineTo(w, 0f)
@@ -531,8 +594,10 @@ private fun DrawScope.drawMotif(art: CardArt, w: Float, h: Float) {
                 lineTo(0.46f * w, h)
                 close()
             }
-            drawPath(splitPath, Brush.linearGradient(listOf(c(a0), c(a1)), Offset(0.45f * w, 0f), Offset(w, h)))
-            drawCircle(Brush.radialGradient(listOf(Color.White.copy(alpha = 0.24f), Color.Transparent), Offset(0.82f * w, 0.28f * h), 0.55f * w), 0.55f * w, Offset(0.82f * w, 0.28f * h))
+            ops.add(MotifOp.PathOp(splitPath, brush = Brush.linearGradient(listOf(c(a0), c(a1)), Offset(0.45f * w, 0f), Offset(w, h))))
+            val center = Offset(0.82f * w, 0.28f * h)
+            val r = 0.55f * w
+            ops.add(MotifOp.CircleOp(center, r, brush = Brush.radialGradient(listOf(Color.White.copy(alpha = 0.24f), Color.Transparent), center, r)))
         }
 
         Motif.ARC -> {
@@ -541,30 +606,29 @@ private fun DrawScope.drawMotif(art: CardArt, w: Float, h: Float) {
                 cubicTo(0.28f * w, 0.35f * h, 0.34f * w, 0.69f * h, 0.53f * w, h)
                 lineTo(0f, h); close()
             }
-            drawPath(p, Brush.linearGradient(listOf(c(a0, 0.9f), c(a1, 0.9f)), Offset.Zero, Offset(0.5f * w, h)))
+            ops.add(MotifOp.PathOp(p, brush = Brush.linearGradient(listOf(c(a0, 0.9f), c(a1, 0.9f)), Offset.Zero, Offset(0.5f * w, h))))
         }
 
         Motif.CROSS -> {
             val sw = 0.075f * w
-            drawLine(c(a0), Offset(0.58f * w, 0.15f * h), Offset(0.88f * w, 0.85f * h), sw, StrokeCap.Round)
-            drawLine(c(a1), Offset(0.88f * w, 0.15f * h), Offset(0.58f * w, 0.85f * h), sw, StrokeCap.Round)
+            ops.add(MotifOp.LineOp(c(a0), Offset(0.58f * w, 0.15f * h), Offset(0.88f * w, 0.85f * h), sw, StrokeCap.Round))
+            ops.add(MotifOp.LineOp(c(a1), Offset(0.88f * w, 0.15f * h), Offset(0.58f * w, 0.85f * h), sw, StrokeCap.Round))
         }
 
         Motif.WAVES -> {
+            val stroke = Stroke(0.004f * w)
             for (i in 0 until 14) {
                 val off = i * 0.018f * h
                 val p = Path().apply {
                     moveTo(0f, 0.7f * h + off)
                     cubicTo(0.3f * w, 0.2f * h + off, 0.55f * w, 0.95f * h - off, w, 0.35f * h + off)
                 }
-                drawPath(p, c(a0, 0.5f - i * 0.03f), style = Stroke(0.004f * w))
+                ops.add(MotifOp.PathOp(p, color = c(a0, 0.5f - i * 0.03f), stroke = stroke))
             }
         }
     }
+    return ops
 }
-
-private fun DrawScope.drawRoundRectSafe(color: Color, topLeft: Offset, size: Size, radius: Float) =
-    drawRoundRect(color, topLeft, size, androidx.compose.ui.geometry.CornerRadius(radius, radius))
 
 /** Signature visual accent color for a card (e.g. Amazon Orange, Slice Violet, Regalia Gold). */
 fun cardAccentColor(card: Card): Color {

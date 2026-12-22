@@ -115,6 +115,7 @@ import kotlin.math.abs
 import kotlin.time.Duration.Companion.seconds
 
 private const val REVEAL_SECONDS = 15
+private val DetailStatementMonthFmt: DateTimeFormatter = DateTimeFormatter.ofPattern("MMMM yyyy", Locale.ENGLISH)
 
 @Composable
 fun DetailScreen(
@@ -590,7 +591,7 @@ fun DetailScreen(
                             val ok = st.status == Ledger.STATUS_OK || (st.openingPaise == null && st.totalDuePaise != null && st.dueEpochDay != null)
                             val fromEmail = st.sourceMsgId.isNotBlank()
                             val stmtDate = LocalDate.ofEpochDay(st.statementEpochDay)
-                            val monthTitle = stmtDate.format(DateTimeFormatter.ofPattern("MMMM yyyy", Locale.ENGLISH))
+                            val monthTitle = stmtDate.format(DetailStatementMonthFmt)
                             val paidForStmt = st.dueEpochDay?.let { dueDay ->
                                 payments.any { it.cardId == c.id && abs(it.dueEpochDay - dueDay) <= 10L }
                             } ?: (d.lastCyclePaid && i == 0)

@@ -44,6 +44,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -183,13 +184,25 @@ fun HomeScreen(
     val isPreview = androidx.compose.ui.platform.LocalInspectionMode.current
     val app = if (isPreview) null else CardsApp.from(context)
     val availableTags by (app?.repo?.ledger?.cardTags ?: kotlinx.coroutines.flow.flowOf(emptyList())).collectAsStateWithLifecycle(initialValue = emptyList())
-    val statements by (app?.repo?.ledger?.statements ?: kotlinx.coroutines.flow.flowOf(emptyList())).collectAsStateWithLifecycle(initialValue = emptyList())
     var selectedTagId by rememberSaveable { mutableStateOf<Long?>(null) }
     var taggingCard by remember { mutableStateOf<CardEntity?>(null) }
     var payingFor by remember { mutableStateOf<CardWithDue?>(null) }
+    var payingLatest by remember { mutableStateOf<com.devanandsb.ccmanager.data.Statement?>(null) }
+    LaunchedEffect(payingFor?.card?.id) {
+        val cid = payingFor?.card?.id
+        payingLatest = if (cid != null) app?.repo?.ledger?.latestStatementForCard(cid) else null
+    }
     var showCreateTagSheet by remember { mutableStateOf(false) }
     var editingTag by remember { mutableStateOf<CardTag?>(null) }
     val tagById = remember(availableTags) { availableTags.associateBy { it.id } }
+    val tagCounts = remember(cards, availableTags) {
+        val counts = HashMap<Long, Int>(availableTags.size)
+        val list = cards.orEmpty()
+        for (tag in availableTags) {
+            counts[tag.id] = list.count { it.card.hasTag(tag.id) }
+        }
+        counts
+    }
 
     val replaySplash = LocalReplaySplash.current
     val ownerName = LocalOwnerName.current
@@ -350,18 +363,10 @@ fun HomeScreen(
                             .sortedBy { it.due.dueDate }
                     }
 
-                    val sortedCards = remember(cards) {
-                        cards?.sortedWith(
-                            compareBy<CardWithDue> { it.card.sortOrder }
-                                .thenBy { it.card.issuer.lowercase() }
-                                .thenBy { it.card.nickname.lowercase() }
-                                .thenBy { it.card.last4 }
-                                .thenBy { it.card.id }
-                        ) ?: emptyList()
-                    }
+                    // Repo.everyCard already emits cards sorted by sortOrder -> issuer -> nickname -> last4 -> id.
+                    val sortedCards = cards
                     val shown = remember(sortedCards, selectedTagId) {
-                        val byCat = sortedCards
-                        selectedTagId?.let { tid -> byCat.filter { it.card.hasTag(tid) } } ?: byCat
+                        selectedTagId?.let { tid -> sortedCards.filter { it.card.hasTag(tid) } } ?: sortedCards
                     }
 
                     if (pendingBills.isNotEmpty()) {
@@ -388,12 +393,12 @@ fun HomeScreen(
                             verticalArrangement = Arrangement.spacedBy(16.dp),
                         ) {
                             if (credit.isNotEmpty()) {
-                                item("wealth_header") {
+                                item(key = "wealth_header", contentType = "wealth_header") {
                                     WealthEditorialHeader(credit, onOpen)
                                 }
                             }
 
-                            item("tag_filters") {
+                            item(key = "tag_filters", contentType = "tag_filters") {
                                 Column(Modifier.fillMaxWidth().padding(top = 8.dp)) {
                                     Row(
                                         modifier = Modifier.fillMaxWidth().padding(horizontal = Gutter).padding(bottom = 8.dp),
@@ -425,7 +430,7 @@ fun HomeScreen(
                                             onClick = { selectedTagId = null },
                                         )
                                         availableTags.forEach { tag ->
-                                            val count = cards.count { it.card.hasTag(tag.id) }
+                                            val count = tagCounts[tag.id] ?: 0
                                             val iconVector = TagIcons.iconFor(tag.icon)
                                             VaultFilterChip(
                                                 label = "${tag.name} ($count)",
@@ -446,7 +451,7 @@ fun HomeScreen(
                                 }
                             }
 
-                            items(shown, key = { it.card.id }) { cw ->
+                            items(shown, key = { it.card.id }, contentType = { "card" }) { cw ->
                                 val landing = FlipBack.pending?.takeIf { it.cardId == cw.card.id }
                                 val mod = Modifier
                                     .fillMaxWidth()
@@ -474,7 +479,7 @@ fun HomeScreen(
                                     if (landing != null) LandingFlip(cw, landing, mod, totalCardsCount = cards?.size ?: 2)
                                     else CardFace(cw, ownShadow = false, modifier = mod, totalCardsCount = cards?.size ?: 2)
 
-                                    val cardTags = remember(cw.card.tagIds, cw.card.tagId, availableTags) {
+                                    val cardTags = remember(cw.card.tagIds, cw.card.tagId, tagById) {
                                         cw.card.tagIdList.mapNotNull { tid -> tagById[tid] }
                                     }
                                     
@@ -531,7 +536,7 @@ fun HomeScreen(
                                 }
                             }
 
-                            item("security_footer") {
+                            item(key = "security_footer", contentType = "security_footer") {
                                 Box(Modifier.padding(horizontal = Gutter, vertical = 4.dp)) {
                                     SecurityProtectionFooter(
                                         profile = securityProfile,
@@ -597,7 +602,7 @@ fun HomeScreen(
         val c = cw.card
         val d = cw.due
         val dueDay = d.dueDate.toEpochDay()
-        val latest = statements.filter { it.cardId == c.id }.maxByOrNull { it.statementEpochDay }
+        val latest = payingLatest?.takeIf { it.cardId == c.id }
         val latestBillDue = latest?.let { com.devanandsb.ccmanager.data.Repo.effectiveStatementDuePaise(it, c.limitPaise) }
         val minDue = latest?.minDuePaise?.takeIf { it > 0L }
         val effectiveTotal = (latestBillDue?.let { minOf(it, c.outstandingPaise) } ?: c.outstandingPaise).coerceAtLeast(0L)
@@ -1101,15 +1106,20 @@ private fun SingleCardSpotlightStage(
             onClick = { onAddWith("scan") },
             modifier = Modifier
                 .fillMaxWidth()
-                .drawBehind {
-                    drawRoundRect(
-                        color = dashPrimary.copy(alpha = 0.35f),
-                        style = Stroke(
-                            width = 1.2f.dp.toPx(),
-                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(16f, 10f), 0f),
-                        ),
-                        cornerRadius = CornerRadius(20.dp.toPx()),
+                .drawWithCache {
+                    val stroke = Stroke(
+                        width = 1.2f.dp.toPx(),
+                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(16f, 10f), 0f),
                     )
+                    val cr = CornerRadius(20.dp.toPx())
+                    val color = dashPrimary.copy(alpha = 0.35f)
+                    onDrawBehind {
+                        drawRoundRect(
+                            color = color,
+                            style = stroke,
+                            cornerRadius = cr,
+                        )
+                    }
                 },
         ) {
             Row(
@@ -1837,6 +1847,7 @@ fun RearrangeCardsSheet(
                     itemsIndexed(
                         items = displayCards,
                         key = { _, cw -> "card_${cw.card.id}" },
+                        contentType = { _, _ -> "rearrange_card" },
                     ) { index, cw ->
                         val itemKey = "card_${cw.card.id}"
                         val isSelected = selectedKey == itemKey

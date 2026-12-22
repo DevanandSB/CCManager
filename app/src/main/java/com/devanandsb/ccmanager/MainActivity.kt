@@ -144,8 +144,11 @@ class MainActivity : FragmentActivity() {
                 val payments by app.repo.payments.collectAsStateWithLifecycle(initialValue = emptyList())
 
                 val ledger = app.repo.ledger
-                val statements by ledger.statements.collectAsStateWithLifecycle(initialValue = emptyList())
+                val statements by ledger.statementSummaries.collectAsStateWithLifecycle(initialValue = emptyList())
                 val txns by ledger.txns.collectAsStateWithLifecycle(initialValue = emptyList())
+                val liveTxns = androidx.compose.runtime.remember(txns) { txns.filter { it.statementId == null } }
+                val cardModels = androidx.compose.runtime.remember(everyCard) { everyCard.map { it.card } }
+                val activeCardModels = androidx.compose.runtime.remember(cards) { cards.orEmpty().map { it.card } }
                 val categories by ledger.categories.collectAsStateWithLifecycle(initialValue = emptyList())
                 val mailAccounts by ledger.mailSources.collectAsStateWithLifecycle(initialValue = emptyList())
                 val connectedMailAccounts = androidx.compose.runtime.remember(mailAccounts) {
@@ -179,11 +182,13 @@ class MainActivity : FragmentActivity() {
                         onDispose {}
                     }
                 }
-                LaunchedEffect(lifecycleOwner) {
-                    lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-                        while (true) {
-                            refreshCallState()
-                            kotlinx.coroutines.delay(2000L)
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+                    LaunchedEffect(lifecycleOwner) {
+                        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                            while (true) {
+                                refreshCallState()
+                                kotlinx.coroutines.delay(5000L)
+                            }
                         }
                     }
                 }
@@ -271,7 +276,13 @@ class MainActivity : FragmentActivity() {
                     }
                 }
                 val pendingKeys by ledger.pendingKeys.collectAsStateWithLifecycle(initialValue = emptyList())
-                val needsYou = importLog.filter { it.outcome in FIXABLE && it.key in pendingKeys }
+                val needsYou = androidx.compose.runtime.remember(importLog, pendingKeys) {
+                    if (pendingKeys.isEmpty() || importLog.isEmpty()) emptyList()
+                    else {
+                        val pendingSet = pendingKeys.toHashSet()
+                        importLog.filter { it.outcome in FIXABLE && it.key in pendingSet }
+                    }
+                }
 
                 var importPrompt by androidx.compose.runtime.remember { mutableStateOf<StatementSync.Outcome?>(null) }
                 var pendingCardPrefill by androidx.compose.runtime.remember { mutableStateOf<StatementSync.CardPrefillData?>(null) }
@@ -390,9 +401,9 @@ class MainActivity : FragmentActivity() {
                 }
                 Box(Modifier.fillMaxSize()) {
                     // Fluid 120Hz iOS quint-out slide + soft parallax fade for screen transitions.
-                    val ease = androidx.compose.animation.core.CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
-                    val slide = androidx.compose.animation.core.tween<androidx.compose.ui.unit.IntOffset>(280, easing = ease)
-                    val fade = androidx.compose.animation.core.tween<Float>(240, easing = ease)
+                    val ease = androidx.compose.runtime.remember { androidx.compose.animation.core.CubicBezierEasing(0.22f, 1f, 0.36f, 1f) }
+                    val slide = androidx.compose.runtime.remember(ease) { androidx.compose.animation.core.tween<androidx.compose.ui.unit.IntOffset>(260, easing = ease) }
+                    val fade = androidx.compose.runtime.remember(ease) { androidx.compose.animation.core.tween<Float>(220, easing = ease) }
                     // While locked the screens stay composed (so navigation and screen state survive), but
                     // they're hidden from accessibility, and sheets/dialogs/menus keep out via LocalLocked.
                     androidx.compose.runtime.CompositionLocalProvider(LocalLocked provides locked) {
@@ -462,7 +473,7 @@ class MainActivity : FragmentActivity() {
                                 categories = categories,
                                 statements = statements,
                                 payments = payments,
-                                liveTxns = txns.filter { it.statementId == null },
+                                liveTxns = liveTxns,
                                 onBack = { nav.popBackStack() },
                                 // Replace this statement rather than stacking: back still returns to where you came from.
                                 onOpenStatement = { id -> nav.navigate("statement/$id") { popUpTo("statement/{id}") { inclusive = true } } },
@@ -487,7 +498,7 @@ class MainActivity : FragmentActivity() {
                                 initialNeedsCardPick = needPick,
                                 prefillOnly = prefillOnly,
                                 ledger = ledger,
-                                cards = everyCard.map { it.card },
+                                cards = cardModels,
                                 onBack = { nav.popBackStack() },
                                 onAddCard = {
                                     nav.navigate("edit/0") {
@@ -501,7 +512,7 @@ class MainActivity : FragmentActivity() {
                             MailScreen(
                                 ledger = ledger,
                                 log = importLog,
-                                cards = cards.orEmpty().map { it.card },
+                                cards = activeCardModels,
                                 statements = statements,
                                 needsYou = needsYou,
                                 fixKey = fixKey,
@@ -619,7 +630,7 @@ class MainActivity : FragmentActivity() {
                         composable("passwords") {
                             PasswordsScreen(
                                 ledger = ledger,
-                                cards = everyCard.map { it.card },
+                                cards = cardModels,
                                 onBack = { nav.popBackStack() },
                             )
                         }

@@ -56,13 +56,14 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -88,6 +89,9 @@ import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
 import java.util.Locale
 import kotlin.math.abs
+
+private val StatementMonthYearFmt: DateTimeFormatter = DateTimeFormatter.ofPattern("MMM yyyy", Locale.ENGLISH)
+private val StatementMonthYyFmt: DateTimeFormatter = DateTimeFormatter.ofPattern("MMM yy", Locale.ENGLISH)
 
 internal enum class StatementTxnFilter(val label: String) {
     ALL("All"),
@@ -212,8 +216,7 @@ fun StatementScreen(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             val fromEmail = current.sourceMsgId.isNotBlank()
-            val stmtMonth = LocalDate.ofEpochDay(current.statementEpochDay)
-                .format(DateTimeFormatter.ofPattern("MMM yyyy", Locale.ENGLISH))
+            val stmtMonth = LocalDate.ofEpochDay(current.statementEpochDay).format(StatementMonthYearFmt)
             VaultTopAppBar(
                 title = "$stmtMonth Statement",
                 subtitle = cw?.let { "${it.card.nickname} · •• ${it.card.last4}" },
@@ -286,6 +289,11 @@ fun StatementScreen(
     }
 
     if (showText) {
+        val loadedRawText by produceState(initialValue = current.rawText.takeIf { it.isNotEmpty() }, current.id) {
+            if (value == null) {
+                value = ledger.rawText(current.id)
+            }
+        }
         AlertDialog(
             onDismissRequest = { showText = false },
             shape = RoundedCornerShape(28.dp),
@@ -297,7 +305,7 @@ fun StatementScreen(
             text = {
                 SelectionContainer {
                     Text(
-                        current.rawText, fontFamily = FontFamily.Monospace, fontSize = 11.sp, lineHeight = 14.sp,
+                        loadedRawText ?: "Loading…", fontFamily = FontFamily.Monospace, fontSize = 11.sp, lineHeight = 14.sp,
                         modifier = Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState()),
                     )
                 }
@@ -381,7 +389,10 @@ private fun StatementPage(
     reviewLeft: Int = 0,
     onNext: () -> Unit = {},
 ) {
-    val lines by remember(st.id) { ledger.linesFor(st.id) }.collectAsState(initial = emptyList())
+    val lines by remember(st.id) { ledger.linesFor(st.id) }.collectAsStateWithLifecycle(initialValue = emptyList())
+    val hasStoredText by produceState(initialValue = st.rawText.isNotBlank(), st.id) {
+        if (!value) value = ledger.hasRawText(st.id)
+    }
     val scope = rememberCoroutineScope()
     val catById = remember(categories) { categories.associateBy { it.id } }
     var open by remember { mutableStateOf<Txn?>(null) }
@@ -425,15 +436,16 @@ private fun StatementPage(
 
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(Gutter, 14.dp, Gutter, 40.dp)) {
         if (allPages.size > 1) {
-            item(key = "cycle_switcher") {
+            item(key = "cycle_switcher", contentType = "cycle_switcher") {
                 LazyRow(
                     contentPadding = PaddingValues(bottom = 14.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    itemsIndexed(allPages, key = { _, item -> item.id }) { idx, page ->
+                    itemsIndexed(allPages, key = { _, item -> item.id }, contentType = { _, _ -> "cycle_chip" }) { idx, page ->
                         val active = idx == pageIndex
-                        val monthLabel = LocalDate.ofEpochDay(page.statementEpochDay)
-                            .format(DateTimeFormatter.ofPattern("MMM yy", Locale.ENGLISH))
+                        val monthLabel = remember(page.statementEpochDay) {
+                            LocalDate.ofEpochDay(page.statementEpochDay).format(StatementMonthYyFmt)
+                        }
                         VaultFilterChip(
                             label = monthLabel,
                             selected = active,
@@ -648,7 +660,7 @@ private fun StatementPage(
                     st.openingPaise?.let { KeyValue("Previous balance", Money.inr(it, true)) }
                     KeyValue("Debits (spent + fees)", Money.inr(st.debitsPaise, true))
                     KeyValue("Credits (paid + refunds)", Money.inr(st.creditsPaise, true), valueColor = Good)
-                    if (cw != null && st.rawText.isNotBlank()) {
+                    if (cw != null && hasStoredText) {
                         InlineAction("Re-read PDF offline") { scope.launch { ledger.reparse(st.id, cw.card.issuer) } }
                     }
                     InlineAction("Edit bill details", onEditTotals)
@@ -775,7 +787,7 @@ private fun StatementPage(
                     contentPadding = PaddingValues(top = 18.dp, bottom = 2.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    items(filterItems, key = { it.first.name }) { (f, count) ->
+                    items(filterItems, key = { it.first.name }, contentType = { "filter_chip" }) { (f, count) ->
                         VaultFilterChip(
                             label = "${f.label} ($count)",
                             selected = filter == f,
@@ -788,7 +800,7 @@ private fun StatementPage(
 
         // 5) Full Transaction Details
         if (lines.isEmpty()) {
-            item {
+            item(contentType = "empty") {
                 Spacer(Modifier.height(14.dp))
                 Panel {
                     Text("No transactions listed", style = MaterialTheme.typography.titleSmall)
@@ -798,7 +810,7 @@ private fun StatementPage(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    if (cw != null && st.rawText.isNotBlank()) {
+                    if (cw != null && hasStoredText) {
                         Spacer(Modifier.height(10.dp))
                         FilledTonalButton(onClick = { scope.launch { ledger.reparse(st.id, cw.card.issuer) } }, shape = CircleShape) {
                             Text("Read statement again")

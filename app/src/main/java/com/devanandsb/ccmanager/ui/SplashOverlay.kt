@@ -154,20 +154,16 @@ fun SplashOverlay(onFinished: () -> Unit) {
         onFinished()
     }
 
-    val t = anim.value
-    val enter = FastOutSlowInEasing.transform((t / 0.40f).coerceIn(0f, 1f))
-    val shimmer = FastOutSlowInEasing.transform(((t - 0.16f) / 0.56f).coerceIn(0f, 1f))
-    val wordFade = FastOutSlowInEasing.transform(((t - 0.12f) / 0.30f).coerceIn(0f, 1f))
-    val exit = FastOutSlowInEasing.transform(((t - 0.78f) / 0.22f).coerceIn(0f, 1f))
-    val overallAlpha = 1f - exit
-
     Box(
         Modifier
             .fillMaxSize()
-            .graphicsLayer { alpha = overallAlpha }
+            .graphicsLayer {
+                val exit = FastOutSlowInEasing.transform(((anim.value - 0.78f) / 0.22f).coerceIn(0f, 1f))
+                alpha = 1f - exit
+            }
             .background(c.midnight)
             .drawBehind {
-                val glowAlpha = sin(t.coerceIn(0f, 1f) * PI).toFloat().coerceIn(0f, 1f) * 0.26f
+                val glowAlpha = sin(anim.value.coerceIn(0f, 1f) * PI).toFloat().coerceIn(0f, 1f) * 0.26f
                 drawCircle(
                     Brush.radialGradient(
                         0f to c.gold.copy(alpha = glowAlpha),
@@ -186,51 +182,54 @@ fun SplashOverlay(onFinished: () -> Unit) {
                 .fillMaxWidth()
                 .padding(horizontal = 42.dp),
         ) {
-            val cardShape = RoundedCornerShape(28.dp)
-            val cardAlpha = (t / 0.16f).coerceIn(0f, 1f)
+            val cardShape = remember { RoundedCornerShape(28.dp) }
+            val cardBgBrush = remember(c.elevated, c.surface, c.midnight) {
+                Brush.linearGradient(
+                    0f to c.elevated,
+                    0.52f to c.surface,
+                    1f to c.midnight,
+                )
+            }
+            val cardBorderBrush = remember(c.gold, c.goldMuted) {
+                Brush.linearGradient(
+                    listOf(
+                        c.gold.copy(alpha = 0.65f),
+                        Color.White.copy(alpha = 0.14f),
+                        c.goldMuted.copy(alpha = 0.35f),
+                    ),
+                )
+            }
             Box(
                 Modifier
                     .fillMaxWidth()
                     .width(268.dp)
                     .aspectRatio(CARD_RATIO)
                     .graphicsLayer {
+                        val tv = anim.value
+                        val enter = FastOutSlowInEasing.transform((tv / 0.40f).coerceIn(0f, 1f))
+                        val exit = FastOutSlowInEasing.transform(((tv - 0.78f) / 0.22f).coerceIn(0f, 1f))
                         val s = lerp(0.82f, 1.0f, enter) + 0.05f * exit
                         scaleX = s
                         scaleY = s
                         rotationY = lerp(-28f, 0f, enter)
                         rotationX = lerp(14f, 0f, enter)
                         cameraDistance = 16f * density
-                        alpha = cardAlpha
+                        alpha = (tv / 0.16f).coerceIn(0f, 1f)
                     }
                     .shadow(
-                        elevation = 26.dp,
+                        elevation = 24.dp,
                         shape = cardShape,
                         ambientColor = c.gold.copy(alpha = 0.28f),
                         spotColor = Color.Black,
                     )
                     .clip(cardShape)
-                    .background(
-                        Brush.linearGradient(
-                            0f to c.elevated,
-                            0.52f to c.surface,
-                            1f to c.midnight,
-                        ),
-                    )
-                    .border(
-                        1.15.dp,
-                        Brush.linearGradient(
-                            listOf(
-                                c.gold.copy(alpha = 0.65f),
-                                Color.White.copy(alpha = 0.14f),
-                                c.goldMuted.copy(alpha = 0.35f),
-                            ),
-                        ),
-                        cardShape,
-                    ),
+                    .background(cardBgBrush)
+                    .border(1.15.dp, cardBorderBrush, cardShape),
             ) {
                 Canvas(Modifier.fillMaxSize()) {
                     val w = size.width
                     val h = size.height
+                    val shimmer = FastOutSlowInEasing.transform(((anim.value - 0.16f) / 0.56f).coerceIn(0f, 1f))
                     val center = lerp(-0.55f * w, 1.55f * w, shimmer)
                     val band = w * 0.42f
                     drawRect(
@@ -326,6 +325,7 @@ fun SplashOverlay(onFinished: () -> Unit) {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier.graphicsLayer {
+                    val wordFade = FastOutSlowInEasing.transform(((anim.value - 0.12f) / 0.30f).coerceIn(0f, 1f))
                     alpha = wordFade
                     translationY = lerp(10.dp.toPx(), 0f, wordFade)
                 },
@@ -367,8 +367,12 @@ fun SplashOverlay(onFinished: () -> Unit) {
                 Spacer(Modifier.height(8.dp))
                 Box(
                     Modifier
-                        .width(lerp(12f, 56f, shimmer).dp)
+                        .width(56.dp)
                         .height(2.dp)
+                        .graphicsLayer {
+                            val shimmer = FastOutSlowInEasing.transform(((anim.value - 0.16f) / 0.56f).coerceIn(0f, 1f))
+                            scaleX = lerp(12f / 56f, 1f, shimmer)
+                        }
                         .clip(CircleShape)
                         .background(Brush.horizontalGradient(listOf(Color.Transparent, c.gold, Color.Transparent))),
                 )

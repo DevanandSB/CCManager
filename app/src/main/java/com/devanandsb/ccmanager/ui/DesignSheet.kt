@@ -35,6 +35,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -62,13 +63,19 @@ fun DesignSheet(issuer: String, nickname: String, selected: String?, onSelect: (
     var othersOpen by rememberSaveable { mutableStateOf(false) }
     fun done() { scope.launch { state.hide() }.invokeOnCompletion { if (!state.isVisible) onDismiss() } }
 
-    val bankColor = Issuers.byName(issuer).color
-    val matched = CardArts.match(issuer, nickname)
+    val bankColor = remember(issuer) { Issuers.byName(issuer).color }
+    val matched = remember(issuer, nickname) { CardArts.match(issuer, nickname) }
     val q = query.trim().lowercase()
-    fun hit(text: String) = q.isEmpty() || text.lowercase().contains(q)
-    val own = CardArts.forBank(issuer).filter { hit(it.name) || hit(it.bank) }
-    val others = CardArts.all.filter { it.bank != issuer && (hit(it.name) || hit(it.bank)) }
-    val suggested = hit("auto") || hit("bank colours") || hit(issuer) || (matched != null && hit(matched.name))
+    val own = remember(issuer, q) {
+        CardArts.forBank(issuer).filter { q.isEmpty() || it.name.lowercase().contains(q) || it.bank.lowercase().contains(q) }
+    }
+    val others = remember(issuer, q) {
+        CardArts.all.filter { it.bank != issuer && (q.isEmpty() || it.name.lowercase().contains(q) || it.bank.lowercase().contains(q)) }
+    }
+    val suggested = remember(q, issuer, matched) {
+        q.isEmpty() || "auto".contains(q) || "bank colours".contains(q) || issuer.lowercase().contains(q) ||
+            (matched != null && matched.name.lowercase().contains(q))
+    }
     val showOthers = othersOpen || q.isNotEmpty()
 
     ModalBottomSheet(
@@ -89,19 +96,19 @@ fun DesignSheet(issuer: String, nickname: String, selected: String?, onSelect: (
         ) {
             if (suggested) {
                 header("Suggested")
-                item("auto") {
+                item(key = "auto", contentType = "tile") {
                     DesignTile("Auto", matched?.name ?: "Bank colours", selected == null, matched, bankColor) { onSelect(null) }
                 }
-                item("bank") {
+                item(key = "bank", contentType = "tile") {
                     DesignTile("Bank colours", issuer, selected == BANK_COLOURS, null, bankColor) { onSelect(BANK_COLOURS) }
                 }
             }
             if (own.isNotEmpty()) {
                 header(issuer)
-                items(own, key = { it.id }) { a -> DesignTile(a.name, null, selected == a.id, a, bankColor) { onSelect(a.id) } }
+                items(own, key = { it.id }, contentType = { "tile" }) { a -> DesignTile(a.name, null, selected == a.id, a, bankColor) { onSelect(a.id) } }
             }
             if (others.isNotEmpty()) {
-                item("others", span = { GridItemSpan(maxLineSpan) }) {
+                item(key = "others", span = { GridItemSpan(maxLineSpan) }, contentType = "section") {
                     Row(
                         Modifier.fillMaxWidth().padding(top = 8.dp).heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp))
                             .clickable(enabled = q.isEmpty(), role = Role.Button, onClickLabel = if (showOthers) "Hide" else "Show") { othersOpen = !othersOpen }
@@ -116,17 +123,17 @@ fun DesignSheet(issuer: String, nickname: String, selected: String?, onSelect: (
                         )
                     }
                 }
-                if (showOthers) items(others, key = { it.id }) { a ->
+                if (showOthers) items(others, key = { it.id }, contentType = { "tile" }) { a ->
                     DesignTile(a.name, a.bank, selected == a.id, a, Issuers.byName(a.bank).color) { onSelect(a.id) }
                 }
             }
-            if (!suggested && own.isEmpty() && others.isEmpty()) item("none", span = { GridItemSpan(maxLineSpan) }) {
+            if (!suggested && own.isEmpty() && others.isEmpty()) item(key = "none", span = { GridItemSpan(maxLineSpan) }, contentType = "empty") {
                 Text(
                     "No designs match \"${query.trim()}\".", style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 24.dp),
                 )
             }
-            item("note", span = { GridItemSpan(maxLineSpan) }) {
+            item(key = "note", span = { GridItemSpan(maxLineSpan) }, contentType = "note") {
                 Text(
                     "Auto picks a matching card look from your bank and card name.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,

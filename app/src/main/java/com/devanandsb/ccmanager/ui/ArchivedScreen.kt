@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Archive
@@ -98,11 +99,30 @@ fun ArchivedScreen(
                         )
                     }
                 }
-            } else item {
-                SectionHeader("${cards.size} archived")
-                Panel(padded = false) {
-                    cards.forEachIndexed { i, cw ->
-                        val c = cw.card
+            } else {
+                item(key = "header", contentType = "header") {
+                    SectionHeader("${cards.size} archived")
+                }
+                itemsIndexed(
+                    items = cards,
+                    key = { _, cw -> cw.card.id },
+                    contentType = { _, _ -> "archived_card" },
+                ) { i, cw ->
+                    val c = cw.card
+                    val isFirst = i == 0
+                    val isLast = i == cards.lastIndex
+                    val shape = RoundedCornerShape(
+                        topStart = if (isFirst) 20.dp else 0.dp,
+                        topEnd = if (isFirst) 20.dp else 0.dp,
+                        bottomStart = if (isLast) 20.dp else 0.dp,
+                        bottomEnd = if (isLast) 20.dp else 0.dp,
+                    )
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(shape)
+                            .background(MaterialTheme.colorScheme.surfaceContainerLow),
+                    ) {
                         if (i > 0) RowDivider()
                         Row(
                             Modifier

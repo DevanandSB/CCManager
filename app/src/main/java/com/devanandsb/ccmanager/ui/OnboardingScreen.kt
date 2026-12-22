@@ -86,6 +86,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -346,7 +347,7 @@ private fun OnboardingStage(
 @Composable
 private fun VaultDeckShowcase() {
     val floatAnim = rememberInfiniteTransition(label = "deckFloat")
-    val drift by floatAnim.animateFloat(
+    val drift = floatAnim.animateFloat(
         initialValue = -4f,
         targetValue = 4f,
         animationSpec = infiniteRepeatable(tween(2800, easing = FastOutSlowInEasing), RepeatMode.Reverse),
@@ -362,8 +363,9 @@ private fun VaultDeckShowcase() {
             Modifier
                 .width(196.dp)
                 .aspectRatio(CARD_RATIO)
-                .offset(x = (-42).dp, y = (drift * 0.6f).dp)
+                .offset(x = (-42).dp)
                 .graphicsLayer {
+                    translationY = (drift.value * 0.6f).dp.toPx()
                     rotationZ = -13f
                     alpha = 0.88f
                 }
@@ -376,8 +378,9 @@ private fun VaultDeckShowcase() {
             Modifier
                 .width(196.dp)
                 .aspectRatio(CARD_RATIO)
-                .offset(x = 44.dp, y = (-drift * 0.5f).dp)
+                .offset(x = 44.dp)
                 .graphicsLayer {
+                    translationY = (-drift.value * 0.5f).dp.toPx()
                     rotationZ = 12f
                     alpha = 0.92f
                 }
@@ -390,7 +393,9 @@ private fun VaultDeckShowcase() {
             Modifier
                 .width(236.dp)
                 .aspectRatio(CARD_RATIO)
-                .offset(y = (-drift).dp)
+                .graphicsLayer {
+                    translationY = (-drift.value).dp.toPx()
+                }
                 .shadow(24.dp, shape, ambientColor = accent.copy(alpha = if (isDark) 0.35f else 0.20f))
                 .clip(shape)
                 .background(Brush.linearGradient(listOf(Color(0xFF262933), Color(0xFF15171D), Color(0xFF0C0D11))))
@@ -508,7 +513,7 @@ private fun WelcomePage(
 @Composable
 private fun DueRadarVisual() {
     val pulse = rememberInfiniteTransition(label = "radarPulse")
-    val ring by pulse.animateFloat(
+    val ring = pulse.animateFloat(
         initialValue = 0.2f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(tween(2100, easing = FastOutSlowInEasing), RepeatMode.Restart),
@@ -517,20 +522,29 @@ private fun DueRadarVisual() {
     val primary = MaterialTheme.colorScheme.primary
 
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        Canvas(Modifier.fillMaxWidth(0.9f).height(160.dp)) {
-            val arcPath = Path().apply {
-                moveTo(0f, size.height * 0.72f)
-                cubicTo(size.width * 0.32f, size.height * 0.18f, size.width * 0.68f, size.height * 0.18f, size.width, size.height * 0.56f)
-            }
-            drawPath(
-                arcPath,
-                color = primary.copy(alpha = 0.22f),
-                style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round),
-            )
-            val nodeCenter = Offset(size.width * 0.74f, size.height * 0.34f)
-            drawCircle(primary.copy(alpha = (1f - ring) * 0.35f), radius = 14.dp.toPx() + ring * 26.dp.toPx(), center = nodeCenter)
-            drawCircle(primary, radius = 7.dp.toPx(), center = nodeCenter)
-        }
+        Spacer(
+            Modifier
+                .fillMaxWidth(0.9f)
+                .height(160.dp)
+                .drawWithCache {
+                    val arcPath = Path().apply {
+                        moveTo(0f, size.height * 0.72f)
+                        cubicTo(size.width * 0.32f, size.height * 0.18f, size.width * 0.68f, size.height * 0.18f, size.width, size.height * 0.56f)
+                    }
+                    val arcColor = primary.copy(alpha = 0.22f)
+                    val arcStroke = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
+                    val nodeCenter = Offset(size.width * 0.74f, size.height * 0.34f)
+                    val baseR = 14.dp.toPx()
+                    val deltaR = 26.dp.toPx()
+                    val dotR = 7.dp.toPx()
+                    onDrawBehind {
+                        val r = ring.value
+                        drawPath(arcPath, color = arcColor, style = arcStroke)
+                        drawCircle(primary.copy(alpha = (1f - r) * 0.35f), radius = baseR + r * deltaR, center = nodeCenter)
+                        drawCircle(primary, radius = dotR, center = nodeCenter)
+                    }
+                },
+        )
 
         VaultCardContainer(
             shape = MaterialTheme.shapes.large,

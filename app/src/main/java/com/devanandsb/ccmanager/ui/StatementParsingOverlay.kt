@@ -219,38 +219,38 @@ private fun StatementParsingOverlayContent(
     }
 
     val infinite = rememberInfiniteTransition(label = "statementParsing")
-    val orbitAngle by infinite.animateFloat(
+    val orbitAngle = infinite.animateFloat(
         initialValue = 0f,
         targetValue = 360f,
         animationSpec = infiniteRepeatable(tween(9000, easing = LinearEasing), RepeatMode.Restart),
         label = "orbitAngle",
     )
-    val counterOrbitAngle by infinite.animateFloat(
+    val counterOrbitAngle = infinite.animateFloat(
         initialValue = 360f,
         targetValue = 0f,
         animationSpec = infiniteRepeatable(tween(13000, easing = LinearEasing), RepeatMode.Restart),
         label = "counterOrbit",
     )
-    val scanProgress by infinite.animateFloat(
+    val scanProgress = infinite.animateFloat(
         initialValue = 0.14f,
         targetValue = 0.88f,
         animationSpec = infiniteRepeatable(tween(1550, easing = FastOutSlowInEasing), RepeatMode.Reverse),
         label = "scanBeam",
     )
-    val floatPhase by infinite.animateFloat(
+    val floatPhase = infinite.animateFloat(
         initialValue = 0f,
         targetValue = (2 * PI).toFloat(),
         animationSpec = infiniteRepeatable(tween(3400, easing = LinearEasing), RepeatMode.Restart),
         label = "floatPhase",
     )
-    val shimmerSlide by infinite.animateFloat(
+    val shimmerSlide = infinite.animateFloat(
         initialValue = -0.35f,
         targetValue = 1.35f,
         animationSpec = infiniteRepeatable(tween(1400, easing = FastOutSlowInEasing), RepeatMode.Restart),
         label = "shimmerSlide",
     )
 
-    val doneScale by animateFloatAsState(
+    val doneScale = animateFloatAsState(
         targetValue = if (completed) 1.05f else 1f,
         animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessLow),
         label = "doneScale",
@@ -274,10 +274,11 @@ private fun StatementParsingOverlayContent(
         Canvas(Modifier.fillMaxSize()) {
             val w = size.width
             val h = size.height
-            val dx1 = cos(floatPhase.toDouble()).toFloat() * w * 0.08f
-            val dy1 = sin(floatPhase.toDouble()).toFloat() * h * 0.05f
-            val dx2 = sin((floatPhase * 0.8f).toDouble()).toFloat() * w * 0.09f
-            val dy2 = cos((floatPhase * 0.8f).toDouble()).toFloat() * h * 0.06f
+            val phase = floatPhase.value
+            val dx1 = cos(phase.toDouble()).toFloat() * w * 0.08f
+            val dy1 = sin(phase.toDouble()).toFloat() * h * 0.05f
+            val dx2 = sin((phase * 0.8f).toDouble()).toFloat() * w * 0.09f
+            val dy2 = cos((phase * 0.8f).toDouble()).toFloat() * h * 0.06f
 
             drawCircle(
                 brush = Brush.radialGradient(
@@ -368,8 +369,9 @@ private fun StatementParsingOverlayContent(
                     modifier = Modifier
                         .size(260.dp)
                         .graphicsLayer {
-                            scaleX = doneScale
-                            scaleY = doneScale
+                            val sc = doneScale.value
+                            scaleX = sc
+                            scaleY = sc
                         },
                     contentAlignment = Alignment.Center,
                 ) {
@@ -378,8 +380,11 @@ private fun StatementParsingOverlayContent(
                         val center = Offset(size.width / 2f, size.height / 2f)
                         val outerR = size.minDimension * 0.47f
                         val innerR = size.minDimension * 0.39f
+                        val orbit = orbitAngle.value
+                        val counterOrbit = counterOrbitAngle.value
+                        val phase = floatPhase.value
 
-                        rotate(orbitAngle, center) {
+                        rotate(orbit, center) {
                             drawArc(
                                 brush = Brush.sweepGradient(
                                     listOf(
@@ -405,7 +410,7 @@ private fun StatementParsingOverlayContent(
                             drawCircle(colors.primary, radius = 4.5.dp.toPx(), center = dotPos)
                         }
 
-                        rotate(counterOrbitAngle, center) {
+                        rotate(counterOrbit, center) {
                             drawArc(
                                 color = colors.tertiary.copy(alpha = 0.30f),
                                 startAngle = 35f,
@@ -428,11 +433,11 @@ private fun StatementParsingOverlayContent(
 
                         // Soft floating particles around the card
                         for (i in 0 until 6) {
-                            val baseAngle = (i * 60f) * (PI / 180.0) + orbitAngle * 0.008
-                            val r = outerR * (0.86f + 0.10f * sin(floatPhase + i * 1.1f))
+                            val baseAngle = (i * 60f) * (PI / 180.0) + orbit * 0.008
+                            val r = outerR * (0.86f + 0.10f * sin(phase + i * 1.1f))
                             val px = center.x + cos(baseAngle).toFloat() * r
                             val py = center.y + sin(baseAngle).toFloat() * r
-                            val particleAlpha = 0.28f + 0.35f * (0.5f + 0.5f * sin(floatPhase * 1.4f + i))
+                            val particleAlpha = 0.28f + 0.35f * (0.5f + 0.5f * sin(phase * 1.4f + i))
                             drawCircle(
                                 color = if (i % 2 == 0) colors.primary.copy(alpha = particleAlpha)
                                 else status.good.copy(alpha = particleAlpha),
@@ -443,12 +448,11 @@ private fun StatementParsingOverlayContent(
                     }
 
                     // Stylized Floating Statement Card with Live Laser Scan Beam
-                    val bobY = sin(floatPhase.toDouble()).toFloat() * 5f
-                    val cardShape = RoundedCornerShape(22.dp)
+                    val cardShape = remember { RoundedCornerShape(22.dp) }
                     Box(
                         modifier = Modifier
                             .size(width = 148.dp, height = 186.dp)
-                            .graphicsLayer { translationY = bobY }
+                            .graphicsLayer { translationY = sin(floatPhase.value.toDouble()).toFloat() * 5f }
                             .shadow(
                                 elevation = if (isDark) 18.dp else 12.dp,
                                 shape = cardShape,
@@ -487,7 +491,7 @@ private fun StatementParsingOverlayContent(
                             Canvas(Modifier.fillMaxSize()) {
                                 val padX = 16.dp.toPx()
                                 val barW = size.width - padX * 2f
-                                val beamY = size.height * scanProgress
+                                val beamY = size.height * scanProgress.value
 
                                 // Miniature card chip / bank emblem
                                 drawRoundRect(
@@ -646,7 +650,7 @@ private fun StatementParsingOverlayContent(
                         } else {
                             Canvas(Modifier.fillMaxSize()) {
                                 val barLen = size.width * 0.42f
-                                val startX = size.width * shimmerSlide - barLen * 0.5f
+                                val startX = size.width * shimmerSlide.value - barLen * 0.5f
                                 drawRoundRect(
                                     brush = Brush.horizontalGradient(
                                         colors = listOf(

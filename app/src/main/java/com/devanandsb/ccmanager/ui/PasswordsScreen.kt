@@ -92,6 +92,7 @@ fun PasswordsScreen(
 
     var unlocked by remember { mutableStateOf(!deviceSecure || inspection) }
     var loaded by remember { mutableStateOf(inspection) }
+    var checkingLock by remember { mutableStateOf(deviceSecure && !inspection) }
     var authError by remember { mutableStateOf<String?>(null) }
     var unlockAttempt by remember { mutableIntStateOf(0) }
 
@@ -142,8 +143,9 @@ fun PasswordsScreen(
     if (!inspection) {
         DisposableEffect(lifecycleOwner, deviceSecure) {
             val observer = LifecycleEventObserver { _, event ->
-                if (event == Lifecycle.Event.ON_STOP && deviceSecure && !Auth.inProgress) {
+                if (event == Lifecycle.Event.ON_STOP && deviceSecure && !Auth.inProgress && entries.isNotEmpty()) {
                     wipeState()
+                    checkingLock = false
                     authError = null
                 }
             }
@@ -158,7 +160,42 @@ fun PasswordsScreen(
             if (loaded) return@LaunchedEffect
             if (deviceSecure && activity != null) {
                 authError = null
-                val profileOrNull = Auth.withVault(activity, "Unlock statement passwords") {
+                val source = withContext(Dispatchers.IO) { ledger.profileSourceOnce() }
+                if (!ledger.hasSavedProfile(source)) {
+                    baseProfile = PdfProfile()
+                    entries = emptyList()
+                    checkingLock = false
+                    unlocked = true
+                    loaded = true
+                    return@LaunchedEffect
+                }
+
+                val isAuthBound = ledger.profileRequiresAuth(source)
+                if (!isAuthBound) {
+                    val peekResult = withContext(Dispatchers.IO) {
+                        runCatching { ledger.profileOrThrow(source) }
+                    }
+                    if (peekResult.isSuccess) {
+                        val (cleanBase, combined) = extractEntries(peekResult.getOrThrow())
+                        if (combined.isEmpty()) {
+                            baseProfile = cleanBase
+                            entries = emptyList()
+                            checkingLock = false
+                            unlocked = true
+                            loaded = true
+                            return@LaunchedEffect
+                        }
+                    }
+                }
+
+                // At least one password is saved (or profile is auth-bound / unreadable): always require authentication.
+                checkingLock = false
+                unlocked = false
+                val profileOrNull = Auth.unlockVault(
+                    activity = activity,
+                    title = "Unlock statement passwords",
+                    subtitle = "Verify fingerprint or device lock to view saved PDF passwords.",
+                ) {
                     withContext(Dispatchers.IO) {
                         val m = ledger.profileSourceOnce()
                         val p = ledger.profileOrThrow(m)
@@ -184,6 +221,7 @@ fun PasswordsScreen(
                 val (cleanBase, combined) = extractEntries(p)
                 baseProfile = cleanBase
                 entries = combined
+                checkingLock = false
                 unlocked = true
                 loaded = true
             }
@@ -224,7 +262,7 @@ fun PasswordsScreen(
                 title = "PDF Passwords",
                 onBack = onBack,
                 actions = {
-                    if (unlocked && loaded && deviceSecure) {
+                    if (unlocked && loaded && deviceSecure && entries.isNotEmpty()) {
                         val isDark = LocalIsDark.current
                         Surface(
                             onClick = { wipeState(); authError = null },
@@ -246,6 +284,10 @@ fun PasswordsScreen(
             )
         },
     ) { pad ->
+        if (checkingLock) {
+            Box(Modifier.fillMaxSize().padding(pad))
+            return@Scaffold
+        }
         if (!unlocked || !loaded) {
             Box(
                 Modifier.fillMaxSize().padding(pad).padding(horizontal = Gutter),

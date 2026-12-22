@@ -209,6 +209,8 @@ object ProfileCrypt {
 class Ledger(private val dao: LedgerDao, private val onCardChanged: suspend (Long) -> Unit) {
 
     val statements: Flow<List<Statement>> = dao.observeStatements()
+    /** Memory-lean statement stream omitting full PDF rawText (fetch via [rawText] on demand). */
+    val statementSummaries: Flow<List<Statement>> = dao.observeStatementSummaries()
     val txns: Flow<List<Txn>> = dao.observeTxns()
     val categories: Flow<List<Category>> = dao.observeCategories()
     val mailSources: Flow<List<MailSource>> = dao.observeMailSources()
@@ -216,6 +218,8 @@ class Ledger(private val dao: LedgerDao, private val onCardChanged: suspend (Lon
     val cardTags: Flow<List<CardTag>> = dao.observeCardTags()
 
     fun statement(id: Long) = dao.observeStatement(id)
+    suspend fun rawText(id: Long): String = dao.rawText(id).orEmpty()
+    suspend fun hasRawText(id: Long): Boolean = dao.hasRawText(id)
     fun linesFor(statementId: Long) = dao.observeTxnsFor(statementId)
 
     suspend fun ensureSeeded() {

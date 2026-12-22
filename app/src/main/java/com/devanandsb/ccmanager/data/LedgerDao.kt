@@ -15,11 +15,30 @@ interface LedgerDao {
     @Query("SELECT * FROM statements ORDER BY statementEpochDay DESC")
     fun observeStatements(): Flow<List<Statement>>
 
+    /** Lightweight stream omitting potentially huge extracted PDF rawText from RAM. */
+    @Query(
+        """
+        SELECT id, cardId, statementEpochDay, periodStartEpochDay, dueEpochDay,
+               totalDuePaise, minDuePaise, openingPaise, debitsPaise, creditsPaise,
+               status, note, sourceMsgId, fileHash, parser, '' AS rawText, importedAt,
+               rewardPointsBalance, rewardPointsEarned, cashbackPaise, rewardUnit, creditLimitPaise
+        FROM statements
+        ORDER BY statementEpochDay DESC
+        """,
+    )
+    fun observeStatementSummaries(): Flow<List<Statement>>
+
     @Query("SELECT * FROM statements WHERE id = :id")
     fun observeStatement(id: Long): Flow<Statement?>
 
     @Query("SELECT * FROM statements WHERE id = :id")
     suspend fun statement(id: Long): Statement?
+
+    @Query("SELECT rawText FROM statements WHERE id = :id")
+    suspend fun rawText(id: Long): String?
+
+    @Query("SELECT LENGTH(TRIM(rawText)) > 0 FROM statements WHERE id = :id")
+    suspend fun hasRawText(id: Long): Boolean
 
     @Query("SELECT * FROM statements")
     suspend fun statements(): List<Statement>
