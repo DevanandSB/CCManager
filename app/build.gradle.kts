@@ -61,7 +61,11 @@ android {
         targetSdk = 36
         versionCode = commitCount
         versionName = "1.0.0" // bump by hand for releases
-        androidResources { localeFilters += "en" }
+        androidResources {
+            localeFilters += "en"
+            noCompress += listOf("tflite", "binarypb")
+        }
+        buildConfigField("boolean", "OFFLINE_BUILD", "true")
     }
 
     signingConfigs {
@@ -142,20 +146,6 @@ android {
         }
     }
 
-    flavorDimensions += "network"
-    productFlavors {
-        create("full") {
-            dimension = "network"
-            isDefault = true
-            buildConfigField("boolean", "OFFLINE_BUILD", "false")
-        }
-        create("offline") {
-            dimension = "network"
-            versionNameSuffix = "-offline"
-            buildConfigField("boolean", "OFFLINE_BUILD", "true")
-        }
-    }
-
     buildFeatures {
         compose = true
         buildConfig = true
@@ -202,7 +192,6 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.11.1")
     implementation("androidx.navigation:navigation-compose:2.10.2")
     implementation("androidx.biometric:biometric:1.4.0")
-    "fullImplementation"("com.google.android.play:integrity:1.7.0")
     implementation("androidx.work:work-runtime-ktx:2.12.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.11.0")
@@ -214,9 +203,7 @@ dependencies {
     implementation("net.zetetic:sqlcipher-android:4.22.0@aar")
     implementation("androidx.sqlite:sqlite-ktx:2.7.1")
 
-    // v1.1 statement ingestion (IMAP libraries compiled into `full` flavor only; `offline` is PDF-only).
-    "fullImplementation"("com.sun.mail:android-mail:1.6.8")
-    "fullImplementation"("com.sun.mail:android-activation:1.6.8")
+    // Statement ingestion (offline PDF-only; network/IMAP & Play Integrity dependencies removed).
     implementation("com.tom-roush:pdfbox-android:2.0.27.0")
 
     // On-device camera & bundled 100% offline ML Kit OCR (model ships inside the APK; zero Play Services IPC).

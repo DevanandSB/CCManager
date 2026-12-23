@@ -45,6 +45,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -82,13 +85,17 @@ fun NeedsYouSection(items: List<ImportLog>, onFix: (ImportLog) -> Unit) {
 fun ImportFixDialog(
     entry: ImportLog,
     cards: List<CardEntity>,
+    workScope: kotlinx.coroutines.CoroutineScope? = null,
     onDismiss: () -> Unit,
     onSkip: () -> Unit,
     onResult: (StatementSync.Outcome) -> Unit,
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
+    val localScope = rememberCoroutineScope()
+    val runScope = workScope ?: localScope
     val loading = LocalStatementLoading.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
     val locked = entry.outcome == "locked"
     val passwordState = rememberTextFieldState()
     var showPassword by remember { mutableStateOf(false) }
@@ -98,35 +105,51 @@ fun ImportFixDialog(
     var error by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(passwordState.text.toString()) { error = null }
 
+    val submitFix: () -> Unit = {
+        val pw = passwordState.text.toString().takeIf { locked }
+        focusManager.clearFocus(force = true)
+        keyboardController?.hide()
+        passwordState.clearText()
+        if (workScope != null) {
+            onDismiss()
+        } else {
+            busy = true
+        }
+        var fixJob: kotlinx.coroutines.Job? = null
+        fixJob = runScope.launch {
+            loading?.begin(runScope, entry.subject, onCancel = { fixJob?.cancel() })
+            var res: StatementSync.Outcome? = null
+            val r = try {
+                res = StatementSync.fix(context, entry.key, pw, cardId, remember = rememberPassword)
+                res
+            } catch (_: kotlinx.coroutines.CancellationException) {
+                return@launch
+            } finally {
+                loading?.end(runScope, success = res?.statementId != null)
+            }
+            if (workScope == null) busy = false
+            if (workScope == null && (r.code in setOf("statement_mismatch", "not_statement_bank_doc", "not_valid_statement") || (r.code in FIXABLE && r.code == entry.outcome))) {
+                error = r.message
+            } else {
+                onResult(r)
+            }
+        }
+    }
+
     EditSheet(
         title = if (locked) "Unlock statement" else "Which card?",
         note = if (locked) null else entry.subject.ifBlank { "(no subject)" },
         onDismiss = {
             if (!busy) {
+                focusManager.clearFocus(force = true)
+                keyboardController?.hide()
                 passwordState.clearText()
                 onDismiss()
             }
         },
-        confirmLabel = if (busy) "Trying…" else if (locked) "Unlock & import statement" else "Import",
+        confirmLabel = if (busy) "Trying…" else if (locked) "Import" else "Import",
         confirmEnabled = !busy && (if (locked) passwordState.text.isNotBlank() else cardId != null),
-        onConfirm = {
-            val pw = passwordState.text.toString().takeIf { locked }
-            passwordState.clearText()
-            busy = true
-            scope.launch {
-                loading?.begin(scope, entry.subject)
-                var res: StatementSync.Outcome? = null
-                val r = try {
-                    res = StatementSync.fix(context, entry.key, pw, cardId, remember = rememberPassword)
-                    res
-                } finally {
-                    loading?.end(scope, success = res?.statementId != null)
-                }
-                busy = false
-                if (r.code == "statement_mismatch" || (r.code in FIXABLE && r.code == entry.outcome)) error = r.message
-                else onResult(r)
-            }
-        },
+        onConfirm = submitFix,
     ) {
         if (locked) {
             // PDF file summary card matching upload_unlock_statement
@@ -185,7 +208,12 @@ fun ImportFixDialog(
                     }
                 },
                 isError = error != null,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Password,
+                    imeAction = ImeAction.Done,
+                    autoCorrectEnabled = false,
+                ),
+                onKeyboardAction = { if (passwordState.text.isNotBlank()) submitFix() },
                 modifier = Modifier.fillMaxWidth(),
             )
 
@@ -283,38 +311,36 @@ fun rememberPdfImporterWithExpected(
     val scope = rememberCoroutineScope()
     val loading = LocalStatementLoading.current
     var pendingRequest by remember { mutableStateOf<Triple<Long?, String?, String?>?>(null) }
+    var activeJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         val req = pendingRequest
         pendingRequest = null
-        if (uri != null && req != null) scope.launch {
-            onOutcome(
-                importUri(
-                    context = context,
-                    uri = uri,
-                    loadingScope = scope,
-                    loadingController = loading,
-                    preferredCardId = req.first,
-                    prefillOnly = prefillOnly,
-                    expectedIssuer = req.second,
-                    expectedLast4 = req.third,
-                ),
-                req.first,
-                req.second,
-                req.third,
-            )
+        if (uri != null && req != null) {
+            activeJob?.cancel()
+            val job = scope.launch {
+                try {
+                    val outcome = importUri(
+                        context = context,
+                        uri = uri,
+                        loadingScope = scope,
+                        loadingController = loading,
+                        preferredCardId = req.first,
+                        prefillOnly = prefillOnly,
+                        expectedIssuer = req.second,
+                        expectedLast4 = req.third,
+                        onCancel = { activeJob?.cancel() },
+                    )
+                    onOutcome(outcome, req.first, req.second, req.third)
+                } catch (_: kotlinx.coroutines.CancellationException) {
+                    // Cancelled by user via Back or Cancel button on the loading overlay.
+                }
+            }
+            activeJob = job
         }
     }
     return { cid, expIssuer, expLast4 ->
-        if (com.devanandsb.ccmanager.CardsApp.from(context).prefs.completeDataLockdown) {
-            android.widget.Toast.makeText(
-                context,
-                "Blocked by Complete Data Lockdown. Turn it off in Settings to import PDFs.",
-                android.widget.Toast.LENGTH_LONG,
-            ).show()
-        } else {
-            pendingRequest = Triple(cid, expIssuer, expLast4)
-            launcher.launch(arrayOf("application/pdf"))
-        }
+        pendingRequest = Triple(cid, expIssuer, expLast4)
+        launcher.launch(arrayOf("application/pdf"))
     }
 }
 
@@ -330,10 +356,8 @@ suspend fun importUri(
     prefillOnly: Boolean = false,
     expectedIssuer: String? = null,
     expectedLast4: String? = null,
+    onCancel: (() -> Unit)? = null,
 ): StatementSync.Outcome {
-    if (com.devanandsb.ccmanager.CardsApp.from(context).prefs.completeDataLockdown) {
-        return StatementSync.Outcome("error", "Blocked by Complete Data Lockdown. Turn it off in Settings to import PDFs.")
-    }
     val read = withContext(Dispatchers.IO) {
         runCatching {
             val name = context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
@@ -351,7 +375,7 @@ suspend fun importUri(
     val beginLoading: () -> Unit = {
         if (!trackingActive && loadingController != null && loadingScope != null) {
             trackingActive = true
-            loadingController.begin(loadingScope, fileName)
+            loadingController.begin(loadingScope, fileName, onCancel = onCancel)
         }
     }
     val endLoading: (Boolean) -> Unit = { success ->
@@ -362,8 +386,9 @@ suspend fun importUri(
     }
 
     beginLoading()
-    val out = try {
-        StatementSync.importFile(
+    var success = false
+    try {
+        val out = StatementSync.importFile(
             context = context,
             fileName = fileName,
             bytes = bytes,
@@ -372,10 +397,9 @@ suspend fun importUri(
             expectedIssuer = expectedIssuer,
             expectedLast4 = expectedLast4,
         )
-    } catch (t: Throwable) {
-        endLoading(false)
-        throw t
+        success = out.statementId != null || out.code == "prefill_ready"
+        return out
+    } finally {
+        endLoading(success)
     }
-    endLoading(out.statementId != null || out.code == "prefill_ready")
-    return out
 }

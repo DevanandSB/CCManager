@@ -12,6 +12,8 @@ import com.devanandsb.ccmanager.capture.CardText
 import com.devanandsb.ccmanager.domain.CardNumbers
 import com.devanandsb.ccmanager.domain.Dates
 import com.devanandsb.ccmanager.domain.Issuers
+import com.devanandsb.ccmanager.domain.StatementDocumentClassifier
+import com.devanandsb.ccmanager.domain.StatementDocumentType
 import com.devanandsb.ccmanager.reminders.Notifications
 import com.devanandsb.ccmanager.reminders.Reminders
 import java.time.LocalDate
@@ -319,15 +321,38 @@ object StatementSync {
             ledger.ensureSeeded()
             val cards = app.repo.activeCards().filter { it.isCredit }
             val mail = MailPdf(e.key, e.msgId, e.subject, e.sender, e.receivedAt, pdf.fileName, pdf.bytes)
+            val preferredCard = cardId?.let { id -> cards.firstOrNull { it.id == id } }
             val pw = password?.trim()?.takeIf { it.isNotEmpty() }
+            var savedImmediately = false
+            var existedBefore = false
             if (pw != null) {
                 sessionPasswords[key] = pw
                 sessionSavePassword[key] = remember
+                if (remember) {
+                    existedBefore = runCatching { ledger.hasRememberedPassword(pw) }.getOrDefault(false)
+                    try {
+                        val immediateLabel = preferredCard?.let { "${it.nickname} · •• ${it.last4}" }
+                            ?: listOfNotNull(
+                                expectedIssuer?.takeIf { it.isNotBlank() && it != "Other" },
+                                expectedLast4?.takeIf { it.length == 4 }?.let { "•• $it" },
+                            ).joinToString(" ").ifBlank { e.subject.ifBlank { pdf.fileName } }
+                        ledger.rememberPassword(
+                            pw = pw,
+                            card = preferredCard,
+                            requireAuth = false,
+                            customLabel = immediateLabel,
+                        )
+                        savedImmediately = true
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (_: Throwable) {
+                        // Do not fail or prompt authentication during statement import if a legacy profile key is locked.
+                    }
+                }
             }
             val mailSrc = ledger.profileSourceOnce()
             val profBlocked = ledger.profileRequiresAuth(mailSrc) && runCatching { ledger.profileOrThrow(mailSrc) }.isFailure
             val prof = if (profBlocked) PdfProfile() else ledger.profile(mailSrc)
-            val preferredCard = cardId?.let { id -> cards.firstOrNull { it.id == id } }
             val r = processOne(
                 context = context,
                 ledger = ledger,
@@ -345,18 +370,38 @@ object StatementSync {
                 expectedLast4 = expectedLast4 ?: preferredCard?.last4,
             )
             val acceptedForCard = r.card != null && r.outcome.code in setOf("imported", "needs_review", "duplicate", "confirm_old_statement")
-            if (pw != null && remember && acceptedForCard) {
+            if (pw != null && remember && r.outcome.code == "locked" && savedImmediately && !existedBefore) {
+                // Roll back wrong password so future imports aren't slowed by typos.
+                runCatching { ledger.forgetRememberedPassword(pw, cardId = preferredCard?.id) }
+                sessionPasswords.remove(key)
+                sessionSavePassword.remove(key)
+            } else if (pw != null && remember && acceptedForCard) {
                 try {
                     ledger.rememberPassword(pw, card = r.card, requireAuth = false)
-                } catch (e: CancellationException) {
-                    throw e
+                } catch (ce: CancellationException) {
+                    throw ce
                 } catch (_: Throwable) {
                     // Do not fail or prompt authentication during statement import if a legacy profile key is locked.
                 }
                 if (r.outcome.code != "confirm_old_statement") {
                     sessionSavePassword.remove(key)
                 }
-            } else if (r.outcome.code == "statement_mismatch") {
+            } else if (pw != null && remember && r.outcome.code == "prefill_ready" && !savedImmediately) {
+                try {
+                    val label = listOfNotNull(
+                        r.outcome.detectedIssuer?.takeIf { it.isNotBlank() && it != "Other" },
+                        r.outcome.detectedLast4?.takeIf { it.length == 4 }?.let { "•• $it" },
+                    ).joinToString(" ").ifBlank { e.subject.ifBlank { pdf.fileName } }
+                    ledger.rememberPassword(pw, card = null, requireAuth = false, customLabel = label)
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    // Ignore legacy locked profile key.
+                }
+            } else if (r.outcome.code in setOf("statement_mismatch", "not_statement_bank_doc", "not_valid_statement")) {
+                if (savedImmediately && !existedBefore && pw != null) {
+                    runCatching { ledger.forgetRememberedPassword(pw, cardId = preferredCard?.id) }
+                }
                 sessionPasswords.remove(key)
                 sessionSavePassword.remove(key)
             }
@@ -453,12 +498,7 @@ object StatementSync {
     ): Outcome = mutex.withLock {
         withContext(Dispatchers.IO) {
             val app = CardsApp.from(context)
-            if (app.prefs.completeDataLockdown) {
-                return@withContext Outcome(
-                    "error",
-                    "Blocked by Complete Data Lockdown. Turn it off in Settings to import PDFs.",
-                )
-            }
+            // Exception: 100% offline statement PDF import & parsing stays enabled even in Complete Data Lockdown.
             val ledger = app.repo.ledger
             Pdf.init(context)
             ledger.ensureSeeded()
@@ -699,19 +739,119 @@ object StatementSync {
         val pdfLast4s = Text.allLast4s(text)
         val candidateLast4s = pdfLast4s.ifEmpty { listOfNotNull(emailSummary?.last4) }
         val effIssuer = Issuers.canonical(pdfIssuer ?: senderIssuer)
+
+        // Distinguish bank non-statement PDFs and unrelated PDFs before card matching / parsing.
+        // Re-check with parsed structure (and page-1 OCR if header is an image) so real statements
+        // with image logos or non-standard layouts are never falsely rejected offline.
+        var classifyText = text
+        var classifyPages = pages
+        var didPage1Ocr = false
+        var docType = StatementDocumentClassifier.classify(
+            rawText = classifyText,
+            detectedIssuer = pdfIssuer,
+            senderIssuer = senderIssuer,
+        )
+        if (docType !is StatementDocumentType.Statement) {
+            val probe = runCatching {
+                Parsers.resolve(effIssuer ?: "Other", classifyText).parse(classifyText, received, classifyPages)
+            }.getOrNull()
+            val probeHasSummary = probe != null && probe.totalDuePaise != null && (
+                probe.dueDate != null ||
+                    probe.statementDate != null ||
+                    probe.creditLimitPaise != null ||
+                    probe.minDuePaise != null
+                )
+            val probeTxnCount = probe?.lines?.size ?: 0
+            docType = StatementDocumentClassifier.classify(
+                rawText = classifyText,
+                detectedIssuer = pdfIssuer,
+                senderIssuer = senderIssuer,
+                hasParsedSummaryFields = probeHasSummary,
+                parsedTransactionCount = probeTxnCount,
+            )
+            if (docType !is StatementDocumentType.Statement && pages.any { it.page == 1 && it.hasEmbeddedImages }) {
+                didPage1Ocr = true
+                val recoveredP1 = Pdf.recoverImagePagesWithOcr(
+                    context = context,
+                    bytes = mail.bytes,
+                    candidates = candidates,
+                    baseText = text,
+                    basePages = pages,
+                    pagesToOcr = setOf(1),
+                    hasExplicitAttempt = extraPasswords.isNotEmpty(),
+                )
+                if (recoveredP1 != null && recoveredP1.text.isNotBlank()) {
+                    classifyText = recoveredP1.text
+                    classifyPages = recoveredP1.pages
+                    val ocrIssuer = Issuers.detect(classifyText) ?: pdfIssuer
+                    val ocrProbe = runCatching {
+                        Parsers.resolve(ocrIssuer ?: "Other", classifyText).parse(classifyText, received, classifyPages)
+                    }.getOrNull()
+                    val ocrHasSummary = ocrProbe != null && ocrProbe.totalDuePaise != null && (
+                        ocrProbe.dueDate != null ||
+                            ocrProbe.statementDate != null ||
+                            ocrProbe.creditLimitPaise != null ||
+                            ocrProbe.minDuePaise != null
+                        )
+                    docType = StatementDocumentClassifier.classify(
+                        rawText = classifyText,
+                        detectedIssuer = ocrIssuer,
+                        senderIssuer = senderIssuer,
+                        hasParsedSummaryFields = ocrHasSummary,
+                        parsedTransactionCount = ocrProbe?.lines?.size ?: 0,
+                    )
+                }
+            }
+        }
+        when (val finalDocType = docType) {
+            is StatementDocumentType.BankDocumentNotStatement -> {
+                val msg = finalDocType.message()
+                return done(
+                    outcome = "not_statement_bank_doc",
+                    detail = msg,
+                    message = msg,
+                    keep = false,
+                    detectedIssuer = finalDocType.bankName,
+                )
+            }
+            StatementDocumentType.NotValidStatement -> {
+                val msg = StatementDocumentType.NotValidStatement.MESSAGE
+                return done(
+                    outcome = "not_valid_statement",
+                    detail = msg,
+                    message = msg,
+                    keep = false,
+                )
+            }
+            StatementDocumentType.Statement -> Unit
+        }
+
         val safeRemembered = remembered?.takeIf { c ->
             (effIssuer == null || Issuers.sameIssuer(c.issuer, effIssuer)) &&
                 (candidateLast4s.isEmpty() || c.last4 in candidateLast4s)
         }
 
         if (prefillOnly) {
-            var prefill = extractCardPrefill(text, pages, effIssuer, candidateLast4s, received, emailSummary)
-            val missingCriticalPrefill = prefill.limitPaise == null ||
-                prefill.totalDuePaise == null ||
+            val prefillIssuerHint = if (didPage1Ocr) Issuers.detect(classifyText) ?: effIssuer else effIssuer
+            val prefillLast4Hints = if (didPage1Ocr) Text.allLast4s(classifyText).ifEmpty { candidateLast4s } else candidateLast4s
+            var prefill = extractCardPrefill(classifyText, classifyPages, prefillIssuerHint, prefillLast4Hints, received, emailSummary)
+            val vLimit = prefill.limitPaise
+            val vTotal = prefill.totalDuePaise
+            val prefillLimitSuspicious = vLimit != null && (
+                (vTotal != null && vTotal > 0L && vLimit < vTotal) ||
+                    (vTotal != null && vLimit == vTotal && vLimit % 100_000L != 0L) ||
+                    vLimit < 100_000L
+                )
+            val prefillTotalSuspicious = vTotal != null && vLimit != null &&
+                vTotal == vLimit && vLimit >= 500_000L
+            val missingCriticalPrefill = vLimit == null ||
+                vTotal == null ||
                 prefill.dueEpochDay == null ||
-                prefill.statementEpochDay == null
+                prefill.statementEpochDay == null ||
+                prefillLimitSuspicious ||
+                prefillTotalSuspicious
             val p1HasImage = pages.any { it.page == 1 && it.hasEmbeddedImages }
-            if (missingCriticalPrefill && p1HasImage) {
+            if (missingCriticalPrefill && p1HasImage && !didPage1Ocr) {
                 val recovered = Pdf.recoverImagePagesWithOcr(
                     context = context,
                     bytes = mail.bytes,
@@ -730,6 +870,12 @@ object StatementSync {
                         received,
                         emailSummary,
                     )
+                    val oLimit = ocrPrefill.limitPaise
+                    val oTotal = ocrPrefill.totalDuePaise
+                    val ocrLimitPlausible = oLimit != null && oLimit >= 100_000L &&
+                        (oTotal == null || oLimit >= oTotal)
+                    val ocrTotalPlausible = oTotal != null &&
+                        (oLimit == null || oTotal != oLimit || oLimit < 500_000L)
                     prefill = prefill.copy(
                         issuer = if (prefill.issuer == "Other") ocrPrefill.issuer else prefill.issuer,
                         last4 = prefill.last4 ?: ocrPrefill.last4,
@@ -738,11 +884,15 @@ object StatementSync {
                         cvv = prefill.cvv ?: ocrPrefill.cvv,
                         network = prefill.network ?: ocrPrefill.network,
                         nickname = prefill.nickname ?: ocrPrefill.nickname,
-                        limitPaise = prefill.limitPaise ?: ocrPrefill.limitPaise,
+                        limitPaise = if (vLimit == null || (prefillLimitSuspicious && ocrLimitPlausible)) {
+                            oLimit ?: vLimit
+                        } else vLimit,
                         statementEpochDay = prefill.statementEpochDay ?: ocrPrefill.statementEpochDay,
                         dueEpochDay = prefill.dueEpochDay ?: ocrPrefill.dueEpochDay,
                         dueOffsetDays = prefill.dueOffsetDays ?: ocrPrefill.dueOffsetDays,
-                        totalDuePaise = prefill.totalDuePaise ?: ocrPrefill.totalDuePaise,
+                        totalDuePaise = if (vTotal == null || (prefillTotalSuspicious && ocrTotalPlausible)) {
+                            oTotal ?: vTotal
+                        } else vTotal,
                     )
                 }
             }
@@ -1225,8 +1375,9 @@ object StatementSync {
         }
         val parsed = Parsers.mergeWithEmailSummary(parser.parse(text, received, pages), emailSummary, text)
         val cardNumber = extractCardNumberFromText(text)
+        val parsedLast4 = parsed.last4?.filter(Char::isDigit)?.takeIf { it.length == 4 }
         val verifiedCardLast4 = cardNumber?.takeLast(4)?.takeIf { candidateLast4s.isEmpty() || it in candidateLast4s }
-        val last4 = verifiedCardLast4 ?: candidateLast4s.firstOrNull() ?: parsed.last4
+        val last4 = verifiedCardLast4 ?: parsedLast4 ?: candidateLast4s.firstOrNull()
         val safeCardNumber = if (cardNumber != null && cardNumber.takeLast(4) == last4) cardNumber else null
         val expiry = extractExpiryFromText(text)
         val cvv = extractCvvFromText(text)

@@ -21,8 +21,8 @@ class SliceParser : StatementParser {
     private val endSections = listOf("monies", "gst details", "important information", "glossary")
     private val feeLabels = listOf("interest", "surcharge", "late fee", "flat fee", "foreclosure charge", "gst", "igst", "cgst", "sgst")
 
-    private val row = Regex("^(.+?)\\s+(?:[₹?`]|Rs\\.?|INR)?\\s?(\\d[\\d,]*(?:\\.\\d{1,2})?)\\.?$", RegexOption.IGNORE_CASE)
-    private val rowWithCurrency = Regex("^(.+?)\\s+(?:[₹?`]|Rs\\.?|INR)\\s?(\\d[\\d,]*(?:\\.\\d{1,2})?)\\.?$", RegexOption.IGNORE_CASE)
+    private val row = Regex("^(.+?):?\\s+(?:[₹?`]|Rs\\.?|INR)?\\s?(\\d[\\d,]*(?:\\.\\d{1,2})?)\\.?$", RegexOption.IGNORE_CASE)
+    private val rowWithCurrency = Regex("^(.+?):?\\s+(?:[₹?`]|Rs\\.?|INR)\\s?(\\d[\\d,]*(?:\\.\\d{1,2})?)\\.?$", RegexOption.IGNORE_CASE)
     private val rowDate = Regex("^(\\d{1,2} [A-Za-z]{3} '\\d{2})\\b")
     private val period = Regex("\\b(\\d{1,2}) ([A-Za-z]{3})[A-Za-z]* - (\\d{1,2}) ([A-Za-z]{3})[A-Za-z]*\\b")
     private val dueOn = Regex("(?i)(?:repay\\s+)?due on (\\d{1,2}) ([A-Za-z]{3})")
@@ -109,14 +109,15 @@ class SliceParser : StatementParser {
         )
     }
 
-    /** "Label ₹1,234.50" pairs from the statement summary block. */
+    /** "Label ₹1,234.50" pairs from the statement summary block (or header fallback if heading was renamed/merged). */
     private fun summary(lines: List<String>): Map<String, Long> {
         val start = lines.indexOfFirst { it.equals("statement summary", true) }
-        if (start < 0) return emptyMap()
+        val scanLines = if (start >= 0) lines.drop(start + 1).take(30) else lines.take(40)
         val out = mutableMapOf<String, Long>()
-        for (l in lines.drop(start + 1).take(30)) {
+        for (l in scanLines) {
             val m = rowWithCurrency.find(l) ?: row.find(l) ?: continue
-            val label = m.groupValues[1].lowercase().trim()
+            val label = m.groupValues[1].lowercase().trimEnd(':').trim()
+            if (start < 0 && label !in setOf("total amount due", "min amount due", "minimum amount due", "carry forward", "cashback")) continue
             if (label in out) break
             out[label] = Text.paise(m.groupValues[2]) ?: continue
             if (label == "min amount due" || label == "minimum amount due") break

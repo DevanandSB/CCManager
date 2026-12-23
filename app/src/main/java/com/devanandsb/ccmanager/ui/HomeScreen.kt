@@ -246,7 +246,7 @@ fun HomeScreen(
                         id = "lockdown",
                         icon = Icons.Outlined.Shield,
                         title = "Complete Data Lockdown Active",
-                        subtitle = "Both Outbound and Inbound data is completely blocked. Your card is supersafe.",
+                        subtitle = "Backups, copy, autofill, camera/NFC & alerts are blocked. Statement PDF import still works.",
                         iconTint = primaryColor,
                         onClick = onSettings,
                     ),

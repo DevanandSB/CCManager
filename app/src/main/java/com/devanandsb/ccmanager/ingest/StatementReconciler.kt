@@ -25,6 +25,7 @@ object StatementReconciler {
         val availableCashPaise: Long? = null,
         val summaryTotalPaise: Long? = null,
         val equationTotalPaise: Long? = null,
+        val explicitNonNumericDue: Boolean = false,
     )
 
     fun reconcile(parsed: ParsedStatement, ctx: Context): ParsedStatement {
@@ -36,7 +37,9 @@ object StatementReconciler {
         val cashLimit = ctx.cashLimitPaise
         val availCash = ctx.availableCashPaise
 
-        val txnIdentity = if (opening != null) opening - credits + debits else null
+        // Only compute transaction-based identity when at least one transaction line was actually parsed;
+        // otherwise `opening - 0 + 0` equals Opening Balance and would overwrite Total Due with Opening Balance!
+        val txnIdentity = if (opening != null && parsed.lines.isNotEmpty()) opening - credits + debits else null
         val zeroOpeningIdentity = if (opening == null && parsed.lines.isNotEmpty()) debits - credits else null
         val limitDiff = if (limit != null && avail != null && limit > 0L && avail in 1 until limit) limit - avail else null
 
@@ -78,6 +81,10 @@ object StatementReconciler {
                 abs(parsed.totalDuePaise - txnIdentity) <= TOLERANCE_PAISE &&
                 !isBlacklistedLimit(parsed.totalDuePaise) -> parsed.totalDuePaise
 
+            // 1b. Preserve explicit Total Amount Due = 0.00 when the card is in net credit (overpayment)
+            // so e.g. SBI's "**Total Amount Due = 0.00" isn't replaced by "Total Outstanding = 10,079.00 CR".
+            parsed.totalDuePaise == 0L && txnIdentity != null && txnIdentity < 0L -> 0L
+
             // 2. Any labeled candidate satisfies the accounting identity
             txnIdentity != null && validLabeled.any { abs(it - txnIdentity) <= TOLERANCE_PAISE } ->
                 validLabeled.filter { abs(it - txnIdentity) <= TOLERANCE_PAISE }
@@ -98,11 +105,17 @@ object StatementReconciler {
                 validLabeled.first { abs(it - ctx.equationTotalPaise) <= TOLERANCE_PAISE }
 
             // 5. Available credit complement check (Credit Limit - Available Credit)
-            limitDiff != null && validLabeled.any { abs(it - limitDiff) <= TOLERANCE_PAISE } ->
+            // Only heal missing/blacklisted totals — never let `limit - avail` (which equals Total Outstanding
+            // on SBI/Kotak/IndusInd cards with unbilled EMIs) override an explicit Total Amount Due label!
+            limitDiff != null &&
+                (parsed.totalDuePaise == null || isBlacklistedLimit(parsed.totalDuePaise)) &&
+                validLabeled.any { abs(it - limitDiff) <= TOLERANCE_PAISE } ->
                 validLabeled.first { abs(it - limitDiff) <= TOLERANCE_PAISE }
 
-            // 6. Zero-opening identity fallback (only when debits >= credits and lines aren't clearly incomplete)
-            zeroOpeningIdentity != null &&
+            // 6. Zero-opening identity fallback (only when debits >= credits, lines aren't clearly incomplete,
+            // and the statement did not explicitly declare Total Amount Due as NIL / N/A).
+            !ctx.explicitNonNumericDue &&
+                zeroOpeningIdentity != null &&
                 zeroOpeningIdentity >= 0L &&
                 parsed.lines.size >= 1 &&
                 (parsed.totalDuePaise == null || isBlacklistedLimit(parsed.totalDuePaise)) &&
@@ -110,7 +123,8 @@ object StatementReconciler {
                 allTotalCandidates.filter { !isBlacklistedLimit(it) && abs(it - zeroOpeningIdentity) <= TOLERANCE_PAISE }
                     .minBy { abs(it - zeroOpeningIdentity) }
 
-            zeroOpeningIdentity != null &&
+            !ctx.explicitNonNumericDue &&
+                zeroOpeningIdentity != null &&
                 zeroOpeningIdentity >= 0L &&
                 validLabeled.size > 1 &&
                 (parsed.totalDuePaise == null || !confirmsValue(parsed.totalDuePaise)) &&
@@ -145,20 +159,75 @@ object StatementReconciler {
             }
             else -> {
                 val bounded = rawMinCandidates.filter { it in 0L..resolvedTotal }
-                bounded.firstOrNull()
-                    ?: ctx.page1NumericCandidates
-                        .filter { it in 1L..resolvedTotal && !isBlacklistedLimit(it) && it != opening && it != resolvedTotal }
-                        .firstOrNull { minCand ->
-                            val pct = minCand * 100.0 / resolvedTotal.toDouble()
-                            pct in 4.0..6.0 || minCand == 10_000L || minCand == 20_000L
-                        }
+                val strictlyLess = bounded.filter { it < resolvedTotal }
+                // When Total Due is substantial (> ₹200), avoid accidentally picking Total Due as Min Due if a valid smaller Min Due exists.
+                val chosen = if (resolvedTotal > 20_000L && strictlyLess.isNotEmpty()) {
+                    strictlyLess.first()
+                } else {
+                    bounded.firstOrNull()
+                }
+                chosen
+                    ?: if (rawMinCandidates.isEmpty()) {
+                        ctx.page1NumericCandidates
+                            .filter { it in 1L until resolvedTotal && !isBlacklistedLimit(it) && it != opening }
+                            .firstOrNull { minCand ->
+                                val pct = minCand * 100.0 / resolvedTotal.toDouble()
+                                // Standard Indian issuers: ~5% (HDFC/ICICI/SBI/Axis/Kotak/IDFC) or ~2% (BOBCARD), or ₹100/₹200 floor.
+                                pct in 4.0..6.0 || pct in 1.8..2.2 || minCand == 10_000L || minCand == 20_000L
+                            }
+                    } else null
             }
+        }
+
+        val finalLimit = parsed.creditLimitPaise ?: limit
+        val mathVerifiedTotal = resolvedTotal != null && (
+            (txnIdentity != null && abs(resolvedTotal - txnIdentity) <= TOLERANCE_PAISE) ||
+                (limitDiff != null && abs(resolvedTotal - limitDiff) <= TOLERANCE_PAISE) ||
+                (resolvedTotal == 0L && txnIdentity != null && txnIdentity < 0L) ||
+                (ctx.summaryTotalPaise != null && abs(resolvedTotal - ctx.summaryTotalPaise) <= TOLERANCE_PAISE &&
+                    ctx.equationTotalPaise != null && abs(resolvedTotal - ctx.equationTotalPaise) <= TOLERANCE_PAISE)
+            )
+        val totalConf = when {
+            resolvedTotal == null -> FieldConfidence.NONE
+            mathVerifiedTotal -> FieldConfidence.VERIFIED
+            validLabeled.isNotEmpty() && validLabeled.first() == resolvedTotal && !isBlacklistedLimit(resolvedTotal) -> FieldConfidence.HIGH
+            else -> FieldConfidence.CHECK
+        }
+        val minConf = when {
+            resolvedMin == null -> FieldConfidence.NONE
+            resolvedTotal != null && resolvedMin in 0L..maxOf(0L, resolvedTotal) && resolvedMin in rawMinCandidates ->
+                if (totalConf == FieldConfidence.VERIFIED) FieldConfidence.VERIFIED else FieldConfidence.HIGH
+            resolvedMin in rawMinCandidates -> FieldConfidence.HIGH
+            else -> FieldConfidence.CHECK
+        }
+        val limitConf = when {
+            finalLimit == null -> FieldConfidence.NONE
+            avail != null && resolvedTotal != null && resolvedTotal >= 0L && abs(finalLimit - (avail + resolvedTotal)) <= 500L -> FieldConfidence.VERIFIED
+            finalLimit > 0L && (resolvedTotal == null || finalLimit >= resolvedTotal) -> FieldConfidence.HIGH
+            else -> FieldConfidence.CHECK
+        }
+        val openConf = when {
+            parsed.openingPaise == null -> FieldConfidence.NONE
+            resolvedTotal != null && txnIdentity != null && abs(resolvedTotal - txnIdentity) <= TOLERANCE_PAISE -> FieldConfidence.VERIFIED
+            else -> FieldConfidence.HIGH
+        }
+        val dueConf = when {
+            parsed.dueDate == null -> FieldConfidence.NONE
+            parsed.statementDate != null && !parsed.dueDate.isBefore(parsed.statementDate) && parsed.dueDate <= parsed.statementDate.plusDays(60) -> FieldConfidence.HIGH
+            else -> FieldConfidence.CHECK
         }
 
         return parsed.copy(
             totalDuePaise = resolvedTotal,
             minDuePaise = resolvedMin,
-            creditLimitPaise = parsed.creditLimitPaise ?: limit,
+            creditLimitPaise = finalLimit,
+            confidence = SummaryConfidence(
+                totalDue = totalConf,
+                minDue = minConf,
+                creditLimit = limitConf,
+                opening = openConf,
+                dueDate = dueConf,
+            ),
         )
     }
 }

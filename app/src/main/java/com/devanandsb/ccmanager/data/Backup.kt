@@ -140,6 +140,10 @@ object Backup {
      * [secrets] are the decrypted card secrets by card id (needs an unlocked vault).
      */
     suspend fun collect(db: AppDatabase, secrets: Map<Long, SensitiveDraft>, prefs: Prefs): ByteArray {
+        if (prefs.completeDataLockdown) {
+            secrets.values.forEach { it.wipe() }
+            throw SecurityException("Backup export is blocked by Complete Data Lockdown.")
+        }
         val d = db.backup()
         return try {
             val o = JSONObject()
@@ -252,6 +256,9 @@ object Backup {
         requireProfileAuth: Boolean,
         encrypt: (cardId: Long, draft: SensitiveDraft) -> CardSecretBlobs,
     ): Int {
+        if (prefs.completeDataLockdown) {
+            throw SecurityException("Backup restore is blocked by Complete Data Lockdown.")
+        }
         val j = contents.json
         val d = db.backup()
         fun arr(k: String) = j.optJSONArray(k) ?: JSONArray()

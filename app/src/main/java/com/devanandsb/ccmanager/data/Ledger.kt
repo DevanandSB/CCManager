@@ -414,6 +414,26 @@ class Ledger(private val dao: LedgerDao, private val onCardChanged: suspend (Lon
         }
     }
 
+    /** Returns true if [pw] is already stored in the encrypted PDF password profile. */
+    suspend fun hasRememberedPassword(pw: String): Boolean {
+        if (pw.isBlank()) return false
+        val m = profileSourceOnce()
+        val p = runCatching { profileOrThrow(m) }.getOrNull() ?: return false
+        return p.cardPasswords.any { it.password == pw } || p.templates.any { it == pw }
+    }
+
+    /** Removes a newly-added password (e.g. if it failed to unlock the PDF). */
+    suspend fun forgetRememberedPassword(pw: String, cardId: Long? = null) {
+        if (pw.isBlank()) return
+        val m = profileSourceOnce()
+        val p = runCatching { profileOrThrow(m) }.getOrNull() ?: return
+        val filtered = p.cardPasswords.filterNot { it.password == pw && (cardId == null || it.cardId == cardId) }
+        if (filtered.size != p.cardPasswords.size) {
+            val targetAuth = ProfileCrypt.isAuthProtected(m?.profileEnc)
+            saveProfile(p.copy(cardPasswords = filtered), requireAuth = targetAuth)
+        }
+    }
+
     // ---- Statements ----
 
     /** Stores a parsed statement and its lines. Returns the new statement id. */

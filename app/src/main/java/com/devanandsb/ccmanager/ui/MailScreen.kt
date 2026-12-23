@@ -195,6 +195,7 @@ fun MailScreen(
     fixing?.let { e ->
         ImportFixDialog(
             entry = e, cards = cards,
+            workScope = scope,
             onDismiss = { fixing = null },
             onSkip = { fixing = null; scope.launch { ledger.dismiss(e.key) } },
             onResult = { r -> fixing = null; onImported(r) },

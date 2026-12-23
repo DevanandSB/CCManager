@@ -2,8 +2,15 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <!-- Only for the user's own IMAP server (statement sync). No other network use. -->
-    <uses-permission android:name="android.permission.INTERNET" />
+    <!--
+        OS-kernel-enforced offline isolation:
+        Removes android.permission.INTERNET from this app and any merged library manifests.
+        Without AID_INET (GID 3003), the Linux kernel rejects every AF_INET/AF_INET6 socket call
+        with EACCES even when Wi-Fi or mobile data is turned on.
+    -->
+    <uses-permission
+        android:name="android.permission.INTERNET"
+        tools:node="remove" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" android:maxSdkVersion="32" />
     <uses-permission android:name="android.permission.USE_EXACT_ALARM" />

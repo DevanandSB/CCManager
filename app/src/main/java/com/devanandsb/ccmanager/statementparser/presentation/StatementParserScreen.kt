@@ -45,6 +45,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.foundation.text.input.TextObfuscationMode
+import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedSecureTextField
@@ -68,6 +69,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -196,15 +199,7 @@ fun StatementParserScreen(
 
                         Button(
                             onClick = {
-                                if (CardsApp.from(context).prefs.completeDataLockdown) {
-                                    Toast.makeText(
-                                        context,
-                                        "PDF import is blocked by Complete Data Lockdown.",
-                                        Toast.LENGTH_LONG,
-                                    ).show()
-                                } else {
-                                    pdfPickerLauncher.launch(arrayOf("application/pdf"))
-                                }
+                                pdfPickerLauncher.launch(arrayOf("application/pdf"))
                             },
                             enabled = !uiState.isLoading,
                             shape = RoundedCornerShape(14.dp),
@@ -683,9 +678,15 @@ private fun PdfPasswordDialog(
 ) {
     val passwordState = rememberTextFieldState()
     var visible by remember { mutableStateOf(false) }
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = {
+            focusManager.clearFocus(force = true)
+            keyboardController?.hide()
+            onDismiss()
+        },
         icon = {
             SecureDialogWindow()
             Icon(Icons.Outlined.Lock, contentDescription = null)
@@ -725,14 +726,26 @@ private fun PdfPasswordDialog(
         },
         confirmButton = {
             Button(
-                onClick = { onSubmit(passwordState.text.toString()) },
+                onClick = {
+                    val pw = passwordState.text.toString()
+                    focusManager.clearFocus(force = true)
+                    keyboardController?.hide()
+                    passwordState.clearText()
+                    onSubmit(pw)
+                },
                 enabled = passwordState.text.isNotBlank(),
             ) {
                 Text("Unlock & Parse")
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            TextButton(
+                onClick = {
+                    focusManager.clearFocus(force = true)
+                    keyboardController?.hide()
+                    onDismiss()
+                },
+            ) {
                 Text("Cancel")
             }
         },

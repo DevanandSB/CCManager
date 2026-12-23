@@ -4,7 +4,7 @@ import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.BoundsTransform
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
-import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
@@ -19,8 +19,8 @@ val LocalSharedTransitionScope = staticCompositionLocalOf<SharedTransitionScope?
 val LocalNavAnimatedScope = compositionLocalOf<AnimatedVisibilityScope?> { null }
 
 /** Shared duration and curve for screen push/pop and shared card bounds so both land together. */
-const val NAV_TRANSITION_MS = 300
-val NavTransitionEasing = FastOutSlowInEasing
+const val NAV_TRANSITION_MS = 240
+val NavTransitionEasing = CubicBezierEasing(0.2f, 0f, 0f, 1f)
 
 // Same timing as the push/pop slide, so the card lands as the screen does.
 @OptIn(ExperimentalSharedTransitionApi::class)

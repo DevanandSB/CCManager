@@ -337,6 +337,7 @@ class MlKitOcrFallbackExtractor(
                             width = (rect.width() / cropScale).roundToInt().coerceAtLeast(1),
                             page = box.page,
                             boxId = box.id,
+                            height = (rect.height() / cropScale).roundToInt().coerceAtLeast(1),
                         )
                     }
                 }
@@ -403,6 +404,7 @@ class MlKitOcrFallbackExtractor(
                         y = (rect.top / cropScale).roundToInt(),
                         width = (rect.width() / cropScale).roundToInt().coerceAtLeast(1),
                         page = 1,
+                        height = (rect.height() / cropScale).roundToInt().coerceAtLeast(1),
                     )
                 }
             }
@@ -447,6 +449,7 @@ class MlKitOcrFallbackExtractor(
                             y = (rect.top / scale).roundToInt(),
                             width = (rect.width() / scale).roundToInt().coerceAtLeast(1),
                             page = pageNo,
+                            height = (rect.height() / scale).roundToInt().coerceAtLeast(1),
                         )
                     }
                     continue
@@ -482,6 +485,7 @@ class MlKitOcrFallbackExtractor(
                     val left = rects.minOf { it.left }
                     val top = rects.minOf { it.top }
                     val right = rects.maxOf { it.right }
+                    val bottom = rects.maxOf { it.bottom }
                     val rawChunkText = chunk.joinToString(" ") { it.text.trim() }
                         .replace(Regex("\\s+"), " ")
                         .trim()
@@ -493,6 +497,7 @@ class MlKitOcrFallbackExtractor(
                             y = (top / scale).roundToInt(),
                             width = ((right - left) / scale).roundToInt().coerceAtLeast(1),
                             page = pageNo,
+                            height = ((bottom - top) / scale).roundToInt().coerceAtLeast(1),
                         )
                     }
                 }
@@ -681,6 +686,7 @@ class MlKitOcrFallbackExtractor(
                         y = b.y.toFloat(),
                         text = b.text,
                         boxId = b.boxId,
+                        height = b.height.toFloat(),
                     )
                 }
                 PageLayout(

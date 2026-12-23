@@ -15,6 +15,7 @@ data class TextBlock(
     val width: Int,
     val page: Int,
     val boxId: Int? = null,
+    val height: Int = 0,
 ) {
     val xEnd: Int get() = x + width.coerceAtLeast(1)
     val centerX: Int get() = x + width.coerceAtLeast(1) / 2

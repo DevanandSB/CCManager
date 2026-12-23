@@ -742,24 +742,27 @@ object TinyCvTableDetector {
         return out
     }
 
-    /** Clusters intersecting H & V lines into ruled multi-column [CvTableGrid]s. */
+    /** Clusters intersecting H & V lines into ruled multi-column or 2-column summary [CvTableGrid]s. */
     private fun detectRuledTableGrids(
         pageNo: Int,
         pageWidthPts: Float,
         hLines: List<HLine>,
         vLines: List<VLine>,
     ): List<CvTableGrid> {
-        val tableHLines = hLines.filter { it.length >= pageWidthPts * 0.42f }.sortedBy { it.y }
+        val tableHLines = hLines.filter { it.length >= pageWidthPts * 0.25f }.sortedBy { it.y }
         if (tableHLines.size < 2) return emptyList()
 
-        // Cluster consecutive wide horizontal lines separated by <= 90pt into table regions
+        // Cluster consecutive horizontal lines that share strong X overlap (avoids merging side-by-side summary cards)
         val clusters = mutableListOf<MutableList<HLine>>()
         for (hl in tableHLines) {
-            val last = clusters.lastOrNull()
-            if (last != null && (hl.y - last.last().y) <= 95f &&
-                minOf(hl.x2, last.last().x2) - maxOf(hl.x1, last.last().x1) >= pageWidthPts * 0.35f
-            ) {
-                last += hl
+            val match = clusters.lastOrNull { cl ->
+                val last = cl.last()
+                val overlap = minOf(hl.x2, last.x2) - maxOf(hl.x1, last.x1)
+                val minLen = minOf(hl.length, last.length)
+                (hl.y - last.y) <= 95f && overlap >= minLen * 0.6f
+            }
+            if (match != null) {
+                match += hl
             } else {
                 clusters += mutableListOf(hl)
             }
@@ -781,7 +784,7 @@ object TinyCvTableDetector {
             // Find vertical lines inside this table's Y span
             val interiorVs = vLines.filter { v ->
                 v.x >= xStart - 4 && v.x <= xEnd + 4 &&
-                    minOf(v.y2, yEnd.toFloat()) - maxOf(v.y1, yStart.toFloat()) >= minOf(22f, tableHeight * 0.35f)
+                    minOf(v.y2, yEnd.toFloat()) - maxOf(v.y1, yStart.toFloat()) >= minOf(18f, tableHeight * 0.35f)
             }.map { it.x.roundToInt() }
                 .distinct()
                 .sorted()
@@ -790,9 +793,10 @@ object TinyCvTableDetector {
             for (vx in interiorVs) {
                 if (colXs.isEmpty() || vx - colXs.last() >= 14) colXs += vx
             }
-            if (colXs.size >= 4) {
+            // Allow 2-column ruled summary tables (colXs.size == 3 -> 2 cols) as well as 3+ column tables
+            if (colXs.size >= 3) {
                 val colBounds = colXs.zipWithNext { a, b -> a..b }.filter { (it.last - it.first) >= 14 }
-                if (colBounds.size >= 3) {
+                if (colBounds.size >= 2) {
                     grids += CvTableGrid(
                         page = pageNo,
                         xStart = xStart,
@@ -804,7 +808,7 @@ object TinyCvTableDetector {
                         hasRuledLines = true,
                     )
                 }
-            } else if (rowBands.size >= 2) {
+            } else if (rowBands.size >= 2 && (xEnd - xStart) >= pageWidthPts * 0.42f) {
                 grids += CvTableGrid(
                     page = pageNo,
                     xStart = xStart,

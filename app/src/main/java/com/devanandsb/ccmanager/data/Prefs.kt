@@ -22,11 +22,12 @@ class Prefs(context: Context) {
         set(v) = sp.edit { putBoolean("offline_only_mode", v) }
 
     /**
-     * Complete Data Lockdown: blocks all data entering or leaving the app (network sync,
-     * Play Integrity requests, OTA updates, PDF/file imports, backups, clipboard copy, and alerts).
+     * Complete Data Lockdown (off by default): blocks external data entering or leaving the app
+     * (network sync, Play Integrity requests, OTA updates, backups, clipboard copy, autofill,
+     * camera/NFC card capture, and alerts). Exception: 100% offline statement PDF import & parsing.
      */
     var completeDataLockdown: Boolean
-        get() = sp.getBoolean("complete_data_lockdown", true)
+        get() = sp.getBoolean("complete_data_lockdown", false)
         set(v) = sp.edit { putBoolean("complete_data_lockdown", v) }
 
     /** True when any network egress/ingress is prohibited. */

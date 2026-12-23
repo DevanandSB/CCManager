@@ -86,7 +86,7 @@ import kotlinx.coroutines.launch
 class MainActivity : FragmentActivity() {
     private var locked by mutableStateOf(true)
     private var deviceSecure by mutableStateOf(true)
-    private var completeDataLockdown by mutableStateOf(true)
+    private var completeDataLockdown by mutableStateOf(false)
     private var allowScreenshots by mutableStateOf(false)
     private var isInPhoneCall by mutableStateOf(false)
     private var callWarningAckedForCurrentCall by mutableStateOf(false)
@@ -300,6 +300,7 @@ class MainActivity : FragmentActivity() {
                 var pendingImportKeyAfterAdd by androidx.compose.runtime.remember { mutableStateOf<String?>(null) }
                 var pendingImportError by androidx.compose.runtime.remember { mutableStateOf<String?>(null) }
                 var pendingImportErrorVersion by androidx.compose.runtime.remember { androidx.compose.runtime.mutableIntStateOf(0) }
+                var unlockRetryError by androidx.compose.runtime.remember { mutableStateOf<String?>(null) }
                 val statementLoading = androidx.compose.runtime.remember { StatementLoadingController() }
 
                 val uploadUnlockBaseRoute = "upload_unlock/{key}?cardId={cardId}&unmatched={unmatched}&prefillOnly={prefillOnly}&expectedIssuer={expectedIssuer}&expectedLast4={expectedLast4}"
@@ -340,7 +341,7 @@ class MainActivity : FragmentActivity() {
                             if (fromUnlockScreen) nav.popBackStack()
                             importPrompt = o
                         }
-                        o.code == "statement_mismatch" -> {
+                        o.code in setOf("statement_mismatch", "not_statement_bank_doc", "not_valid_statement") -> {
                             pendingCardPrefill = null
                             pendingImportKeyAfterAdd = null
                             val currentRoute = nav.currentBackStackEntry?.destination?.route
@@ -431,22 +432,30 @@ class MainActivity : FragmentActivity() {
                     }
                 }
                 Box(Modifier.fillMaxSize()) {
-                    // Unified 300ms FastOutSlowInEasing parallax slide synced with SharedCard bounds:
-                    // the top screen glides cleanly at full opacity (zero ghosting on tap-back or
-                    // predictive back gestures), while the screen underneath dims subtly in parallax.
+                    // Crisp 240ms emphasized decelerate parallax slide synced with SharedCard bounds.
+                    // Avoids full-screen fadeIn/fadeOut offscreen layers during pop/push so tapping back
+                    // and predictive back gestures stay locked to 60/120Hz with zero ghosting or jank.
                     val navSlide = androidx.compose.runtime.remember {
                         androidx.compose.animation.core.tween<androidx.compose.ui.unit.IntOffset>(
                             durationMillis = com.devanandsb.ccmanager.ui.NAV_TRANSITION_MS,
                             easing = com.devanandsb.ccmanager.ui.NavTransitionEasing,
                         )
                     }
-                    val navFade = androidx.compose.runtime.remember {
-                        androidx.compose.animation.core.tween<Float>(
+                    // Linear 1:1 tracking for predictive back gestures so swiping slides cleanly
+                    // without Navigation Compose's default scaleOut(0.7f) zoom-out effect.
+                    val predictiveNavSlide = androidx.compose.runtime.remember {
+                        androidx.compose.animation.core.tween<androidx.compose.ui.unit.IntOffset>(
                             durationMillis = com.devanandsb.ccmanager.ui.NAV_TRANSITION_MS,
-                            easing = com.devanandsb.ccmanager.ui.NavTransitionEasing,
+                            easing = androidx.compose.animation.core.LinearEasing,
                         )
                     }
-                    val popBack: () -> Unit = androidx.compose.runtime.remember(nav) { { nav.popBackStack() } }
+                    val popBack: () -> Unit = androidx.compose.runtime.remember(nav) {
+                        {
+                            if (nav.previousBackStackEntry != null) {
+                                nav.popBackStack()
+                            }
+                        }
+                    }
                     // While locked the screens stay composed (so navigation and screen state survive), but
                     // they're hidden from accessibility, and sheets/dialogs/menus keep out via LocalLocked.
                     androidx.compose.runtime.CompositionLocalProvider(LocalLocked provides locked) {
@@ -461,15 +470,19 @@ class MainActivity : FragmentActivity() {
                             androidx.compose.animation.slideInHorizontally(navSlide) { it }
                         },
                         exitTransition = {
-                            androidx.compose.animation.slideOutHorizontally(navSlide) { -it / 4 } +
-                                androidx.compose.animation.fadeOut(navFade, targetAlpha = 0.88f)
+                            androidx.compose.animation.slideOutHorizontally(navSlide) { -it / 4 }
                         },
                         popEnterTransition = {
-                            androidx.compose.animation.slideInHorizontally(navSlide) { -it / 4 } +
-                                androidx.compose.animation.fadeIn(navFade, initialAlpha = 0.88f)
+                            androidx.compose.animation.slideInHorizontally(navSlide) { -it / 4 }
                         },
                         popExitTransition = {
                             androidx.compose.animation.slideOutHorizontally(navSlide) { it }
+                        },
+                        predictivePopEnterTransition = {
+                            androidx.compose.animation.slideInHorizontally(predictiveNavSlide) { -it / 4 }
+                        },
+                        predictivePopExitTransition = {
+                            androidx.compose.animation.slideOutHorizontally(predictiveNavSlide) { it }
                         },
                     ) {
                         composable("home") {
@@ -553,15 +566,65 @@ class MainActivity : FragmentActivity() {
                                 prefillOnly = prefillOnly,
                                 expectedIssuer = expIssuer,
                                 expectedLast4 = expLast4,
+                                initialError = unlockRetryError,
                                 ledger = ledger,
                                 cards = cardModels,
-                                onBack = popBack,
+                                onBack = {
+                                    unlockRetryError = null
+                                    popBack()
+                                },
                                 onAddCard = {
+                                    unlockRetryError = null
                                     nav.navigate("edit/0") {
                                         popUpTo(uploadUnlockBaseRoute) { inclusive = true }
                                     }
                                 },
-                                onImported = { out -> handleImportOutcome(out, cid, true, expIssuer, expLast4) },
+                                onSubmitUnlock = { pw, rememberPw ->
+                                    unlockRetryError = null
+                                    if (nav.previousBackStackEntry != null) {
+                                        nav.popBackStack()
+                                    }
+                                    var unlockJob: kotlinx.coroutines.Job? = null
+                                    unlockJob = scope.launch {
+                                        statementLoading.begin(
+                                            scope,
+                                            "statement.pdf",
+                                            onCancel = { unlockJob?.cancel() },
+                                        )
+                                        var res: StatementSync.Outcome? = null
+                                        try {
+                                            res = StatementSync.fix(
+                                                context = this@MainActivity,
+                                                key = key,
+                                                password = pw,
+                                                cardId = cid,
+                                                remember = rememberPw,
+                                                prefillOnly = prefillOnly,
+                                                expectedIssuer = expIssuer,
+                                                expectedLast4 = expLast4,
+                                            )
+                                        } catch (_: kotlinx.coroutines.CancellationException) {
+                                            // Cancelled by user via Back or Cancel button on the loading overlay.
+                                            return@launch
+                                        } finally {
+                                            statementLoading.end(
+                                                scope,
+                                                success = res?.statementId != null || res?.code == "prefill_ready",
+                                            )
+                                        }
+                                        val outcome = res
+                                        if (outcome.code == "locked") {
+                                            unlockRetryError = "Incorrect password. Please try again."
+                                            navigateToUnlock(key, cid, needPick, prefillOnly, expIssuer, expLast4)
+                                        } else {
+                                            handleImportOutcome(outcome, cid, false, expIssuer, expLast4)
+                                        }
+                                    }
+                                },
+                                onImported = { out ->
+                                    unlockRetryError = null
+                                    handleImportOutcome(out, cid, true, expIssuer, expLast4)
+                                },
                             )
                         }
                         composable("mail") {
@@ -630,8 +693,9 @@ class MainActivity : FragmentActivity() {
                                     pendingCardPrefill = null
                                     pendingImportKeyAfterAdd = null
                                     nav.popBackStack()
-                                    scope.launch {
-                                        statementLoading.begin(scope, "statement.pdf")
+                                    var saveImportJob: kotlinx.coroutines.Job? = null
+                                    saveImportJob = scope.launch {
+                                        statementLoading.begin(scope, "statement.pdf", onCancel = { saveImportJob?.cancel() })
                                         var res: StatementSync.Outcome? = null
                                         try {
                                             res = StatementSync.confirmImport(
@@ -640,10 +704,12 @@ class MainActivity : FragmentActivity() {
                                                 cardId = savedId,
                                                 allowOldStatement = false,
                                             )
+                                            handleImportOutcome(res, savedId, false, null, null)
+                                        } catch (_: kotlinx.coroutines.CancellationException) {
+                                            // Cancelled by user via Back or Cancel button on the loading overlay.
                                         } finally {
                                             statementLoading.end(scope, success = res?.statementId != null)
                                         }
-                                        res.let { handleImportOutcome(it, savedId, false, null, null) }
                                     }
                                 } else null,
                                 // Duplicate found: leave the form and show the card already saved.
@@ -744,6 +810,7 @@ class MainActivity : FragmentActivity() {
                         visible = statementLoading.visible,
                         completed = statementLoading.completed,
                         fileName = statementLoading.fileName,
+                        onCancel = { statementLoading.cancel() },
                     )
                     if (locked) {
                         // Added after every other Back handler, so it wins: Back never pops the screens behind the lock.
@@ -801,15 +868,18 @@ class MainActivity : FragmentActivity() {
                                     },
                                     onConfirm = {
                                         importPrompt = null
-                                        scope.launch {
-                                            statementLoading.begin(scope, "statement.pdf")
+                                        var reprocessJob: kotlinx.coroutines.Job? = null
+                                        reprocessJob = scope.launch {
+                                            statementLoading.begin(scope, "statement.pdf", onCancel = { reprocessJob?.cancel() })
                                             var result: StatementSync.Outcome? = null
                                             try {
                                                 result = StatementSync.reprocessDuplicate(this@MainActivity, prompt.key)
+                                                handleImportOutcome(result, result.matchedCardId, false, null, null)
+                                            } catch (_: kotlinx.coroutines.CancellationException) {
+                                                // Cancelled by user.
                                             } finally {
                                                 statementLoading.end(scope, success = result?.statementId != null)
                                             }
-                                            handleImportOutcome(result, result.matchedCardId, false, null, null)
                                         }
                                     },
                                 )
@@ -841,8 +911,9 @@ class MainActivity : FragmentActivity() {
                                         val cid = prompt.matchedCardId
                                         importPrompt = null
                                         if (cid != null) {
-                                            scope.launch {
-                                                statementLoading.begin(scope, "statement.pdf")
+                                            var confirmJob: kotlinx.coroutines.Job? = null
+                                            confirmJob = scope.launch {
+                                                statementLoading.begin(scope, "statement.pdf", onCancel = { confirmJob?.cancel() })
                                                 var res: StatementSync.Outcome? = null
                                                 try {
                                                     res = StatementSync.confirmImport(
@@ -851,10 +922,12 @@ class MainActivity : FragmentActivity() {
                                                         cardId = cid,
                                                         allowOldStatement = false,
                                                     )
+                                                    handleImportOutcome(res, cid, false, null, null)
+                                                } catch (_: kotlinx.coroutines.CancellationException) {
+                                                    // Cancelled by user.
                                                 } finally {
                                                     statementLoading.end(scope, success = res?.statementId != null)
                                                 }
-                                                handleImportOutcome(res, cid, false, null, null)
                                             }
                                         }
                                     },
@@ -893,8 +966,9 @@ class MainActivity : FragmentActivity() {
                                         val cid = prompt.matchedCardId
                                         importPrompt = null
                                         if (cid != null) {
-                                            scope.launch {
-                                                statementLoading.begin(scope, "statement.pdf")
+                                            var oldConfirmJob: kotlinx.coroutines.Job? = null
+                                            oldConfirmJob = scope.launch {
+                                                statementLoading.begin(scope, "statement.pdf", onCancel = { oldConfirmJob?.cancel() })
                                                 var res: StatementSync.Outcome? = null
                                                 try {
                                                     res = StatementSync.confirmImport(
@@ -903,10 +977,12 @@ class MainActivity : FragmentActivity() {
                                                         cardId = cid,
                                                         allowOldStatement = true,
                                                     )
+                                                    handleImportOutcome(res, cid, false, null, null)
+                                                } catch (_: kotlinx.coroutines.CancellationException) {
+                                                    // Cancelled by user.
                                                 } finally {
                                                     statementLoading.end(scope, success = res?.statementId != null)
                                                 }
-                                                handleImportOutcome(res, cid, false, null, null)
                                             }
                                         }
                                     },
@@ -939,17 +1015,9 @@ class MainActivity : FragmentActivity() {
             ACTION_SCAN_CARD -> pendingAdd = "scan"
             ACTION_TAP_CARD -> pendingAdd = "tap"
         }
-        // A PDF shared from another app (e.g. a Gmail attachment). Reject untrusted schemes, internal app files,
-        // or any external data when Complete Data Lockdown is active.
+        // A PDF shared from another app (e.g. a Gmail attachment). Reject untrusted schemes and internal app files.
+        // Exception: offline statement PDF import remains allowed even during Complete Data Lockdown.
         if (intent?.action == Intent.ACTION_SEND && intent.type == "application/pdf") {
-            if (CardsApp.from(this).prefs.completeDataLockdown) {
-                android.widget.Toast.makeText(
-                    this,
-                    "Incoming PDF blocked by Complete Data Lockdown.",
-                    android.widget.Toast.LENGTH_LONG,
-                ).show()
-                return
-            }
             @Suppress("DEPRECATION")
             val uri = if (Build.VERSION.SDK_INT >= 33) intent.getParcelableExtra(Intent.EXTRA_STREAM, android.net.Uri::class.java)
             else intent.getParcelableExtra(Intent.EXTRA_STREAM) as? android.net.Uri

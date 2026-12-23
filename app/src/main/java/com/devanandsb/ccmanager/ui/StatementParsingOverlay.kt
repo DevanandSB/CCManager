@@ -44,6 +44,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.PictureAsPdf
@@ -104,12 +105,14 @@ class StatementLoadingController {
     private var depth = 0
     private var thresholdJob: Job? = null
     private var dismissJob: Job? = null
+    private var cancelAction: (() -> Unit)? = null
 
-    fun begin(scope: CoroutineScope, fileName: String? = null) {
+    fun begin(scope: CoroutineScope, fileName: String? = null, onCancel: (() -> Unit)? = null) {
         dismissJob?.cancel()
         dismissJob = null
         completed = false
         if (!fileName.isNullOrBlank()) this.fileName = fileName
+        if (onCancel != null) cancelAction = onCancel
         depth++
         active = true
         if (depth == 1 && !visible) {
@@ -125,6 +128,7 @@ class StatementLoadingController {
         depth = (depth - 1).coerceAtLeast(0)
         if (depth > 0) return
         active = false
+        cancelAction = null
         thresholdJob?.cancel()
         thresholdJob = null
         if (visible) {
@@ -148,6 +152,21 @@ class StatementLoadingController {
             completed = false
             fileName = null
         }
+    }
+
+    fun cancel() {
+        val action = cancelAction
+        cancelAction = null
+        depth = 0
+        active = false
+        thresholdJob?.cancel()
+        thresholdJob = null
+        dismissJob?.cancel()
+        dismissJob = null
+        visible = false
+        completed = false
+        fileName = null
+        action?.invoke()
     }
 }
 
@@ -175,9 +194,10 @@ fun StatementParsingOverlay(
     visible: Boolean,
     completed: Boolean,
     fileName: String?,
+    onCancel: (() -> Unit)? = null,
 ) {
     BackHandler(enabled = visible) {
-        // Keep statement import intact while loading overlay is active.
+        onCancel?.invoke()
     }
 
     AnimatedVisibility(
@@ -189,6 +209,7 @@ fun StatementParsingOverlay(
         StatementParsingOverlayContent(
             completed = completed,
             fileName = fileName,
+            onCancel = onCancel,
         )
     }
 }
@@ -197,6 +218,7 @@ fun StatementParsingOverlay(
 private fun StatementParsingOverlayContent(
     completed: Boolean,
     fileName: String?,
+    onCancel: (() -> Unit)?,
 ) {
     val isDark = LocalIsDark.current
     val colors = MaterialTheme.colorScheme
@@ -327,15 +349,18 @@ private fun StatementParsingOverlayContent(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.SpaceBetween,
         ) {
-            // Top filename pill
-            Box(
-                modifier = Modifier.padding(top = 8.dp),
-                contentAlignment = Alignment.Center,
+            // Top filename pill + Cancel button
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
             ) {
                 Surface(
                     shape = CircleShape,
                     color = if (isDark) colors.surfaceContainer.copy(alpha = 0.88f) else colors.surfaceContainerLowest.copy(alpha = 0.92f),
-                    modifier = Modifier.border(0.75.dp, colors.outlineVariant.copy(alpha = 0.45f), CircleShape),
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .border(0.75.dp, colors.outlineVariant.copy(alpha = 0.45f), CircleShape),
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
@@ -355,6 +380,32 @@ private fun StatementParsingOverlayContent(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
+                    }
+                }
+                if (onCancel != null && !completed) {
+                    Surface(
+                        shape = CircleShape,
+                        color = if (isDark) colors.surfaceContainerHigh.copy(alpha = 0.92f) else colors.surfaceContainerLowest.copy(alpha = 0.95f),
+                        onClick = onCancel,
+                        modifier = Modifier.border(0.75.dp, colors.outlineVariant.copy(alpha = 0.50f), CircleShape),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Close,
+                                contentDescription = "Cancel import",
+                                tint = colors.onSurfaceVariant,
+                                modifier = Modifier.size(15.dp),
+                            )
+                            Text(
+                                text = "Cancel",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.onSurface,
+                            )
+                        }
                     }
                 }
             }

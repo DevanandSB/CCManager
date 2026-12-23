@@ -1,5 +1,6 @@
 package com.devanandsb.ccmanager.ui
 
+import android.content.res.Configuration
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -20,6 +21,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -101,13 +103,18 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
@@ -248,6 +255,7 @@ fun EditScreen(
     var issuerFromCard by rememberSaveable { mutableStateOf(false) }
     var cardIssuer by remember { mutableStateOf<String?>(null) }
     var dueOffsetManual by rememberSaveable { mutableStateOf(activePrefill?.dueOffsetDays != null) }
+    var pendingStatusManual by rememberSaveable { mutableStateOf(false) }
 
     var baselineIssuer by rememberSaveable { mutableStateOf(prefillIssuer) }
     var baselineNetwork by rememberSaveable {
@@ -293,14 +301,18 @@ fun EditScreen(
     fun applyStatementPrefillData(p: StatementSync.CardPrefillData, forceOverwrite: Boolean) {
         error = null
         val filledParts = mutableListOf<String>()
-        val canSetIssuer = forceOverwrite || !issuerManual || issuer.isBlank() || issuer == "Other"
+        val keptFields = mutableListOf<String>()
+
+        val canSetIssuer = forceOverwrite || (!issuerManual && (issuer.isBlank() || issuer == "Other"))
         p.issuer.takeIf { it.isNotBlank() && (it != "Other" || forceOverwrite) }?.let {
+            val can = Issuers.canonical(it) ?: it
             if (canSetIssuer) {
-                val can = Issuers.canonical(it) ?: it
                 issuer = can
                 cardIssuer = can
                 issuerManual = can != "Other"
                 if (can != "Other") filledParts += can
+            } else if (can != "Other") {
+                keptFields += "bank"
             }
         }
         val currentUserLast4 = if (!manualLast4Mode && number.filter(Char::isDigit).length >= 12) {
@@ -310,20 +322,24 @@ fun EditScreen(
         }
         val isLast4Set = currentUserLast4.length == 4
         p.cardNumber?.let {
-            if (forceOverwrite || number.isBlank()) {
+            if (forceOverwrite || (number.isBlank() && !isLast4Set)) {
                 number = it
                 last4 = it.takeLast(4)
                 manualLast4Mode = false
                 numberAutoFilledLast4 = true
                 filledParts += "•• ${it.takeLast(4)}"
+            } else {
+                keptFields += "card number"
             }
         } ?: p.last4?.let {
-            if (forceOverwrite || !isLast4Set) {
+            if (forceOverwrite || (!isLast4Set && number.isBlank())) {
                 if (forceOverwrite) number = ""
                 last4 = it
                 manualLast4Mode = true
                 numberAutoFilledLast4 = false
                 filledParts += "•• $it"
+            } else {
+                keptFields += "last 4"
             }
         }
         p.expiry?.let { if (forceOverwrite || expiry.isBlank()) expiry = it }
@@ -339,47 +355,75 @@ fun EditScreen(
                 nickname = it
             }
         }
-        p.statementEpochDay?.let {
-            val day = LocalDate.ofEpochDay(it).dayOfMonth
-            statementDay = day.toString()
-            filledParts += "Bill day $day"
-        }
-        p.dueEpochDay?.let {
-            loadedDue = it
-            filledParts += "Due ${Dates.short(LocalDate.ofEpochDay(it))}"
-        }
-        p.dueOffsetDays?.let {
-            dueOffset = it.toString()
-            dueOffsetManual = true
-        }
-        p.limitPaise?.let {
-            limit = Money.toInput(it)
-            filledParts += "Limit ${Money.inr(it, false)}"
-        }
-        p.totalDuePaise?.let {
-            if (it > 0L) {
-                hasPending = true
-                pendingPaymentStatus = "NOT_PAID"
-                pendingAmount = Money.toInput(it)
-                filledParts += "Pending ${Money.inr(it, true)}"
+        val effectiveOffset = p.dueOffsetDays?.takeIf { it in 0..60 }
+            ?: dueOffset.toIntOrNull()?.takeIf { it in 0..60 }
+            ?: Issuers.byName(issuer).dueOffset
+        val derivedStmtDay = p.statementEpochDay?.let { LocalDate.ofEpochDay(it).dayOfMonth }
+            ?: p.dueEpochDay?.let { LocalDate.ofEpochDay(it).minusDays(effectiveOffset.toLong()).dayOfMonth }
+        derivedStmtDay?.let { day ->
+            if (forceOverwrite || statementDay.isBlank()) {
+                statementDay = day.toString()
+                filledParts += "Bill day $day"
             } else {
-                hasPending = false
-                pendingPaymentStatus = "FULLY_PAID"
-                pendingAmount = ""
-                filledParts += "No pending due"
+                keptFields += "bill day"
             }
         }
-        if (p.statementEpochDay != null || p.dueEpochDay != null || (p.limitPaise ?: 0L) > 0L || p.totalDuePaise != null) {
+        p.dueEpochDay?.let {
+            if (forceOverwrite || loadedDue == null) {
+                loadedDue = it
+                filledParts += "Due ${Dates.short(LocalDate.ofEpochDay(it))}"
+            } else {
+                keptFields += "due date"
+            }
+        }
+        p.dueOffsetDays?.takeIf { it in 0..60 }?.let {
+            if (forceOverwrite || !dueOffsetManual) {
+                dueOffset = it.toString()
+                dueOffsetManual = true
+            }
+        }
+        p.limitPaise?.takeIf { it > 0L }?.let {
+            if (forceOverwrite || limit.isBlank()) {
+                limit = Money.toInput(it)
+                filledParts += "Limit ${Money.inr(it, false)}"
+            } else {
+                keptFields += "limit"
+            }
+        }
+        p.totalDuePaise?.let {
+            val userEnteredPending = pendingAmount.isNotBlank() || pendingStatusManual
+            if (forceOverwrite || !userEnteredPending) {
+                if (it > 0L) {
+                    hasPending = true
+                    pendingPaymentStatus = "NOT_PAID"
+                    pendingAmount = Money.toInput(it)
+                    filledParts += "Pending ${Money.inr(it, true)}"
+                } else {
+                    hasPending = false
+                    pendingPaymentStatus = "FULLY_PAID"
+                    pendingAmount = ""
+                    filledParts += "No pending due"
+                }
+            } else {
+                keptFields += "pending"
+            }
+        }
+        if (derivedStmtDay != null || p.dueEpochDay != null || (p.limitPaise ?: 0L) > 0L || p.totalDuePaise != null || statementDay.isNotBlank() || limit.isNotBlank()) {
             knowBillingDetails = true
         }
-        if (p.statementEpochDay != null || p.dueEpochDay != null) {
+        if (derivedStmtDay != null || p.dueEpochDay != null || statementDay.isNotBlank() || loadedDue != null) {
             billingSet = true
         }
         errors = errors - "issuer" - "last4" - "number" - "network" - "statementDay" - "dueOffset" - "limit" - "pendingAmount"
-        val summary = if (filledParts.isNotEmpty()) {
-            "Auto-filled: ${filledParts.joinToString(" · ")}"
-        } else {
-            "Statement read successfully."
+        val summary = when {
+            filledParts.isNotEmpty() && keptFields.isNotEmpty() ->
+                "Auto-filled: ${filledParts.joinToString(" · ")} (kept your existing entries)"
+            filledParts.isNotEmpty() ->
+                "Auto-filled: ${filledParts.joinToString(" · ")}"
+            keptFields.isNotEmpty() ->
+                "Statement matched — kept your existing entries."
+            else ->
+                "Statement read successfully."
         }
         autoFillNote = summary
         android.widget.Toast.makeText(context, summary, android.widget.Toast.LENGTH_LONG).show()
@@ -414,15 +458,15 @@ fun EditScreen(
                 listOfNotNull(p?.nickname, userIssuer, pdfIssuer).joinToString(" "),
             )
         } else {
-            pdfIssuer != null
+            true
         }
         val last4Matches = if (isUserLast4Set) {
             pdfLast4 != null && pdfLast4 == userLast4
         } else {
-            pdfLast4 != null
+            true
         }
 
-        val rejected = !bankMatches || !last4Matches
+        val rejected = (isUserIssuerSet && !bankMatches) || (isUserLast4Set && !last4Matches)
         if (rejected) {
             val detectedDesc = listOfNotNull(
                 pdfIssuer,
@@ -433,11 +477,7 @@ fun EditScreen(
                 userLast4.takeIf { it.length == 4 }?.let { "•• $it" },
             ).joinToString(" ").ifBlank { "this card" }
             autoFillNote = null
-            error = if (isUserIssuerSet || isUserLast4Set) {
-                "This statement doesn't belong to this card. Statement shows $detectedDesc, expected $currentDesc."
-            } else {
-                "This statement doesn't belong to this card — couldn't verify both bank name and last 4 digits."
-            }
+            error = "This statement doesn't belong to this card. Statement shows $detectedDesc, expected $currentDesc."
             if (!pendingKey.isNullOrBlank()) {
                 scope.launch { StatementSync.discardPending(context, pendingKey) }
             }
@@ -964,12 +1004,15 @@ fun EditScreen(
     val useThemeDefault = shownArt == null && art != BANK_COLOURS
     val previewColor = Issuers.byName(issuer).color
     val themePrimary = MaterialTheme.colorScheme.primary
-    val ambientColor = remember(shownArt, previewColor, useThemeDefault, themePrimary) {
-        if (useThemeDefault) themePrimary
-        else Color(shownArt?.accent?.firstOrNull() ?: shownArt?.colors?.firstOrNull() ?: previewColor)
+    val ambientColor = remember(shownArt, previewColor, useThemeDefault, isDark) {
+        if (useThemeDefault) {
+            if (isDark) Color(0xFF9AA0AA) else Color(0xFF14161B)
+        } else {
+            Color(shownArt?.accent?.firstOrNull() ?: shownArt?.colors?.firstOrNull() ?: previewColor)
+        }
     }
     val previewInk = when {
-        useThemeDefault -> if (isDark) Color.White else MaterialTheme.colorScheme.onSurface
+        useThemeDefault -> if (isDark) Color.White else Color(0xFF111318)
         shownArt != null -> if (shownArt.light) Color(0xFF15171C) else Color.White
         else -> cardInk(previewColor)
     }
@@ -1493,7 +1536,7 @@ fun EditScreen(
                                 val localImporter = rememberPdfImporterWithExpected(
                                     prefillOnly = isNew,
                                     onOutcome = { outcome, _, _, _ ->
-                                        if (outcome.code == "statement_mismatch") {
+                                        if (outcome.code in setOf("statement_mismatch", "not_statement_bank_doc", "not_valid_statement")) {
                                             autoFillNote = null
                                             error = outcome.message
                                         } else if (outcome.code == "prefill_ready" && outcome.prefill != null) {
@@ -1564,6 +1607,21 @@ fun EditScreen(
                                                 modifier = Modifier.weight(1f),
                                             )
                                         }
+                                    }
+                                }
+
+                                autoFillNote?.takeIf { error == null }?.let { note ->
+                                    Surface(
+                                        color = VaultStatus.goodContainer,
+                                        shape = MaterialTheme.shapes.small,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Text(
+                                            note,
+                                            color = VaultStatus.onGoodContainer,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                        )
                                     }
                                 }
 
@@ -1638,6 +1696,7 @@ fun EditScreen(
                                     selectedStatus = pendingPaymentStatus,
                                     onSelect = { status ->
                                         pendingPaymentStatus = status
+                                        pendingStatusManual = true
                                         when (status) {
                                             "NOT_PAID" -> {
                                                 hasPending = true
@@ -1930,61 +1989,70 @@ private fun LiveCardPreviewHero(
     onClickDesign: () -> Unit,
 ) {
     val isDark = LocalIsDark.current
-    val cardShape = RoundedCornerShape(16.dp)
-    val dim = previewInk.copy(alpha = if (previewInk == Color.White) 0.75f else 0.68f)
+    val isLightSurface = previewInk != Color.White
+    val dim = previewInk.copy(alpha = if (isLightSurface) 0.62f else 0.70f)
     val rim = if (useThemeDefault) {
-        Brush.linearGradient(
-            listOf(
-                MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.42f else 0.28f),
-                MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDark) 0.25f else 0.35f),
-                MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.20f else 0.16f),
-            ),
-        )
-    } else {
-        remember(previewInk) {
+        remember(isDark) {
             Brush.linearGradient(
-                listOf(
-                    Color.White.copy(alpha = if (previewInk == Color.White) 0.28f else 0.50f),
-                    Color.White.copy(alpha = 0.05f),
-                    Color.White.copy(alpha = 0.15f),
-                ),
+                if (isDark) {
+                    listOf(
+                        Color.White.copy(alpha = 0.34f),
+                        Color.White.copy(alpha = 0.08f),
+                        Color.White.copy(alpha = 0.22f),
+                    )
+                } else {
+                    listOf(
+                        Color.Black.copy(alpha = 0.14f),
+                        Color.White.copy(alpha = 0.72f),
+                        Color.Black.copy(alpha = 0.12f),
+                    )
+                },
+            )
+        }
+    } else {
+        remember(isLightSurface, isDark) {
+            Brush.linearGradient(
+                if (isLightSurface) {
+                    listOf(
+                        Color.Black.copy(alpha = 0.10f),
+                        Color.White.copy(alpha = 0.55f),
+                        Color.Black.copy(alpha = 0.08f),
+                    )
+                } else {
+                    listOf(
+                        Color.White.copy(alpha = if (isDark) 0.28f else 0.22f),
+                        Color.White.copy(alpha = 0.06f),
+                        Color.White.copy(alpha = 0.14f),
+                    )
+                },
             )
         }
     }
-    val gloss = if (useThemeDefault) {
-        Brush.linearGradient(
-            0f to Color.White.copy(alpha = if (isDark) 0.09f else 0.35f),
-            0.45f to Color.Transparent,
-            1f to MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.10f else 0.06f),
-        )
+    val finishBrush = if (isLightSurface) {
+        remember {
+            Brush.linearGradient(
+                0f to Color.White.copy(alpha = 0.28f),
+                0.42f to Color.Transparent,
+                1f to Color.Black.copy(alpha = 0.05f),
+            )
+        }
     } else {
         remember {
             Brush.linearGradient(
-                0f to Color.White.copy(alpha = 0.16f),
-                0.45f to Color.White.copy(alpha = 0.02f),
-                1f to Color.Black.copy(alpha = 0.18f),
+                0f to Color.White.copy(alpha = 0.12f),
+                0.42f to Color.Transparent,
+                1f to Color.Black.copy(alpha = 0.24f),
             )
         }
     }
-    val themeCardBg = if (useThemeDefault) {
-        val c0 = if (isDark) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.surfaceContainerLowest
-        val c1 = if (isDark) {
-            MaterialTheme.colorScheme.primary.copy(alpha = 0.28f).compositeOver(MaterialTheme.colorScheme.surfaceContainer)
-        } else {
-            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f)
-        }
-        val c2 = if (isDark) {
-            MaterialTheme.colorScheme.surfaceContainerLowest
-        } else {
-            MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.70f)
-        }
-        Brush.linearGradient(listOf(c0, c1, c2))
-    } else null
-    val formattedPan = remember(digits, last4) {
+    val cleanDigits = remember(digits) { digits.filter(Char::isDigit) }
+    val cleanLast4 = remember(last4) { last4.filter(Char::isDigit).takeLast(4).padStart(4, '•') }
+    val hasFullPan = cleanDigits.length >= 12
+    val panShown = remember(cleanDigits, cleanLast4, hasFullPan) {
         when {
-            digits.length >= 12 -> digits.chunked(4).joinToString(" ")
-            digits.isNotEmpty() -> digits.take(16).padEnd(16, '•').chunked(4).joinToString(" ")
-            else -> "•••• •••• •••• ${last4.filter(Char::isDigit).takeLast(4).padStart(4, '•')}"
+            hasFullPan -> cleanDigits.chunked(4).joinToString(" ")
+            cleanDigits.isNotEmpty() -> cleanDigits.take(16).padEnd(16, '•').chunked(4).joinToString(" ")
+            else -> "••••  $cleanLast4"
         }
     }
     val expiryShown = remember(expiry, stored, last4Only) {
@@ -2007,120 +2075,335 @@ private fun LiveCardPreviewHero(
             else -> "•••"
         }
     }
+    val shadowAmbient = Color.Black.copy(alpha = if (isDark) 0.45f else 0.14f)
+    val shadowSpot = Color.Black.copy(alpha = if (isDark) 0.56f else 0.20f)
+    val labelStyle = remember {
+        TextStyle(
+            fontFamily = InstrumentSans,
+            fontSize = 9.sp,
+            fontWeight = FontWeight.SemiBold,
+            letterSpacing = 0.85.sp,
+        )
+    }
+    val valueStyle = remember {
+        TextStyle(
+            fontFamily = SourceCodePro,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+        ).tabular
+    }
 
     Box(
         Modifier
             .fillMaxWidth()
-            .height(172.dp)
-            .shadow(12.dp, cardShape, ambientColor = Color.Black.copy(alpha = if (isDark) 0.35f else 0.14f), spotColor = Color.Black.copy(alpha = if (isDark) 0.45f else 0.18f))
-            .clip(cardShape)
-            .border(1.dp, rim, cardShape)
+            .aspectRatio(CARD_RATIO)
+            .shadow(12.dp, CardShape, ambientColor = shadowAmbient, spotColor = shadowSpot)
+            .clip(CardShape)
+            .border(0.75.dp, rim, CardShape)
             .clickable(role = Role.Button, onClickLabel = "Customise card design", onClick = onClickDesign),
     ) {
-        if (themeCardBg != null) Box(Modifier.matchParentSize().background(themeCardBg))
-        else DesignSwatch(shownArt, previewColor, Modifier.matchParentSize())
-        Box(Modifier.matchParentSize().background(gloss))
+        if (useThemeDefault) {
+            MonochromeRibbonBackdrop(isDark = isDark, modifier = Modifier.matchParentSize())
+        } else {
+            DesignSwatch(shownArt, previewColor, Modifier.matchParentSize())
+        }
+        Box(Modifier.matchParentSize().background(finishBrush))
         CappedFontScale {
             Column(
                 Modifier
                     .fillMaxSize()
-                    .padding(horizontal = 18.dp, vertical = 16.dp),
-                verticalArrangement = Arrangement.SpaceBetween,
+                    .padding(horizontal = 20.dp, vertical = 17.dp),
             ) {
-                // Top Row: Bank Badge + Card Title + Network Text Mark
+                // Zone 1: Identity & Contactless Cue (matches Wallet CardFace rhythm)
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(11.dp),
+                ) {
+                    BankBadge(issuer, size = 32.dp)
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                        Text(
+                            nickname.ifBlank { if (issuer == "Other") "New Credit Card" else "$issuer Card" },
+                            color = previewInk,
+                            style = TextStyle(
+                                fontFamily = Mulish,
+                                fontSize = 15.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = (-0.2).sp,
+                            ),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            if (issuer == "Other") "Credit Card" else "$issuer · Credit",
+                            color = dim,
+                            style = TextStyle(
+                                fontFamily = InstrumentSans,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Medium,
+                            ),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.Outlined.Contactless,
+                        contentDescription = null,
+                        tint = previewInk.copy(alpha = if (isLightSurface) 0.45f else 0.56f),
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+
+                Spacer(Modifier.weight(1f))
+
+                // Zone 2: EMV Chip & Clean PAN / Quiet Last-4 Anchor
                 Row(
                     Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.weight(1f, fill = false),
-                    ) {
-                        BankBadge(issuer, size = 32.dp)
-                        Spacer(Modifier.width(10.dp))
-                        Column {
+                    if (!hasFullPan) {
+                        Chip(platinum = isLightSurface)
+                        Spacer(Modifier.width(12.dp))
+                        Text(
+                            panShown,
+                            color = previewInk.copy(alpha = 0.92f),
+                            style = TextStyle(
+                                fontFamily = SourceCodePro,
+                                fontSize = 14.5.sp,
+                                letterSpacing = 1.6.sp,
+                                fontWeight = FontWeight.Medium,
+                            ).tabular,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    } else {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Chip(platinum = isLightSurface)
                             Text(
-                                nickname.ifBlank { if (issuer == "Other") "New Credit Card" else "$issuer Credit Card" },
-                                color = previewInk,
-                                style = TextStyle(fontFamily = Mulish, fontSize = 15.sp, fontWeight = FontWeight.Bold),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                "$issuer · Credit",
-                                color = dim,
-                                style = TextStyle(fontFamily = InstrumentSans, fontSize = 12.sp, fontWeight = FontWeight.Medium),
+                                panShown,
+                                color = previewInk.copy(alpha = 0.95f),
+                                style = TextStyle(
+                                    fontFamily = SourceCodePro,
+                                    fontSize = 15.sp,
+                                    letterSpacing = 1.4.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                ).tabular,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
-
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        network.uppercase(),
-                        color = previewInk,
-                        style = TextStyle(
-                            fontFamily = Mulish,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = 1.5.sp,
-                        ),
-                    )
                 }
 
-                // Center Row: Clean PAN Line
-                Text(
-                    formattedPan,
-                    color = previewInk,
-                    style = TextStyle(
-                        fontFamily = SourceCodePro,
-                        fontSize = 16.sp,
-                        letterSpacing = 1.8.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    ).tabular,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(vertical = 4.dp),
-                )
+                Spacer(Modifier.weight(1f))
 
-                // Bottom Row: Expiry & CVV
+                // Zone 3: Expiry / CVV & Real Network Logo (baseline-aligned)
                 Row(
                     Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.Bottom,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
-                        Column {
-                            Text(
-                                "EXPIRY",
-                                color = dim,
-                                style = TextStyle(fontFamily = InstrumentSans, fontSize = 9.sp, letterSpacing = 1.sp, fontWeight = FontWeight.SemiBold),
-                            )
-                            Text(
-                                expiryShown,
-                                color = previewInk,
-                                style = TextStyle(fontFamily = SourceCodePro, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold).tabular,
-                            )
+                    Row(horizontalArrangement = Arrangement.spacedBy(22.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                            Text("EXPIRY", color = dim, style = labelStyle, maxLines = 1)
+                            Text(expiryShown, color = previewInk, style = valueStyle, maxLines = 1)
                         }
-                        Column {
-                            Text(
-                                "CVV",
-                                color = dim,
-                                style = TextStyle(fontFamily = InstrumentSans, fontSize = 9.sp, letterSpacing = 1.sp, fontWeight = FontWeight.SemiBold),
-                            )
-                            Text(
-                                cvvShown,
-                                color = previewInk,
-                                style = TextStyle(fontFamily = SourceCodePro, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold).tabular,
-                            )
+                        Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                            Text("CVV", color = dim, style = labelStyle, maxLines = 1)
+                            Text(cvvShown, color = previewInk, style = valueStyle, maxLines = 1)
                         }
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    if (!(issuer == "Amex" && network == "Amex")) {
+                        NetworkMark(network, onDark = true, cardInk = previewInk)
                     }
                 }
             }
         }
     }
+}
+
+/**
+ * Original monochrome sculptural ribbon art for the Add Card page default face only.
+ * Inspired by sweeping ribbon card aesthetics in pure black, charcoal, silver, and ivory
+ * (distinct double-fold geometry) so it stays razor-sharp in both dark and light themes.
+ */
+@Composable
+private fun MonochromeRibbonBackdrop(isDark: Boolean, modifier: Modifier = Modifier) {
+    Box(
+        modifier.drawWithCache {
+            val w = size.width
+            val h = size.height
+
+            val baseBrush = if (isDark) {
+                Brush.linearGradient(
+                    0f to Color(0xFF0A0B0E),
+                    0.50f to Color(0xFF17191F),
+                    1f to Color(0xFF0D0E12),
+                    start = Offset(0f, 0f),
+                    end = Offset(w, h),
+                )
+            } else {
+                Brush.linearGradient(
+                    0f to Color(0xFFFCFCFE),
+                    0.52f to Color(0xFFF0F1F5),
+                    1f to Color(0xFFE3E5EB),
+                    start = Offset(0f, 0f),
+                    end = Offset(w, h),
+                )
+            }
+
+            // Soft tonal halo tucked behind the right-side ribbon crest
+            val haloBrush = Brush.radialGradient(
+                colors = if (isDark) {
+                    listOf(Color.White.copy(alpha = 0.14f), Color.Transparent)
+                } else {
+                    listOf(Color.Black.copy(alpha = 0.08f), Color.Transparent)
+                },
+                center = Offset(w * 0.72f, h * 0.44f),
+                radius = w * 0.48f,
+            )
+
+            // Back sweeping fold (wider, softer tone)
+            val backRibbon = Path().apply {
+                moveTo(w * 0.30f, h * 1.06f)
+                cubicTo(w * 0.34f, h * 0.62f, w * 0.56f, h * 0.24f, w * 0.88f, h * 0.02f)
+                lineTo(w * 1.06f, h * 0.12f)
+                cubicTo(w * 0.78f, h * 0.34f, w * 0.60f, h * 0.68f, w * 0.52f, h * 1.06f)
+                close()
+            }
+            val backBrush = if (isDark) {
+                Brush.linearGradient(
+                    colors = listOf(
+                        Color(0xFF1E2027).copy(alpha = 0.35f),
+                        Color(0xFF4A4E5A).copy(alpha = 0.52f),
+                        Color(0xFF23262E).copy(alpha = 0.28f),
+                    ),
+                    start = Offset(w * 0.30f, h),
+                    end = Offset(w, 0f),
+                )
+            } else {
+                Brush.linearGradient(
+                    colors = listOf(
+                        Color(0xFFB8BDC8).copy(alpha = 0.22f),
+                        Color(0xFF6B707C).copy(alpha = 0.26f),
+                        Color(0xFFD6DAE2).copy(alpha = 0.18f),
+                    ),
+                    start = Offset(w * 0.30f, h),
+                    end = Offset(w, 0f),
+                )
+            }
+
+            // Primary sculpted twisting ribbon band (crisp contrasting B&W silk ribbon)
+            val primaryRibbon = Path().apply {
+                moveTo(w * 0.44f, h * 1.06f)
+                cubicTo(w * 0.50f, h * 0.66f, w * 0.42f, h * 0.28f, w * 0.76f, h * -0.06f)
+                lineTo(w * 0.90f, h * -0.06f)
+                cubicTo(w * 0.66f, h * 0.28f, w * 0.90f, h * 0.62f, w * 0.68f, h * 1.06f)
+                close()
+            }
+            val primaryBrush = if (isDark) {
+                Brush.linearGradient(
+                    colors = listOf(
+                        Color(0xFF2C2F38).copy(alpha = 0.32f),
+                        Color(0xFFCFD4DE).copy(alpha = 0.50f),
+                        Color(0xFFFFFFFF).copy(alpha = 0.68f),
+                        Color(0xFF6E7380).copy(alpha = 0.30f),
+                    ),
+                    start = Offset(w * 0.40f, h),
+                    end = Offset(w * 0.92f, 0f),
+                )
+            } else {
+                Brush.linearGradient(
+                    colors = listOf(
+                        Color(0xFF3A3E47).copy(alpha = 0.12f),
+                        Color(0xFF1E2026).copy(alpha = 0.24f),
+                        Color(0xFF0E1015).copy(alpha = 0.32f),
+                        Color(0xFF5A5F6B).copy(alpha = 0.14f),
+                    ),
+                    start = Offset(w * 0.40f, h),
+                    end = Offset(w * 0.92f, 0f),
+                )
+            }
+
+            // Counter-arc ribbon blade crossing upper-right to lower-right
+            val crossRibbon = Path().apply {
+                moveTo(w * 1.05f, h * 0.34f)
+                cubicTo(w * 0.80f, h * 0.36f, w * 0.58f, h * 0.56f, w * 0.54f, h * 0.94f)
+                lineTo(w * 0.63f, h * 0.98f)
+                cubicTo(w * 0.68f, h * 0.66f, w * 0.84f, h * 0.48f, w * 1.05f, h * 0.48f)
+                close()
+            }
+            val crossBrush = if (isDark) {
+                Brush.linearGradient(
+                    colors = listOf(
+                        Color(0xFFFFFFFF).copy(alpha = 0.48f),
+                        Color(0xFF9EA4B0).copy(alpha = 0.22f),
+                        Color(0xFF20222A).copy(alpha = 0.08f),
+                    ),
+                    start = Offset(w, h * 0.36f),
+                    end = Offset(w * 0.52f, h * 0.96f),
+                )
+            } else {
+                Brush.linearGradient(
+                    colors = listOf(
+                        Color(0xFF121419).copy(alpha = 0.26f),
+                        Color(0xFF454A54).copy(alpha = 0.16f),
+                        Color(0xFFB5BAC4).copy(alpha = 0.06f),
+                    ),
+                    start = Offset(w, h * 0.36f),
+                    end = Offset(w * 0.52f, h * 0.96f),
+                )
+            }
+
+            // Hairline specular crest trace along the main S-fold
+            val crestLine = Path().apply {
+                moveTo(w * 0.44f, h * 1.06f)
+                cubicTo(w * 0.50f, h * 0.66f, w * 0.42f, h * 0.28f, w * 0.76f, h * -0.06f)
+            }
+            val crestBrush = if (isDark) {
+                Brush.linearGradient(
+                    colors = listOf(Color.Transparent, Color.White.copy(alpha = 0.55f), Color.White.copy(alpha = 0.15f)),
+                    start = Offset(w * 0.44f, h),
+                    end = Offset(w * 0.76f, 0f),
+                )
+            } else {
+                Brush.linearGradient(
+                    colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.28f), Color.Black.copy(alpha = 0.08f)),
+                    start = Offset(w * 0.44f, h),
+                    end = Offset(w * 0.76f, 0f),
+                )
+            }
+            val crestStroke = Stroke(width = 1.dp.toPx(), cap = StrokeCap.Round)
+
+            // Subtle architectural pinstripe diagonal (top-left quiet corner depth)
+            val subtleStripe = Path().apply {
+                moveTo(w * -0.04f, h * 0.80f)
+                cubicTo(w * 0.16f, h * 0.54f, w * 0.28f, h * 0.34f, w * 0.50f, h * -0.06f)
+            }
+            val stripeColor = if (isDark) Color.White.copy(alpha = 0.06f) else Color.Black.copy(alpha = 0.05f)
+            val stripeStroke = Stroke(width = 0.75.dp.toPx())
+
+            // Right-edge protective vignette so white/black text on the left stays effortless to read
+            val readScrim = Brush.horizontalGradient(
+                0f to (if (isDark) Color(0xFF0A0B0E).copy(alpha = 0.45f) else Color(0xFFFCFCFE).copy(alpha = 0.55f)),
+                0.48f to Color.Transparent,
+                1f to Color.Transparent,
+            )
+
+            onDrawBehind {
+                drawRect(brush = baseBrush)
+                drawRect(brush = haloBrush)
+                drawPath(path = subtleStripe, color = stripeColor, style = stripeStroke)
+                drawPath(path = backRibbon, brush = backBrush)
+                drawPath(path = primaryRibbon, brush = primaryBrush)
+                drawPath(path = crossRibbon, brush = crossBrush)
+                drawPath(path = crestLine, brush = crestBrush, style = crestStroke)
+                drawRect(brush = readScrim)
+            }
+        },
+    )
 }
 
 @Composable
@@ -2450,5 +2733,55 @@ fun EditScreenPreview() {
             defaultLeads = "5,2,0",
             onDone = {},
         )
+    }
+}
+
+@Preview(name = "Add Card Default Hero (Dark)", showBackground = true, uiMode = Configuration.UI_MODE_NIGHT_YES)
+@Composable
+private fun AddCardDefaultHeroDarkPreview() {
+    CardsTheme {
+        Box(Modifier.background(MaterialTheme.colorScheme.background).padding(16.dp)) {
+            LiveCardPreviewHero(
+                issuer = "Other",
+                nickname = "",
+                network = "Visa",
+                digits = "",
+                last4 = "••••",
+                expiry = "",
+                cvv = "",
+                last4Only = false,
+                stored = listOf(false, false, false),
+                shownArt = null,
+                previewColor = 0xFF1A1C22,
+                previewInk = Color.White,
+                useThemeDefault = true,
+                onClickDesign = {},
+            )
+        }
+    }
+}
+
+@Preview(name = "Add Card Default Hero (Light)", showBackground = true)
+@Composable
+private fun AddCardDefaultHeroLightPreview() {
+    CardsTheme {
+        Box(Modifier.background(MaterialTheme.colorScheme.background).padding(16.dp)) {
+            LiveCardPreviewHero(
+                issuer = "Other",
+                nickname = "",
+                network = "Visa",
+                digits = "",
+                last4 = "••••",
+                expiry = "",
+                cvv = "",
+                last4Only = false,
+                stored = listOf(false, false, false),
+                shownArt = null,
+                previewColor = 0xFF1A1C22,
+                previewInk = Color(0xFF111318),
+                useThemeDefault = true,
+                onClickDesign = {},
+            )
+        }
     }
 }

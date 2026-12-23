@@ -1,5 +1,7 @@
 package com.devanandsb.ccmanager.statementparser.data.parser
 
+import com.devanandsb.ccmanager.ingest.GlobalStatementOntology
+import com.devanandsb.ccmanager.statementparser.domain.model.CvTableGrid
 import com.devanandsb.ccmanager.statementparser.domain.model.StatementSummary
 import com.devanandsb.ccmanager.statementparser.domain.model.StatementTransaction
 import com.devanandsb.ccmanager.statementparser.domain.model.TextBlock
@@ -29,6 +31,7 @@ class SummaryAndMathVerifier {
         page1Rows: List<List<TextBlock>>,
         rawText: String,
         allRows: List<List<TextBlock>> = page1Rows,
+        pageTables: List<CvTableGrid> = emptyList(),
     ): StatementSummary {
         val nonIllusPage1Rows = trimAtIllustration(page1Rows)
         val nonIllusAllRows = trimAtIllustration(allRows)
@@ -40,6 +43,7 @@ class SummaryAndMathVerifier {
         val bankName = detectBankName(rawText)
         val last4 = extractLast4(searchBlob)
         val formula = extractFormulaSummary(nonIllusPage1Rows)
+        val proseMin = extractPaymentProseMin(nonIllusPage1Rows)
 
         // Period & dates
         val statementPeriod = findPeriodString(fusedPage1Rows, searchBlob)
@@ -57,26 +61,98 @@ class SummaryAndMathVerifier {
         val nonIllusByPage = nonIllusAllRows.flatten().groupBy { it.page }.values
             .map { fuseWrappedHeaderRows(groupRowsByY(it)) }
 
-        val creditLimit = nonIllusByPage.firstNotNullOfOrNull { pRows ->
-            findAmountCandidatesNearLabel(pRows, CREDIT_LIMIT_LABELS, allowLimitLabels = true)
-                .firstOrNull { it >= MIN_SENSIBLE_LIMIT }
-        } ?: findRegexAmount(searchBlob, CREDIT_LIMIT_LABELS, allowLimitLabels = true)?.takeIf { it >= MIN_SENSIBLE_LIMIT }
+        val tableP1 = extractFromTables(
+            blocks = nonIllusPage1Rows.flatten(),
+            tables = pageTables.filter { it.page == 1 },
+        )
+        val tableExtraLimits = if (pageTables.any { it.page > 1 }) {
+            extractFromTables(
+                blocks = nonIllusAllRows.flatten().filter { it.page > 1 },
+                tables = pageTables.filter { it.page > 1 },
+            ).limits
+        } else emptyList()
 
         val availableCredit = nonIllusByPage.firstNotNullOfOrNull { pRows ->
             findAmountCandidatesNearLabel(pRows, AVAILABLE_CREDIT_LABELS, allowLimitLabels = true).firstOrNull()
         }
 
-        val totalDueCandidates = (
-            findAmountCandidatesNearLabel(fusedPage1Rows, TOTAL_DUE_LABELS) +
-                listOfNotNull(formula?.totalDue)
-            ).distinct()
-        val totalAmountDue = totalDueCandidates.firstOrNull()
-            ?: findRegexAmount(searchBlob, TOTAL_DUE_LABELS)
+        val totalMatches = (
+            tableP1.totals +
+                findScoredCandidatesNearLabel(fusedPage1Rows, TOTAL_DUE_LABELS, isTotal = true) +
+                listOfNotNull(formula?.totalDue?.let { ScoredAmount(it, 95) })
+            )
+            .sortedByDescending { it.score }
 
-        val minDueCandidates = findAmountCandidatesNearLabel(fusedPage1Rows, MIN_DUE_LABELS)
-            .filter { it >= BigDecimal.ZERO }
-            .distinct()
-        val minimumAmountDue = minDueCandidates.firstOrNull()
+        val minMatches = (
+            tableP1.mins +
+                findScoredCandidatesNearLabel(fusedPage1Rows, MIN_DUE_LABELS, isMin = true) +
+                listOfNotNull(
+                    formula?.minDue?.let { ScoredAmount(it, 90) },
+                    proseMin?.let { ScoredAmount(it, 85) },
+                )
+            )
+            .filter { it.value >= BigDecimal.ZERO }
+            .sortedByDescending { it.score }
+
+        val limitMatches = (
+            tableP1.limits +
+                tableExtraLimits +
+                nonIllusByPage.flatMap { pRows ->
+                    findScoredCandidatesNearLabel(pRows, CREDIT_LIMIT_LABELS, allowLimitLabels = true, rejectLimitTraps = true)
+                } +
+                listOfNotNull(findRegexAmount(searchBlob, CREDIT_LIMIT_LABELS, allowLimitLabels = true)?.let { ScoredAmount(it, 60) })
+            )
+            .filter { it.value >= MIN_SENSIBLE_LIMIT }
+            .sortedByDescending { it.score + GlobalStatementOntology.limitRoundnessScore(toPaiseSafe(it.value)) }
+
+        val totalAmountDue: BigDecimal?
+        val creditLimit: BigDecimal?
+        val totalPool = totalMatches.distinctBy { it.value }.take(6)
+        val limitPool = limitMatches.distinctBy { it.value }.take(6)
+
+        if (totalPool.isNotEmpty() && limitPool.isNotEmpty() && (totalPool.size > 1 || limitPool.size > 1)) {
+            var bestPair: Pair<BigDecimal, BigDecimal>? = null
+            var bestScore = Int.MIN_VALUE
+            for (t in totalPool) {
+                for (l in limitPool) {
+                    var score = t.score + l.score + GlobalStatementOntology.limitRoundnessScore(toPaiseSafe(l.value))
+                    if (t.value.compareTo(l.value) == 0 && l.value >= BigDecimal("10000") && totalPool.size > 1) score -= 45
+                    if (availableCredit != null && availableCredit > BigDecimal.ZERO && t.value.compareTo(availableCredit) == 0 && l.value > availableCredit && totalPool.size > 1) score -= 40
+                    if (t.value > BigDecimal.ZERO && l.value < t.value) score -= 35
+                    if (availableCredit != null && availableCredit > BigDecimal.ZERO && l.value < availableCredit) score -= 35
+                    if (availableCredit != null && t.value >= BigDecimal.ZERO) {
+                        val expected = availableCredit + t.value
+                        if ((l.value - expected).abs() <= BigDecimal("5.00")) {
+                            score += 55
+                        } else if (t.value > BigDecimal.ZERO && l.value >= expected && l.value <= expected + maxOf(t.value.multiply(BigDecimal(2)), BigDecimal("5000"))) {
+                            score += 18
+                        }
+                    }
+                    if (score > bestScore) {
+                        bestScore = score
+                        bestPair = t.value to l.value
+                    }
+                }
+            }
+            totalAmountDue = bestPair?.first ?: totalPool.first().value
+            creditLimit = bestPair?.second ?: limitPool.first().value
+        } else {
+            totalAmountDue = totalPool.firstOrNull()?.value
+                ?: findRegexAmount(searchBlob, TOTAL_DUE_LABELS)
+            creditLimit = limitPool.firstOrNull()?.value
+        }
+
+        val totalPaise = totalAmountDue?.let(::toPaiseSafe)
+        val minimumAmountDue = minMatches
+            .distinctBy { it.value }
+            .filter { cand ->
+                (creditLimit == null || cand.value.compareTo(creditLimit) != 0 || totalAmountDue?.compareTo(creditLimit) == 0) &&
+                    (availableCredit == null || cand.value.compareTo(availableCredit) != 0 || totalAmountDue?.compareTo(availableCredit) == 0)
+            }
+            .maxByOrNull { cand ->
+                cand.score + GlobalStatementOntology.minDuePlausibilityScore(toPaiseSafe(cand.value), totalPaise)
+            }
+            ?.value
             ?: findRegexAmount(searchBlob, MIN_DUE_LABELS)?.takeIf { it >= BigDecimal.ZERO }
 
         val openingBalance = formula?.openingBalance
@@ -103,6 +179,112 @@ class SummaryAndMathVerifier {
             availableCredit = availableCredit,
             statementPeriod = statementPeriod,
         )
+    }
+
+    private data class ScoredAmount(val value: BigDecimal, val score: Int)
+
+    private data class TableExtracted(
+        val totals: List<ScoredAmount> = emptyList(),
+        val mins: List<ScoredAmount> = emptyList(),
+        val limits: List<ScoredAmount> = emptyList(),
+    )
+
+    private fun toPaiseSafe(bd: BigDecimal): Long = runCatching {
+        bd.setScale(2, RoundingMode.HALF_UP).movePointRight(2).longValueExact()
+    }.getOrDefault(0L)
+
+    private fun extractFromTables(blocks: List<TextBlock>, tables: List<CvTableGrid>): TableExtracted {
+        if (blocks.isEmpty() || tables.isEmpty()) return TableExtracted()
+        val totals = mutableListOf<ScoredAmount>()
+        val mins = mutableListOf<ScoredAmount>()
+        val limits = mutableListOf<ScoredAmount>()
+
+        fun matchLabel(rawLow: String, labels: List<String>, rejectTraps: Boolean = false): String? {
+            if (labels.isEmpty() || PROSE_MARKERS.any { rawLow.contains(it) }) return null
+            if (rejectTraps && GlobalStatementOntology.isCreditLimitTrapText(rawLow)) return null
+            val norm = GlobalStatementOntology.normalizeLabel(rawLow)
+            return labels.sortedByDescending { it.length }.firstOrNull { lab ->
+                val idx = norm.indexOf(lab)
+                if (idx < 0) return@firstOrNull false
+                val longerOther = ALL_KNOWN_SUMMARY_LABELS.any { known ->
+                    known.length > lab.length && norm.contains(known) &&
+                        norm.indexOf(known) <= idx && norm.indexOf(known) + known.length >= idx + lab.length &&
+                        known !in labels
+                }
+                !longerOther
+            }
+        }
+
+        for (table in tables) {
+            if (table.rowBands.isEmpty() || table.columnBounds.size < 2) continue
+            val inTable = blocks.filter { b ->
+                b.page == table.page &&
+                    b.centerX in (table.xStart - 8)..(table.xEnd + 8) &&
+                    b.y in (table.yStart - 8)..(table.yEnd + 8)
+            }
+            if (inTable.size < 2) continue
+            val grid = table.rowBands.map { band ->
+                table.columnBounds.map { col ->
+                    inTable.filter { b ->
+                        b.y in (band.first - 3)..(band.last + 3) &&
+                            b.centerX in (col.first - 6)..(col.last + 6)
+                    }.sortedBy { it.x }.joinToString(" ") { it.text }.trim()
+                }
+            }
+            // 2-col key-value table
+            if (table.columnBounds.size == 2) {
+                for (row in grid) {
+                    val k = row[0].lowercase()
+                    val v = row[1]
+                    if (k.isEmpty() || v.isEmpty()) continue
+                    val amt = parseAllAmountsInText(v, allowWholeRupee = true).firstOrNull() ?: continue
+                    val limLab = matchLabel(k, CREDIT_LIMIT_LABELS, rejectTraps = true)
+                    val totLab = if (BLACKLISTED_SUMMARY_LABELS.none { k.contains(it) }) matchLabel(k, TOTAL_DUE_LABELS) else null
+                    val minLab = if (BLACKLISTED_SUMMARY_LABELS.none { k.contains(it) }) matchLabel(k, MIN_DUE_LABELS) else null
+                    when {
+                        limLab != null -> limits += ScoredAmount(amt, GlobalStatementOntology.creditLimitLabelPriority(k) + 22)
+                        totLab != null -> totals += ScoredAmount(amt, GlobalStatementOntology.totalDueLabelPriority(totLab, k) + 18)
+                        minLab != null && amt >= BigDecimal.ZERO -> mins += ScoredAmount(amt, GlobalStatementOntology.minDueLabelPriority(minLab) + 18)
+                    }
+                }
+            }
+            // Header-over-value multi-column table
+            for (rIdx in grid.indices) {
+                val hdr = grid[rIdx]
+                val vr = ((rIdx + 1)..minOf(rIdx + 2, grid.lastIndex)).firstOrNull { idx ->
+                    grid[idx].any { parseAllAmountsInText(it, allowWholeRupee = true).isNotEmpty() }
+                } ?: continue
+                val vals = grid[vr]
+                for (cIdx in hdr.indices) {
+                    val k = hdr[cIdx].lowercase()
+                    val v = vals.getOrNull(cIdx).orEmpty()
+                    if (k.isEmpty() || v.isEmpty()) continue
+                    val amt = parseAllAmountsInText(v, allowWholeRupee = true).firstOrNull() ?: continue
+                    val limLab = matchLabel(k, CREDIT_LIMIT_LABELS, rejectTraps = true)
+                    val totLab = if (BLACKLISTED_SUMMARY_LABELS.none { k.contains(it) }) matchLabel(k, TOTAL_DUE_LABELS) else null
+                    val minLab = if (BLACKLISTED_SUMMARY_LABELS.none { k.contains(it) }) matchLabel(k, MIN_DUE_LABELS) else null
+                    when {
+                        limLab != null -> limits += ScoredAmount(amt, GlobalStatementOntology.creditLimitLabelPriority(k) + 22)
+                        totLab != null -> totals += ScoredAmount(amt, GlobalStatementOntology.totalDueLabelPriority(totLab, k) + 18)
+                        minLab != null && amt >= BigDecimal.ZERO -> mins += ScoredAmount(amt, GlobalStatementOntology.minDueLabelPriority(minLab) + 18)
+                    }
+                }
+            }
+        }
+        return TableExtracted(totals, mins, limits)
+    }
+
+    private fun extractPaymentProseMin(rows: List<List<TextBlock>>): BigDecimal? {
+        val rx = Regex(
+            "(?:receiving\\s+your\\s+payment|please\\s+pay\\s+at\\s+least)\\s+of\\s+(?:rs\\.?|inr|₹|`)?\\s*([\\d,]+\\.\\d{2})",
+            RegexOption.IGNORE_CASE,
+        )
+        for (row in rows) {
+            val line = row.joinToString(" ") { it.text }
+            val m = rx.find(line) ?: continue
+            parseCleanBigDecimal(m.groupValues[1])?.takeIf { it >= BigDecimal.ZERO }?.let { return it }
+        }
+        return null
     }
 
     /**
@@ -269,6 +451,7 @@ class SummaryAndMathVerifier {
         val openingBalance: BigDecimal?,
         val purchases: BigDecimal?,
         val totalDue: BigDecimal?,
+        val minDue: BigDecimal? = null,
     )
 
     private fun extractFormulaSummary(rows: List<List<TextBlock>>): FormulaSummary? {
@@ -278,7 +461,9 @@ class SummaryAndMathVerifier {
             val isAxisFormula = joined.contains("previous balance") && joined.contains("payments") &&
                 joined.contains("credits") && joined.contains("purchase")
             val isIciciFormula = joined.contains("total amount") && joined.contains("previous balance")
-            if (!isAxisFormula && !isIciciFormula) continue
+            val isAmexFormula = joined.contains("opening balance") && joined.contains("new credits") &&
+                joined.contains("new debits") && joined.contains("closing balance")
+            if (!isAxisFormula && !isIciciFormula && !isAmexFormula) continue
 
             val valRow = (1..2).firstNotNullOfOrNull { off ->
                 val r = rows.getOrNull(idx + off) ?: return@firstNotNullOfOrNull null
@@ -287,12 +472,18 @@ class SummaryAndMathVerifier {
             } ?: continue
 
             if (isAxisFormula && valRow.size >= 7) {
-                // Axis equation: Previous Balance - Payments - Credits + Purchase + Cash Advance + Other Debit&Charges = Total Payment Due
-                // Note: "748.00 Dr" is positive opening due, whereas parseAllAmountsInText preserves Dr as positive.
                 return FormulaSummary(
                     openingBalance = valRow[0].abs(),
                     purchases = valRow[3].abs(),
                     totalDue = valRow[6],
+                )
+            }
+            if (isAmexFormula && valRow.size >= 4) {
+                return FormulaSummary(
+                    openingBalance = valRow[0],
+                    purchases = valRow[2].abs(),
+                    totalDue = valRow[3],
+                    minDue = valRow.getOrNull(4)?.takeIf { it >= BigDecimal.ZERO },
                 )
             }
             if (isIciciFormula && valRow.size >= 5) {
@@ -316,54 +507,64 @@ class SummaryAndMathVerifier {
     }
 
     /**
-     * Synthesizes merged multi-line headers for wrapped labels such as:
-     *   Row r:   "Total"       | "Minimum"    | "Payment"  | "Total Credit"
-     *   Row r+1: "Amount Due"  | "Amount Due" | "Due Date" | "Limit"
+     * Synthesizes merged 2-line and 3-line wrapped headers such as:
+     *   Row r:   "Total"   | "Minimum" | "Total"
+     *   Row r+1: "Amount"  | "Amount"  | "Credit"
+     *   Row r+2: "Due"     | "Due"     | "Limit"
+     * Preserves `boxId` so same-box isolation remains intact!
      */
     private fun fuseWrappedHeaderRows(rows: List<List<TextBlock>>): List<List<TextBlock>> {
         if (rows.size < 2) return rows
         val fused = rows.map { it.toMutableList() }.toMutableList()
+        repeat(2) { pass ->
+            val snapshot = fused.map { it.toList() }
+            for (i in 0 until snapshot.lastIndex) {
+                val topRow = snapshot[i]
+                val bottomRow = snapshot[i + 1]
+                if (topRow.firstOrNull()?.page != bottomRow.firstOrNull()?.page) continue
+                val yGap = bottomRow.first().y - topRow.first().y
+                if (yGap !in 1..26) continue
 
-        for (i in 0 until rows.lastIndex) {
-            val topRow = rows[i]
-            val bottomRow = rows[i + 1]
-            if (topRow.firstOrNull()?.page != bottomRow.firstOrNull()?.page) continue
-            val yGap = bottomRow.first().y - topRow.first().y
-            if (yGap !in 1..20) continue
+                for (topBlock in topRow) {
+                    val topLow = topBlock.text.trim().lowercase()
+                    if (topLow.length > 35 || topLow.contains(":") || isNoiseBlock(topLow) || parseAllAmountsInText(topBlock.text).isNotEmpty()) continue
+                    if (TransactionRowParser.parseDateIso(topBlock.text) != null) continue
 
-            for (topBlock in topRow) {
-                val topLow = topBlock.text.trim().lowercase()
-                if (topLow.length > 35 || topLow.contains(":") || parseAllAmountsInText(topBlock.text).isNotEmpty()) continue
-                if (TransactionRowParser.parseDateIso(topBlock.text) != null) continue
+                    val alignedBottom = bottomRow.firstOrNull { b ->
+                        if (topBlock.boxId != null && b.boxId != null && topBlock.boxId != b.boxId) return@firstOrNull false
+                        val bLow = b.text.trim().lowercase()
+                        val overlap = minOf(topBlock.xEnd, b.xEnd) - maxOf(topBlock.x, b.x)
+                        val centerDiff = abs(topBlock.centerX - b.centerX)
+                        (overlap >= -6 || centerDiff <= 36) &&
+                            bLow.length <= 35 &&
+                            !isNoiseBlock(bLow) &&
+                            parseAllAmountsInText(b.text).isEmpty() &&
+                            TransactionRowParser.parseDateIso(b.text) == null
+                    } ?: continue
 
-                val alignedBottom = bottomRow.firstOrNull { b ->
-                    val bLow = b.text.trim().lowercase()
-                    val overlap = minOf(topBlock.xEnd, b.xEnd) - maxOf(topBlock.x, b.x)
-                    val centerDiff = abs(topBlock.centerX - b.centerX)
-                    (overlap >= -6 || centerDiff <= 34) &&
-                        bLow.length <= 35 &&
-                        parseAllAmountsInText(b.text).isEmpty() &&
-                        TransactionRowParser.parseDateIso(b.text) == null
-                } ?: continue
-
-                val combinedText = "${topBlock.text.trim()} ${alignedBottom.text.trim()}"
-                    .replace(Regex("\\s+"), " ").trim()
-                val combinedLow = combinedText.lowercase()
-                val isKnownCombined = ALL_KNOWN_SUMMARY_LABELS.any { combinedLow.contains(it) }
-                if (isKnownCombined && ALL_KNOWN_SUMMARY_LABELS.none { topLow == it || alignedBottom.text.trim().lowercase() == it }) {
-                    val minX = minOf(topBlock.x, alignedBottom.x)
-                    val maxX = maxOf(topBlock.xEnd, alignedBottom.xEnd)
-                    fused[i + 1].removeAll { it === alignedBottom }
-                    fused[i + 1].add(
-                        TextBlock(
-                            text = combinedText,
-                            x = minX,
-                            y = alignedBottom.y,
-                            width = (maxX - minX).coerceAtLeast(1),
-                            page = alignedBottom.page,
-                        ),
-                    )
-                    fused[i + 1].sortBy { it.x }
+                    val combinedText = "${topBlock.text.trim()} ${alignedBottom.text.trim()}"
+                        .replace(Regex("\\s+"), " ").trim()
+                    val combinedLow = combinedText.lowercase()
+                    val bLow = alignedBottom.text.trim().lowercase()
+                    val isKnownCombined = ALL_KNOWN_SUMMARY_LABELS.any { combinedLow.contains(it) }
+                    val isKnownPrefix = pass == 0 && ALL_KNOWN_SUMMARY_LABELS.any { it.startsWith("$combinedLow ") }
+                    val singleExact = ALL_KNOWN_SUMMARY_LABELS.any { topLow == it || bLow == it }
+                    if ((isKnownCombined && !singleExact) || (isKnownPrefix && !singleExact)) {
+                        val minX = minOf(topBlock.x, alignedBottom.x)
+                        val maxX = maxOf(topBlock.xEnd, alignedBottom.xEnd)
+                        fused[i + 1].removeAll { it === alignedBottom }
+                        fused[i + 1].add(
+                            TextBlock(
+                                text = combinedText,
+                                x = minX,
+                                y = alignedBottom.y,
+                                width = (maxX - minX).coerceAtLeast(1),
+                                page = alignedBottom.page,
+                                boxId = alignedBottom.boxId ?: topBlock.boxId,
+                            ),
+                        )
+                        fused[i + 1].sortBy { it.x }
+                    }
                 }
             }
         }
@@ -390,20 +591,47 @@ class SummaryAndMathVerifier {
         rows: List<List<TextBlock>>,
         labels: List<String>,
         allowLimitLabels: Boolean = false,
-    ): List<BigDecimal> {
+        rejectLimitTraps: Boolean = false,
+    ): List<BigDecimal> = findScoredCandidatesNearLabel(
+        rows = rows,
+        labels = labels,
+        allowLimitLabels = allowLimitLabels,
+        rejectLimitTraps = rejectLimitTraps,
+    ).sortedByDescending { it.score }.map { it.value }.distinct()
+
+    private fun findScoredCandidatesNearLabel(
+        rows: List<List<TextBlock>>,
+        labels: List<String>,
+        allowLimitLabels: Boolean = false,
+        rejectLimitTraps: Boolean = false,
+        isTotal: Boolean = false,
+        isMin: Boolean = false,
+    ): List<ScoredAmount> {
         val sortedLabels = labels.sortedByDescending { it.length }
-        val results = mutableListOf<BigDecimal>()
+        val results = mutableListOf<ScoredAmount>()
+
+        fun scoreFor(matchedLabel: String, rawLow: String, sameBox: Boolean): Int {
+            val base = when {
+                isTotal -> GlobalStatementOntology.totalDueLabelPriority(matchedLabel, rawLow)
+                isMin -> GlobalStatementOntology.minDueLabelPriority(matchedLabel)
+                rejectLimitTraps -> GlobalStatementOntology.creditLimitLabelPriority(rawLow)
+                else -> 60
+            }
+            return base + (if (sameBox) 10 else 0)
+        }
 
         for ((rowIdx, row) in rows.withIndex()) {
             val rowLabelsCount = row.count { b ->
-                val l = b.text.lowercase()
+                val l = GlobalStatementOntology.normalizeLabel(b.text)
                 ALL_KNOWN_SUMMARY_LABELS.any { l.contains(it) }
             }
 
             for ((colIdx, block) in row.withIndex()) {
-                val low = block.text.lowercase()
+                val rawLow = block.text.lowercase()
+                val low = GlobalStatementOntology.normalizeLabel(block.text)
                 if (low.contains("=") || low.length > 82 || PROSE_MARKERS.any { low.contains(it) }) continue
                 if (!allowLimitLabels && BLACKLISTED_SUMMARY_LABELS.any { low.contains(it) }) continue
+                if (rejectLimitTraps && GlobalStatementOntology.isCreditLimitTrapText(rawLow)) continue
 
                 val matchedLabel = sortedLabels.firstOrNull { lab ->
                     val idx = low.indexOf(lab)
@@ -419,10 +647,10 @@ class SummaryAndMathVerifier {
                     longerOther == null
                 } ?: continue
 
-                // 1. Inline in same block after label (e.g. "Min amount due ₹247.60", "Total Credit Limit: ₹1,05,000.00")
-                val afterLabel = stripFollowingLabel(block.text.substring(low.indexOf(matchedLabel) + matchedLabel.length))
+                // 1. Inline in same block after label (safe against leading footnotes & `(₹)` / `(INR)` hints)
+                val afterLabel = stripFollowingLabel(GlobalStatementOntology.sliceAfterLabel(block.text, matchedLabel))
                 parseAllAmountsInText(afterLabel, allowWholeRupee = true).firstOrNull()?.let {
-                    results += it
+                    results += ScoredAmount(it, scoreFor(matchedLabel, rawLow, sameBox = block.boxId != null))
                     continue
                 }
 
@@ -437,34 +665,24 @@ class SummaryAndMathVerifier {
                     }
                 } else null
                 if (boxHit != null) {
-                    results += boxHit
+                    results += ScoredAmount(boxHit, scoreFor(matchedLabel, rawLow, sameBox = true))
                     continue
                 }
 
-                // Multi-header row (e.g. Yes Bank "Minimum Amount Due: | Available Cash Limit: | Rs. 800.00 Cr",
-                // or AU "Total bill amount | Minimum amount due") -> check strict vertical cone BEFORE right sibling!
-                if (rowLabelsCount >= 2) {
-                    findBelowInVerticalCone(rows, rowIdx, row, colIdx, block, allowLimitLabels, requireSameBox = false)?.let {
-                        results += it
-                        continue
-                    }
-                    findRightSiblingAmount(rows, rowIdx, row, colIdx, block, allowLimitLabels, requireSameBox = false)?.let {
-                        results += it
-                        continue
-                    }
+                // Multi-header row -> check strict vertical cone BEFORE right sibling!
+                val fallbackHit = if (rowLabelsCount >= 2) {
+                    findBelowInVerticalCone(rows, rowIdx, row, colIdx, block, allowLimitLabels, requireSameBox = false)
+                        ?: findRightSiblingAmount(rows, rowIdx, row, colIdx, block, allowLimitLabels, requireSameBox = false)
                 } else {
-                    findRightSiblingAmount(rows, rowIdx, row, colIdx, block, allowLimitLabels, requireSameBox = false)?.let {
-                        results += it
-                        continue
-                    }
-                    findBelowInVerticalCone(rows, rowIdx, row, colIdx, block, allowLimitLabels, requireSameBox = false)?.let {
-                        results += it
-                        continue
-                    }
+                    findRightSiblingAmount(rows, rowIdx, row, colIdx, block, allowLimitLabels, requireSameBox = false)
+                        ?: findBelowInVerticalCone(rows, rowIdx, row, colIdx, block, allowLimitLabels, requireSameBox = false)
+                }
+                if (fallbackHit != null) {
+                    results += ScoredAmount(fallbackHit, scoreFor(matchedLabel, rawLow, sameBox = false))
                 }
             }
         }
-        return results.distinct()
+        return results
     }
 
     private fun findRightSiblingAmount(
@@ -540,14 +758,18 @@ class SummaryAndMathVerifier {
     ): BigDecimal? {
         val leftNeighbor = row.getOrNull(colIdx - 1)
         val rightNeighbor = row.getOrNull(colIdx + 1)
-        val coneMinX = if (leftNeighbor != null) (leftNeighbor.xEnd + block.x) / 2 else maxOf(0, block.x - 42)
-        val coneMaxX = if (rightNeighbor != null) (block.xEnd + rightNeighbor.x) / 2 else block.xEnd + 55
+        val coneMinX = if (leftNeighbor != null) (leftNeighbor.xEnd + block.x) / 2 else maxOf(0, block.x - 44)
+        val coneMaxX = if (rightNeighbor != null) {
+            maxOf((block.xEnd + rightNeighbor.x) / 2, rightNeighbor.x - 10)
+        } else {
+            block.xEnd + 95
+        }
 
-        for (nextIdx in (rowIdx + 1)..minOf(rowIdx + 3, rows.lastIndex)) {
+        for (nextIdx in (rowIdx + 1)..minOf(rowIdx + 5, rows.lastIndex)) {
             val nextRow = rows[nextIdx]
             if (nextRow.isEmpty()) continue
             val yGap = nextRow.first().y - block.y
-            if (yGap > 56) break
+            if (yGap > 95) break
 
             val inCone = nextRow.filter { cs ->
                 if (block.boxId != null) {
@@ -555,9 +777,15 @@ class SummaryAndMathVerifier {
                     if (!requireSameBox && cs.boxId != null && cs.boxId != block.boxId) return@filter false
                 }
                 val overlapsSpan = cs.xEnd >= block.x - 16 && cs.x <= block.xEnd + 16
+                val insideWideRight = rightNeighbor != null && cs.x >= block.x - 12 && cs.xEnd <= rightNeighbor.x - 4
                 cs.centerX in coneMinX..coneMaxX ||
+                    insideWideRight ||
                     (overlapsSpan && cs.x >= coneMinX - 6 && cs.xEnd <= coneMaxX + 6)
-            }.sortedBy { abs(it.centerX - block.centerX) }
+            }.sortedWith(
+                compareByDescending<TextBlock> { cs ->
+                    minOf(cs.xEnd, block.xEnd) - maxOf(cs.x, block.x) >= -4
+                }.thenBy { abs(it.centerX - block.centerX) },
+            )
 
             if (inCone.isEmpty()) continue
             var stopCone = false
@@ -747,15 +975,17 @@ class SummaryAndMathVerifier {
         labels: List<String>,
         allowLimitLabels: Boolean = false,
     ): BigDecimal? {
+        val normText = GlobalStatementOntology.normalizeCurrencyGlyphQuirks(text)
         for (label in labels) {
             val rx = Regex(
                 "${Regex.escape(label)}[^\\d\\n]{0,25}(?:₹|Rs\\.?|INR|`|[\uE000-\uF8FF]|\\$|€|£)?\\s*(\\d+(?:,\\d+)*(?:\\.\\d{1,2})?)",
                 RegexOption.IGNORE_CASE,
             )
-            for (m in rx.findAll(text)) {
+            for (m in rx.findAll(normText)) {
                 val snippetStart = maxOf(0, m.range.first - 24)
-                val prefix = text.substring(snippetStart, m.range.first).lowercase()
+                val prefix = normText.substring(snippetStart, m.range.first).lowercase()
                 if (!allowLimitLabels && BLACKLISTED_SUMMARY_LABELS.any { prefix.contains(it) }) continue
+                if (allowLimitLabels && GlobalStatementOntology.isCreditLimitTrapText(prefix + " " + label.lowercase())) continue
                 parseCleanBigDecimal(m.groupValues[1])?.let { return it }
             }
         }
@@ -763,22 +993,26 @@ class SummaryAndMathVerifier {
     }
 
     private fun parseAllAmountsInText(text: String, allowWholeRupee: Boolean = true): List<BigDecimal> {
+        val normText = GlobalStatementOntology.normalizeCurrencyGlyphQuirks(text)
         val out = mutableListOf<BigDecimal>()
-        for (m in SIGNED_AMOUNT_RX.findAll(text)) {
+        for (m in SIGNED_AMOUNT_RX.findAll(normText)) {
             val negSign = m.groupValues[1] == "-"
             val decNum = m.groupValues[2]
             val curNum = m.groupValues[3]
             val groupedNum = m.groupValues[4]
-            val isCr = m.groupValues[5].isNotEmpty() || m.groupValues[6].isNotEmpty()
+            val isCr = m.groupValues[5].equals("cr", ignoreCase = true) ||
+                m.groupValues[6].isNotEmpty() ||
+                m.groupValues[7] == "C"
             val numStr = decNum.ifEmpty { curNum }.ifEmpty { groupedNum }
             if (numStr.isEmpty()) continue
             val bd = parseCleanBigDecimal(numStr) ?: continue
             out += if (negSign || isCr) bd.negate() else bd
         }
         if (out.isEmpty() && allowWholeRupee) {
-            WHOLE_AMOUNT_RX.matchEntire(text.trim().removePrefix(":").trim())?.let { m ->
+            WHOLE_AMOUNT_RX.matchEntire(normText.trim().removePrefix(":").trim())?.let { m ->
                 parseCleanBigDecimal(m.groupValues[1])?.let { bd ->
-                    out += if (m.groupValues[2].isNotEmpty()) bd.negate() else bd
+                    val isCr = m.groupValues[2].equals("cr", ignoreCase = true) || m.groupValues[3] == "C"
+                    out += if (isCr) bd.negate() else bd
                 }
             }
         }
@@ -819,12 +1053,12 @@ class SummaryAndMathVerifier {
         private val MIN_SENSIBLE_LIMIT = BigDecimal("1000.00")
 
         private val SIGNED_AMOUNT_RX = Regex(
-            "(?:(-)\\s*)?(?:(\\d+(?:,\\d+)*\\.\\d{2})|(?:[₹`\uE000-\uF8FF$€£]|Rs\\.?|INR)\\s*(\\d+(?:,\\d+)*(?:\\.\\d{1,2})?)|(\\d{1,3}(?:,\\d{2})*,\\d{3})(?![\\d.]))(?:\\s*(?:\\(\\s*(Cr)\\s*\\)|(Cr)\\b))?",
+            "(?:(-)\\s*)?(?:(\\d+(?:,\\d+)*\\.\\d{2})|(?:[₹`\uE000-\uF8FF$€£]|Rs\\.?|INR)\\s*(\\d+(?:,\\d+)*(?:\\.\\d{1,2})?)|(\\d{1,3}(?:,\\d{2})*,\\d{3})(?![\\d.]))(?:\\s*(?:\\(\\s*(Cr|Dr)\\s*\\)|(Cr)(?=$|[\\s,.;:)])|Dr(?=$|[\\s,.;:)])|(?-i:([CD]))(?=$|[\\s,.;:)])))?",
             RegexOption.IGNORE_CASE,
         )
 
         private val WHOLE_AMOUNT_RX = Regex(
-            "^[-+]?\\s*(\\d{1,7})(?:\\s*\\(?\\s*(Cr)\\s*\\)?)?$",
+            "^[-+]?\\s*(\\d{1,7})(?:\\s*\\(?\\s*(Cr|Dr)\\s*\\)?|\\s+([CD]))?$",
             RegexOption.IGNORE_CASE,
         )
 
@@ -836,15 +1070,17 @@ class SummaryAndMathVerifier {
         private val TOTAL_DUE_LABELS = listOf(
             "your total amount due", "current total amount due", "total amount due (tad)",
             "total amount due", "total payment due", "total bill amount", "total dues",
-            "total amt due", "total amt. due", "total amount payable", "total payable",
-            "net payable", "payable amount", "new balance", "statement balance",
-            "closing balance", "total due",
+            "total amt due", "total amt. due", "total amount payable", "amount payable rs",
+            "amount payable", "total payable", "net payable", "payable amount", "total bill",
+            "closing balance rs", "new balance", "statement balance", "closing balance", "total due",
         )
 
         private val MIN_DUE_LABELS = listOf(
-            "minimum amount due (mad)", "minimum amount due", "minimum payment due",
+            "minimum payment due (mpd)", "minimum amount due (mad)", "minimum amount due",
+            "minimum payment due", "min. payment due", "min payment due rs", "min payment due",
             "min. amount due", "min amount due", "min. amt. due", "min amt due",
-            "minimum amount payable", "minimum payment", "min payment due", "minimum due",
+            "minimum amount payable", "minimum payment rs", "minimum payment",
+            "minimum due", "min due",
         )
 
         private val STATEMENT_DATE_LABELS = listOf(
@@ -854,13 +1090,15 @@ class SummaryAndMathVerifier {
         )
 
         private val PAYMENT_DUE_DATE_LABELS = listOf(
-            "payment due date", "last date of payment", "last date for payment",
+            "remember to pay by", "payment due date", "last date of payment", "last date for payment",
             "payment due on", "please pay by", "due date", "pay by", "due by", "due on",
         )
 
         private val CREDIT_LIMIT_LABELS = listOf(
+            "total credit limit (including cash)", "credit limit (including cash)",
+            "total credit limit (incl. cash)", "credit limit (incl. cash)",
             "total credit limit", "sanctioned credit limit", "sanctioned limit",
-            "maximum credit limit", "credit limit (including cash)", "credit limit", "card limit", "cr. limit",
+            "maximum credit limit", "credit limit (inr)", "credit limit", "total limit", "card limit", "cr. limit",
         )
 
         private val AVAILABLE_CREDIT_LABELS = listOf(
@@ -880,6 +1118,14 @@ class SummaryAndMathVerifier {
         )
 
         private val BLACKLISTED_SUMMARY_LABELS = listOf(
+            "total outstanding (including",
+            "including bt, emi",
+            "including loans",
+            "self set credit limit",
+            "self-set credit limit",
+            "self set limit",
+            "self-set limit",
+            "cash withdrawal limit",
             "credit limit",
             "available credit",
             "cash limit",
@@ -888,6 +1134,7 @@ class SummaryAndMathVerifier {
             "reward points",
             "points balance",
             "points earned",
+            "unbilled principal",
             "total limit",
             "card limit",
             "sanctioned limit",

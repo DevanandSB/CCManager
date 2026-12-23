@@ -2,6 +2,8 @@ package com.devanandsb.ccmanager.statementparser.data
 
 import android.content.Context
 import android.net.Uri
+import com.devanandsb.ccmanager.domain.StatementDocumentClassifier
+import com.devanandsb.ccmanager.domain.StatementDocumentType
 import com.devanandsb.ccmanager.statementparser.data.extractor.MlKitOcrFallbackExtractor
 import com.devanandsb.ccmanager.statementparser.data.extractor.PdfBoxCoordinateExtractor
 import com.devanandsb.ccmanager.statementparser.data.extractor.PdfExtractionOutput
@@ -26,6 +28,10 @@ class StatementParserRepositoryImpl(
     private val bankPluginRegistry: BankPluginRegistry = BankPluginRegistry(),
     private val summaryAndMathVerifier: SummaryAndMathVerifier = SummaryAndMathVerifier(),
 ) : StatementParserRepository {
+
+    init {
+        com.devanandsb.ccmanager.ingest.SpanRoleModel.ensureLoaded(context.applicationContext)
+    }
 
     override suspend fun parseStatement(uri: Uri, password: String?): ParseOutcome =
         withContext(Dispatchers.IO) {
@@ -121,7 +127,27 @@ class StatementParserRepositoryImpl(
                 }
             }
 
-            ParseOutcome.Success(bestResult.copy(extractionEngine = bestEngine))
+            val summary = bestResult.summary
+            val hasParsedSummary = summary.totalAmountDue != null && (
+                summary.paymentDueDate != null ||
+                    summary.statementDate != null ||
+                    summary.creditLimit != null ||
+                    summary.minimumAmountDue != null
+                )
+            when (
+                val docType = StatementDocumentClassifier.classify(
+                    rawText = extracted.rawText,
+                    hasParsedSummaryFields = hasParsedSummary,
+                    parsedTransactionCount = bestResult.transactions.size,
+                )
+            ) {
+                is StatementDocumentType.BankDocumentNotStatement ->
+                    return@withContext ParseOutcome.Failure(docType.message())
+                StatementDocumentType.NotValidStatement ->
+                    return@withContext ParseOutcome.Failure(StatementDocumentType.NotValidStatement.MESSAGE)
+                StatementDocumentType.Statement ->
+                    ParseOutcome.Success(bestResult.copy(extractionEngine = bestEngine))
+            }
         }
 
     private fun runPipeline(
@@ -129,16 +155,17 @@ class StatementParserRepositoryImpl(
         extracted: PdfExtractionOutput.Blocks,
     ): ParsedStatementResult {
         val page1Rows = extracted.rows.filter { row -> row.firstOrNull()?.page == 1 }
+        val allTables = extracted.pageGeometries.flatMap { it.tables }
         val initialSummary = summaryAndMathVerifier.extractSummary(
             page1Rows = page1Rows,
             rawText = extracted.rawText,
             allRows = extracted.rows,
+            pageTables = allTables,
         )
 
         val inferredYear = initialSummary.statementDate?.take(4)?.toIntOrNull()
             ?: initialSummary.paymentDueDate?.take(4)?.toIntOrNull()
 
-        val allTables = extracted.pageGeometries.flatMap { it.tables }
         val detectedLayout = columnDetector.detect(extracted.rows, allTables)
         val tabularTxns = if (detectedLayout != null) {
             rowParser.parseRows(

@@ -141,6 +141,7 @@ class PdfBoxCoordinateExtractor(
         for (row in yRows) {
             val dedupedPositions = deduplicateGlyphPositions(row)
             val chunks = splitIntoVisualChunks(dedupedPositions)
+            val rowBlocks = mutableListOf<TextBlock>()
             for (chunk in chunks) {
                 val chunkText = cleanFauxBoldText(buildChunkString(chunk))
                 if (chunkText.isBlank()) continue
@@ -149,7 +150,7 @@ class PdfBoxCoordinateExtractor(
                 val startX = first.xDirAdj
                 val endX = maxOf(last.xDirAdj + last.widthDirAdj, startX + 1f)
                 val avgY = chunk.map { it.yDirAdj }.average().roundToInt()
-                out += TextBlock(
+                rowBlocks += TextBlock(
                     text = chunkText,
                     x = startX.roundToInt(),
                     y = avgY,
@@ -157,6 +158,53 @@ class PdfBoxCoordinateExtractor(
                     page = pageNo,
                 )
             }
+            out += mergeAtomicAmountBlocks(rowBlocks)
+        }
+        return out
+    }
+
+    /**
+     * Reassembles currency prefixes (`₹`, `Rs.`, `INR`, `` ` ``, `-`), split decimals (`.00`),
+     * and trailing `CR`/`DR`/`C`/`D` flags that PDF spacing split into sibling [TextBlock]s.
+     */
+    private fun mergeAtomicAmountBlocks(rowBlocks: List<TextBlock>): List<TextBlock> {
+        if (rowBlocks.size < 2) return rowBlocks
+        val curPrefixRx = Regex("^(?:[+\\-−–]|₹|Rs\\.?|INR|USD|EUR|GBP|\\$|€|£|`|\uFFFD)$", RegexOption.IGNORE_CASE)
+        val numericStartRx = Regex("^[+\\-−–]?\\s*(?:[₹$`€£]|Rs\\.?|INR)?\\s*\\d[\\d,]*(?:\\.\\d{1,2})?$", RegexOption.IGNORE_CASE)
+        val decimalTailRx = Regex("^\\.\\d{1,2}$")
+        val pureIntRx = Regex("^[+\\-−–]?\\s*(?:[₹$`€£]|Rs\\.?|INR)?\\s*\\d[\\d,]*$", RegexOption.IGNORE_CASE)
+        val crDrSuffixRx = Regex("^\\(?\\s*(?:Cr|Dr)\\.?\\s*\\)?$", RegexOption.IGNORE_CASE)
+        val singleFlagRx = Regex("^[CD]$")
+        val hasDecimalOrCurRx = Regex("(?:\\.\\d{2}|[₹$`€£]|Rs\\.?|INR)\\s*$", RegexOption.IGNORE_CASE)
+
+        val out = ArrayList<TextBlock>(rowBlocks.size)
+        var i = 0
+        while (i < rowBlocks.size) {
+            var cur = rowBlocks[i]
+            while (i + 1 < rowBlocks.size) {
+                val next = rowBlocks[i + 1]
+                val gap = next.x - cur.xEnd
+                val ct = cur.text.trim()
+                val nt = next.text.trim()
+                val mergeCurrency = curPrefixRx.matches(ct) && numericStartRx.matches(nt) && gap in -3..22
+                val mergeDecimal = pureIntRx.matches(ct) && decimalTailRx.matches(nt) && gap in -3..8
+                val mergeCrDr = numericStartRx.matches(ct) && crDrSuffixRx.matches(nt) && gap in -3..28
+                val mergeSingleFlag = numericStartRx.matches(ct) &&
+                    (ct.contains('.') || hasDecimalOrCurRx.containsMatchIn(ct)) &&
+                    singleFlagRx.matches(nt) && gap in -3..22
+                if (mergeCurrency || mergeDecimal || mergeCrDr || mergeSingleFlag) {
+                    val sep = if (mergeDecimal || (ct.length == 1 && ct in setOf("₹", "`", "$", "€", "£", "-", "+", "−", "–"))) "" else " "
+                    cur = cur.copy(
+                        text = "$ct$sep$nt",
+                        width = (next.xEnd - cur.x).coerceAtLeast(cur.width),
+                    )
+                    i++
+                } else {
+                    break
+                }
+            }
+            out += cur
+            i++
         }
         return out
     }

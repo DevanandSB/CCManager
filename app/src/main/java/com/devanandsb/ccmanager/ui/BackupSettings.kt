@@ -65,17 +65,29 @@ fun BackupSection() {
     val exportBackup = rememberExportBackup { lastBackup = app.prefs.lastBackupAt }
     val restore = rememberRestoreBackup()
 
+    val blocked = app.prefs.completeDataLockdown
     Panel(padded = false) {
         ListRow(
-            Icons.Outlined.CloudUpload, "Save a backup file",
-            if (lastBackup == 0L) "Never backed up. Save a password-protected copy of everything."
-            else "Last saved " + Dates.long(Instant.ofEpochMilli(lastBackup).atZone(ZoneId.systemDefault()).toLocalDate()),
-            chevron = true, onClick = exportBackup,
+            Icons.Outlined.CloudUpload,
+            "Save a backup file",
+            when {
+                blocked -> "Blocked by Complete Data Lockdown · Turn off in Security"
+                lastBackup == 0L -> "Never backed up. Save a password-protected copy of everything."
+                else -> "Last saved " + Dates.long(Instant.ofEpochMilli(lastBackup).atZone(ZoneId.systemDefault()).toLocalDate())
+            },
+            iconTint = if (blocked) Amber else MaterialTheme.colorScheme.primary,
+            chevron = !blocked,
+            onClick = exportBackup,
         )
         RowDivider()
         ListRow(
-            Icons.Outlined.CloudDownload, "Restore from backup", "Replaces everything on this phone",
-            chevron = true, onClick = restore,
+            Icons.Outlined.CloudDownload,
+            "Restore from backup",
+            if (blocked) "Blocked by Complete Data Lockdown · Turn off in Security"
+            else "Replaces everything on this phone",
+            iconTint = if (blocked) Amber else MaterialTheme.colorScheme.primary,
+            chevron = !blocked,
+            onClick = restore,
         )
     }
 }
@@ -96,6 +108,11 @@ fun rememberExportBackup(onSaved: () -> Unit = {}): () -> Unit {
     val saver = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
         val bytes = pendingFile
         pendingFile = null
+        if (app.prefs.completeDataLockdown) {
+            bytes?.fill(0)
+            toast(context, EXPORT_BLOCKED_MSG)
+            return@rememberLauncherForActivityResult
+        }
         if (uri != null && bytes != null) scope.launch {
             val ok = write(context, uri, bytes)
             if (ok) {
@@ -122,6 +139,12 @@ fun rememberExportBackup(onSaved: () -> Unit = {}): () -> Unit {
                 // Take the password out of Compose state now; the char copy is wiped once sealed.
                 val password = pwText.toString().toCharArray()
                 pwState.clearText(); pw2State.clearText()
+                if (app.prefs.completeDataLockdown) {
+                    password.fill('\u0000')
+                    exporting = false
+                    toast(context, EXPORT_BLOCKED_MSG)
+                    return@EditSheet
+                }
                 scope.launch {
                     busy = true
                     val r = runCatching {
@@ -172,6 +195,12 @@ fun rememberExportBackup(onSaved: () -> Unit = {}): () -> Unit {
                     }
                     val bytes = r.getOrNull()
                     if (bytes == null) { toast(context, "Backup cancelled"); return@launch }
+                    if (app.prefs.completeDataLockdown) {
+                        bytes.fill(0)
+                        exporting = false
+                        toast(context, EXPORT_BLOCKED_MSG)
+                        return@launch
+                    }
                     exporting = false
                     pendingFile = bytes
                     saver.launch("cards-backup-${LocalDate.now()}.cardsbackup")
@@ -189,7 +218,7 @@ fun rememberExportBackup(onSaved: () -> Unit = {}): () -> Unit {
     }
     return {
         if (app.prefs.completeDataLockdown) {
-            toast(context, "Backup export is blocked by Complete Data Lockdown.")
+            toast(context, EXPORT_BLOCKED_MSG)
         } else {
             exporting = true
         }
@@ -211,6 +240,10 @@ fun rememberRestoreBackup(onRestored: (Int) -> Unit = {}): () -> Unit {
     var ready by remember { mutableStateOf<Backup.Contents?>(null) } // decrypted, waiting for confirmation
     var busy by remember { mutableStateOf(false) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (app.prefs.completeDataLockdown) {
+            toast(context, RESTORE_BLOCKED_MSG)
+            return@rememberLauncherForActivityResult
+        }
         if (uri != null) scope.launch {
             opening = withContext(Dispatchers.IO) {
                 runCatching {
@@ -235,6 +268,13 @@ fun rememberRestoreBackup(onRestored: (Int) -> Unit = {}): () -> Unit {
             onConfirm = {
                 val password = pwState.text.toString().toCharArray()
                 pwState.clearText()
+                if (app.prefs.completeDataLockdown) {
+                    password.fill('\u0000')
+                    file.fill(0)
+                    opening = null
+                    toast(context, RESTORE_BLOCKED_MSG)
+                    return@EditSheet
+                }
                 scope.launch {
                     busy = true
                     val r = withContext(Dispatchers.Default) {
@@ -269,6 +309,10 @@ fun rememberRestoreBackup(onRestored: (Int) -> Unit = {}): () -> Unit {
             onDismiss = { ready = null },
             onConfirm = {
                 ready = null
+                if (app.prefs.completeDataLockdown) {
+                    toast(context, RESTORE_BLOCKED_MSG)
+                    return@ConfirmDialog
+                }
                 scope.launch {
                     // Alarms are keyed by card id; the wipe would leave this phone's ones firing (maybe for another card).
                     val oldIds = app.db.backup().cards().map { it.id }
@@ -288,7 +332,7 @@ fun rememberRestoreBackup(onRestored: (Int) -> Unit = {}): () -> Unit {
                         if (it is CancellationException) throw it
                         toast(
                             context,
-                            if (it is Vault.KeyLost || it is Backup.WrongPassword || it is IllegalArgumentException) {
+                            if (it is Vault.KeyLost || it is Backup.WrongPassword || it is IllegalArgumentException || it is SecurityException) {
                                 it.message ?: "Couldn't restore backup."
                             } else {
                                 "Couldn't restore backup. Please try again."
@@ -311,7 +355,7 @@ fun rememberRestoreBackup(onRestored: (Int) -> Unit = {}): () -> Unit {
     }
     return {
         if (app.prefs.completeDataLockdown) {
-            toast(context, "Backup restore is blocked by Complete Data Lockdown.")
+            toast(context, RESTORE_BLOCKED_MSG)
         } else {
             picker.launch(arrayOf("*/*"))
         }
@@ -335,5 +379,8 @@ private fun PasswordField(label: String, state: TextFieldState, error: Boolean, 
 private suspend fun write(context: Context, uri: Uri, bytes: ByteArray) = withContext(Dispatchers.IO) {
     runCatching { context.contentResolver.openOutputStream(uri)?.use { it.write(bytes) } != null }.getOrDefault(false)
 }
+
+private const val EXPORT_BLOCKED_MSG = "Backup export is blocked by Complete Data Lockdown. Turn it off in Settings."
+private const val RESTORE_BLOCKED_MSG = "Backup restore is blocked by Complete Data Lockdown. Turn it off in Settings."
 
 private fun toast(context: Context, text: String) = Toast.makeText(context, text, Toast.LENGTH_LONG).show()

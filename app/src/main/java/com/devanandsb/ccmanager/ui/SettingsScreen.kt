@@ -33,7 +33,9 @@ import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.outlined.AddCircleOutline
 import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.CloudDownload
+import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.CloudUpload
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.CreditCard
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Description
@@ -44,8 +46,10 @@ import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Mail
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.NotificationsActive
+import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.foundation.border
+import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.Screenshot
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.WifiOff
@@ -57,6 +61,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -71,15 +76,21 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.net.toUri
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.Lifecycle
@@ -151,6 +162,7 @@ fun SettingsScreen(
     var lastBackup by remember { mutableLongStateOf(prefs.lastBackupAt) }
     var confirmWipe by remember { mutableStateOf(false) }
     var wiping by remember { mutableStateOf(false) }
+    var showLockdownDialog by remember { mutableStateOf(false) }
     var tick by remember { mutableIntStateOf(0) }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         tick++
@@ -445,24 +457,35 @@ fun SettingsScreen(
                                 }
                             }
                             val toggleCompleteLockdown: (Boolean) -> Unit = { enable ->
-                                if (enable || !deviceSecure || activity == null) {
-                                    applyCompleteLockdown(enable)
+                                if (enable) {
+                                    showLockdownDialog = true
+                                } else if (!deviceSecure || activity == null) {
+                                    applyCompleteLockdown(false)
                                 } else {
                                     scope.launch {
                                         val ok = Auth.authenticate(
                                             activity,
                                             "Turn off Complete Data Lockdown",
-                                            "Confirm your screen lock to allow sync, imports, backups & copy",
+                                            "Confirm your screen lock to allow backups, copy, autofill, camera/NFC & alerts",
                                         )
                                         if (ok) applyCompleteLockdown(false)
                                     }
                                 }
                             }
+                            if (showLockdownDialog) {
+                                CompleteDataLockdownDialog(
+                                    onDismiss = { showLockdownDialog = false },
+                                    onConfirm = {
+                                        showLockdownDialog = false
+                                        applyCompleteLockdown(true)
+                                    },
+                                )
+                            }
                             SettingsSwitchRow(
                                 icon = Icons.Outlined.Shield,
                                 title = "Complete Data Lockdown",
-                                subtitle = if (completeLockdown) "Active · Blocks sync, imports, backups, copy & alerts"
-                                else "100% offline — blocks Gmail sync & all network",
+                                subtitle = if (completeLockdown) "Active · Statement import allowed · Other data blocked"
+                                else "Off · Blocks backups, copy, autofill, camera/NFC & alerts",
                                 titleColor = if (completeLockdown) Amber else null,
                                 subtitleColor = if (completeLockdown) Amber else null,
                                 iconTint = if (completeLockdown) Amber else MaterialTheme.colorScheme.primary,
@@ -860,19 +883,23 @@ fun SettingsScreen(
                         ListRow(
                             icon = Icons.Outlined.CloudUpload,
                             title = "Save encrypted backup",
-                            subtitle = if (lastBackup == 0L) "Save a password-protected copy of your vault"
-                            else "Last saved ${Dates.long(Instant.ofEpochMilli(lastBackup).atZone(ZoneId.systemDefault()).toLocalDate())}",
-                            iconTint = MaterialTheme.colorScheme.primary,
-                            chevron = true,
+                            subtitle = when {
+                                completeLockdown -> "Blocked by Complete Data Lockdown · Turn off in Security"
+                                lastBackup == 0L -> "Save a password-protected copy of your vault"
+                                else -> "Last saved ${Dates.long(Instant.ofEpochMilli(lastBackup).atZone(ZoneId.systemDefault()).toLocalDate())}"
+                            },
+                            iconTint = if (completeLockdown) Amber else MaterialTheme.colorScheme.primary,
+                            chevron = !completeLockdown,
                             onClick = exportBackup,
                         )
                         RowDivider(inset = true)
                         ListRow(
                             icon = Icons.Outlined.CloudDownload,
                             title = "Restore from backup",
-                            subtitle = "Replaces everything saved on this phone",
-                            iconTint = MaterialTheme.colorScheme.primary,
-                            chevron = true,
+                            subtitle = if (completeLockdown) "Blocked by Complete Data Lockdown · Turn off in Security"
+                            else "Replaces everything saved on this phone",
+                            iconTint = if (completeLockdown) Amber else MaterialTheme.colorScheme.primary,
+                            chevron = !completeLockdown,
                             onClick = restoreBackup,
                         )
                         RowDivider(inset = true)
@@ -1090,6 +1117,273 @@ private fun AutofillRow() {
                 .onFailure { try { context.startActivity(Intent(Settings.ACTION_SETTINGS)) } catch (_: Exception) {} }
         },
     )
+}
+
+@Composable
+private fun CompleteDataLockdownDialog(
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    val isDark = LocalIsDark.current
+    val cs = MaterialTheme.colorScheme
+    val amber = Amber
+    val good = Good
+    val status = VaultStatus
+
+    val blockedItems = remember {
+        listOf(
+            Triple(Icons.Outlined.CloudOff, "Backups & Restore", "Encrypted backup export and restore"),
+            Triple(Icons.Outlined.ContentCopy, "Clipboard Copy", "Copying card numbers, CVVs & details"),
+            Triple(Icons.Outlined.CreditCard, "Card Autofill", "Filling saved cards at checkout"),
+            Triple(Icons.Outlined.PhotoCamera, "Camera Scan & NFC", "Optical card scan and NFC card tap"),
+            Triple(Icons.Outlined.NotificationsOff, "Reminders & Alerts", "Scheduled payment notifications"),
+            Triple(Icons.Outlined.WifiOff, "External Sync & Checks", "Email sync, account picker & integrity"),
+        )
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        SecureDialogWindow()
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp),
+            shape = RoundedCornerShape(28.dp),
+            color = cs.surfaceContainerLow,
+            tonalElevation = if (isDark) 6.dp else 2.dp,
+            border = androidx.compose.foundation.BorderStroke(
+                1.dp,
+                amber.copy(alpha = if (isDark) 0.32f else 0.24f),
+            ),
+            shadowElevation = 18.dp,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .drawBehind {
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(amber.copy(alpha = if (isDark) 0.18f else 0.12f), Color.Transparent),
+                                center = Offset(size.width * 0.5f, 0f),
+                                radius = size.width * 0.85f,
+                            ),
+                            center = Offset(size.width * 0.5f, 0f),
+                            radius = size.width * 0.85f,
+                        )
+                    }
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 22.dp, vertical = 22.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                // Glowing Shield Badge
+                Box(
+                    modifier = Modifier
+                        .size(60.dp)
+                        .clip(CircleShape)
+                        .background(
+                            Brush.linearGradient(
+                                listOf(
+                                    amber.copy(alpha = if (isDark) 0.28f else 0.20f),
+                                    cs.primary.copy(alpha = if (isDark) 0.22f else 0.14f),
+                                ),
+                            ),
+                        )
+                        .border(1.dp, amber.copy(alpha = 0.45f), CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Shield,
+                        contentDescription = null,
+                        tint = amber,
+                        modifier = Modifier.size(30.dp),
+                    )
+                }
+
+                Spacer(Modifier.height(14.dp))
+
+                Surface(
+                    shape = CircleShape,
+                    color = status.warnContainer.copy(alpha = if (isDark) 0.55f else 0.9f),
+                ) {
+                    Text(
+                        text = "MAXIMUM VAULT ISOLATION",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = status.onWarnContainer,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                    )
+                }
+
+                Spacer(Modifier.height(10.dp))
+
+                Text(
+                    text = "Turn on Complete Data Lockdown?",
+                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                    color = cs.onSurface,
+                    textAlign = TextAlign.Center,
+                )
+
+                Spacer(Modifier.height(6.dp))
+
+                Text(
+                    text = "The following features will be blocked until you turn Lockdown off with your screen lock:",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = cs.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                )
+
+                Spacer(Modifier.height(14.dp))
+
+                // Blocked items list
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(18.dp),
+                    color = if (isDark) cs.surfaceContainerHigh.copy(alpha = 0.72f) else cs.surface,
+                    border = androidx.compose.foundation.BorderStroke(
+                        1.dp,
+                        cs.outlineVariant.copy(alpha = 0.5f),
+                    ),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(vertical = 8.dp, horizontal = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        blockedItems.forEachIndexed { idx, (icon, title, desc) ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(32.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(amber.copy(alpha = if (isDark) 0.16f else 0.12f)),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = icon,
+                                        contentDescription = null,
+                                        tint = amber,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                                Spacer(Modifier.width(12.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        text = title,
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = cs.onSurface,
+                                    )
+                                    Text(
+                                        text = desc,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = cs.onSurfaceVariant,
+                                    )
+                                }
+                                Text(
+                                    text = "Blocked",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = amber,
+                                )
+                            }
+                            if (idx < blockedItems.lastIndex) {
+                                RowDivider(inset = false)
+                            }
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(12.dp))
+
+                // Allowed exception highlight card
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(18.dp),
+                    color = status.goodContainer.copy(alpha = if (isDark) 0.35f else 0.72f),
+                    border = androidx.compose.foundation.BorderStroke(
+                        1.dp,
+                        good.copy(alpha = if (isDark) 0.45f else 0.35f),
+                    ),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(good.copy(alpha = if (isDark) 0.22f else 0.16f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Description,
+                                contentDescription = null,
+                                tint = good,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                text = "Exception: Importing Statements",
+                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
+                                color = status.onGoodContainer,
+                            )
+                            Text(
+                                text = "100% offline statement PDF importing and parsing stays enabled.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = status.onGoodContainer.copy(alpha = 0.88f),
+                            )
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(18.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    TextButton(
+                        onClick = onDismiss,
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp),
+                        shape = RoundedCornerShape(14.dp),
+                    ) {
+                        Text("Cancel", style = MaterialTheme.typography.labelLarge)
+                    }
+                    Button(
+                        onClick = onConfirm,
+                        modifier = Modifier
+                            .weight(1.25f)
+                            .heightIn(min = 48.dp),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = amber,
+                            contentColor = Color(0xFF2B1600),
+                        ),
+                    ) {
+                        Text(
+                            "Enable Lockdown",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Preview(showBackground = true)
+@Composable
+private fun CompleteDataLockdownDialogPreview() {
+    CardsTheme {
+        CompleteDataLockdownDialog(onDismiss = {}, onConfirm = {})
+    }
 }
 
 @Preview(showBackground = true)

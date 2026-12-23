@@ -18,7 +18,11 @@ object Pdf {
 
     fun init(context: Context) {
         if (!ready) synchronized(this) {
-            if (!ready) { PDFBoxResourceLoader.init(context.applicationContext); ready = true }
+            if (!ready) {
+                PDFBoxResourceLoader.init(context.applicationContext)
+                SpanRoleModel.ensureLoaded(context.applicationContext)
+                ready = true
+            }
         }
     }
 
@@ -54,7 +58,8 @@ object Pdf {
                             val w = text.widthDirAdj
                             val y = text.yDirAdj
                             val sw = text.widthOfSpace.takeIf { it > 0f } ?: 3.5f
-                            pageGlyphs.add(GlyphBox(x, x + w, y, sw, ch))
+                            val h = text.heightDir.takeIf { it > 0f } ?: 0f
+                            pageGlyphs.add(GlyphBox(x, x + w, y, sw, ch, h))
                         }
 
                         override fun endPage(page: PDPage) {
