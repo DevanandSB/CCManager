@@ -6,6 +6,7 @@ import com.devanandsb.ccmanager.data.AppDatabase
 import com.devanandsb.ccmanager.data.Prefs
 import com.devanandsb.ccmanager.data.Repo
 import com.devanandsb.ccmanager.domain.BinLookup
+import com.devanandsb.ccmanager.ingest.Pdf
 import com.devanandsb.ccmanager.ingest.SyncWorker
 import com.devanandsb.ccmanager.reminders.MissingStatementWorker
 import com.devanandsb.ccmanager.reminders.Notifications
@@ -35,6 +36,8 @@ class CardsApp : Application() {
         if (prefs.parserVersion >= PARSER_VERSION) return
         upgradeMutex.withLock {
             if (prefs.parserVersion >= PARSER_VERSION) return@withLock
+            // Guarantee PDFBox resources & offline SpanRoleModel MLP are loaded before re-parsing stored statements.
+            try { Pdf.init(this@CardsApp) } catch (_: Exception) {}
             val allCardsList = repo.allCards()
             val issuers = allCardsList.associateBy({ it.id }, { it.issuer })
             try { repo.ledger.refreshAfterParserUpgrade { issuers[it] } } catch (_: Exception) {}
@@ -59,6 +62,7 @@ class CardsApp : Application() {
         SweepWorker.enqueue(this)
         MissingStatementWorker.enqueue(this)
         scope.launch {
+            try { Pdf.init(this@CardsApp) } catch (_: Exception) {}
             com.devanandsb.ccmanager.security.DeviceSecurity.inspect(this@CardsApp)
             repo.ledger.ensureSeeded()
             repo.autoTagRuPayCards()
@@ -77,7 +81,7 @@ class CardsApp : Application() {
 
     companion object {
         /** Bump when parsers improve enough that stored statements & alerts should be refreshed. */
-        const val PARSER_VERSION = 21
+        const val PARSER_VERSION = 22
         fun from(context: Context) = context.applicationContext as CardsApp
     }
 }

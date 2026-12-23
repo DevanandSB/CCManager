@@ -16,6 +16,10 @@ data class TextBlock(
     val page: Int,
     val boxId: Int? = null,
     val height: Int = 0,
+    val textColorRgb: Int? = null,
+    val bgColorRgb: Int? = null,
+    val isBold: Boolean = false,
+    val fontSizePt: Float = 0f,
 ) {
     val xEnd: Int get() = x + width.coerceAtLeast(1)
     val centerX: Int get() = x + width.coerceAtLeast(1) / 2

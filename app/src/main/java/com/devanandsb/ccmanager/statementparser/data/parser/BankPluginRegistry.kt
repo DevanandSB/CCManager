@@ -282,6 +282,15 @@ class GenericInlineRowPlugin : BankParserPlugin {
         "^(\\d{4}[/-]\\d{1,2}[/-]\\d{1,2}|\\d{1,2}[/.-]\\d{1,2}[/.-]\\d{2,4}|\\d{1,2}\\s+[A-Za-z]{3,9}\\s+'?\\d{2,4})\\s+(.+?)\\s+([+-]?(?:₹|Rs\\.?|INR|`|[\uE000-\uF8FF]|\\$|€|£)?\\s*\\d+(?:,\\d+)*(?:\\.\\d{1,2})?(?:\\s*(?:CR|DR))?)$",
         RegexOption.IGNORE_CASE,
     )
+    private val periodDateRangeRx = Regex(
+        "^\\d{1,2}\\s+[A-Za-z]{3,9}\\s+'?\\d{2,4}\\s*[-–—to]+\\s*\\d{1,2}\\s+[A-Za-z]{3,9}\\s+'?\\d{2,4}$",
+        RegexOption.IGNORE_CASE,
+    )
+    private val hasCurrencyOrDecimalRx = Regex(
+        "₹|Rs\\.?|INR|`|[\uE000-\uF8FF]|\\$|€|£|\\.\\d{2}|\\b(?:CR|DR)\\b",
+        RegexOption.IGNORE_CASE,
+    )
+    private val bareYearRx = Regex("^(?:19|20)\\d{2}$")
 
     override fun canHandle(rawText: String): Boolean = rawText.isNotBlank()
 
@@ -290,19 +299,35 @@ class GenericInlineRowPlugin : BankParserPlugin {
         for (row in rows) {
             if (row.isEmpty()) continue
             val joined = row.sortedBy { it.x }.joinToString(" ") { it.text.trim() }.replace(Regex("\\s+"), " ")
+            if (periodDateRangeRx.matches(joined)) continue
             val match = inlineRowRx.matchEntire(joined) ?: continue
             val dateIso = TransactionRowParser.parseDateIso(match.groupValues[1]) ?: continue
             val desc = match.groupValues[2].trim()
-            val parsedAmt = TransactionRowParser.parseAmount(match.groupValues[3]) ?: continue
-            if (desc.isNotBlank()) {
-                out += StatementTransaction(
-                    date = dateIso,
-                    description = TransactionRowParser.maskCardNumbers(desc),
-                    amount = parsedAmt.amount,
-                    type = parsedAmt.type,
-                    page = row.first().page,
-                )
+            val amtToken = match.groupValues[3].trim()
+            // Reject statement period fragments and bare 4-digit calendar years (e.g., "07 NOV 2026 - 06 DEC 2026")
+            if (bareYearRx.matches(amtToken) || !hasCurrencyOrDecimalRx.containsMatchIn(amtToken)) continue
+            if (desc.isBlank() || desc.none(Char::isLetter)) continue
+            val parsedAmt = TransactionRowParser.parseAmount(amtToken) ?: continue
+            val hasExplicitFlag = Regex("^[+-]|\\b(?:CR|DR)\\b|\\)$", RegexOption.IGNORE_CASE)
+                .containsMatchIn(amtToken)
+            val descLow = desc.lowercase()
+            val resolvedType = if (!hasExplicitFlag &&
+                parsedAmt.type == TransactionType.DEBIT &&
+                !(descLow.contains("cashback") && descLow.contains("reversal")) &&
+                !(descLow.contains("payment") && descLow.contains("reversal")) &&
+                com.devanandsb.ccmanager.ingest.GlobalStatementOntology.CREDIT_WORDS.any { descLow.contains(it) }
+            ) {
+                TransactionType.CREDIT
+            } else {
+                parsedAmt.type
             }
+            out += StatementTransaction(
+                date = dateIso,
+                description = TransactionRowParser.maskCardNumbers(desc),
+                amount = parsedAmt.amount,
+                type = resolvedType,
+                page = row.first().page,
+            )
         }
         return out
     }

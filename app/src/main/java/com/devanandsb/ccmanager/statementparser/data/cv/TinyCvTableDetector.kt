@@ -64,6 +64,8 @@ object TinyCvTableDetector {
         val x2: Float,
         val y2: Float,
         val isShaded: Boolean = false,
+        val fillColorRgb: Int? = null,
+        val strokeColorRgb: Int? = null,
     ) {
         val width: Float get() = x2 - x1
         val height: Float get() = y2 - y1
@@ -379,14 +381,177 @@ object TinyCvTableDetector {
                 width = r.width.roundToInt().coerceAtLeast(1),
                 height = r.height.roundToInt().coerceAtLeast(1),
                 isShaded = r.isShaded,
+                fillColorRgb = r.fillColorRgb,
+                strokeColorRgb = r.strokeColorRgb,
             )
         }
 
-        val tables = detectRuledTableGrids(pageNo, pageWidthPts, mergedH, mergedV)
-        return PageGeometry(page = pageNo, boxes = boxes, tables = tables)
+        val tables = detectRuledTableGrids(pageNo, pageWidthPts, mergedH, mergedV).ifEmpty {
+            detectRectCellGrids(pageNo, pageWidthPts, dedupedRects)
+        }
+        return PageGeometry(
+            page = pageNo,
+            boxes = boxes,
+            tables = tables,
+            pageWidthPts = pageWidthPts,
+            pageHeightPts = pageHeightPts,
+        )
     }
 
-    /** Tags every [TextBlock] with the smallest-area enclosing [RegionBox.id] on its page. */
+    /**
+     * Infers whitespace-gutter column bounds inside a horizontal-only ruled [CvTableGrid]
+     * (e.g. ICICI p1 transaction table, AU Bank p1/p2, Axis p1) using real span X-intervals.
+     */
+    fun inferColumnsFromSpans(table: CvTableGrid, spans: List<TextSpan>): CvTableGrid {
+        if (table.columnBounds.isNotEmpty()) return table
+        val inside = spans.filter { s ->
+            s.page == table.page &&
+                ((s.x + s.endX) * 0.5f) in (table.xStart - 6f)..(table.xEnd + 6f) &&
+                s.y in (table.yStart - 2f)..(table.yEnd + 6f)
+        }
+        return inferColumnsFromRanges(
+            table = table,
+            ranges = inside.map { it.x.roundToInt()..it.endX.roundToInt() },
+        )
+    }
+
+    /**
+     * Block-based sibling of [inferColumnsFromSpans] for PDFBoxCoordinateExtractor [TextBlock]s.
+     */
+    fun inferColumnsFromBlocks(table: CvTableGrid, blocks: List<TextBlock>): CvTableGrid {
+        if (table.columnBounds.isNotEmpty()) return table
+        val inside = blocks.filter { b ->
+            b.page == table.page &&
+                b.centerX in (table.xStart - 6)..(table.xEnd + 6) &&
+                b.y in (table.yStart - 2)..(table.yEnd + 6)
+        }
+        return inferColumnsFromRanges(
+            table = table,
+            ranges = inside.map { it.x..it.xEnd },
+        )
+    }
+
+    private fun inferColumnsFromRanges(
+        table: CvTableGrid,
+        ranges: List<IntRange>,
+    ): CvTableGrid {
+        if (ranges.size < 4) return table
+        val spanW = (table.xEnd - table.xStart).coerceAtLeast(1)
+        if (spanW < 120) return table
+
+        // Merge overlapping horizontal X-intervals across table rows to reveal true empty column gutters.
+        val sorted = ranges
+            .filter { it.last > it.first && it.last - it.first < spanW * 0.72f }
+            .sortedBy { it.first }
+        if (sorted.size < 4) return table
+
+        val merged = mutableListOf<IntRange>()
+        for (r in sorted) {
+            val prev = merged.lastOrNull()
+            if (prev == null || r.first > prev.last + 4) {
+                merged += r
+            } else {
+                merged[merged.lastIndex] = prev.first..maxOf(prev.last, r.last)
+            }
+        }
+        val cleanCols = merged.filter { it.last - it.first >= 8 }
+        return if (cleanCols.size >= 2) {
+            table.copy(columnBounds = cleanCols)
+        } else {
+            table
+        }
+    }
+
+    /**
+     * Clusters adjacent individual cell rectangles (e.g. Yes Bank's 16 separate cell rects)
+     * into a single multi-column [CvTableGrid] when continuous table ruling lines are absent.
+     */
+    private fun detectRectCellGrids(
+        pageNo: Int,
+        pageWidthPts: Float,
+        rects: List<RawRect>,
+    ): List<CvTableGrid> {
+        val cells = rects.filter { r ->
+            r.width in 24f..(pageWidthPts * 0.85f) && r.height in 10f..48f
+        }
+        if (cells.size < 6) return emptyList()
+
+        // Group cells sharing horizontal Y bands (row tolerance 4pt)
+        val sortedByY = cells.sortedWith(compareBy<RawRect> { it.y1 }.thenBy { it.x1 })
+        val rowGroups = mutableListOf<MutableList<RawRect>>()
+        for (cell in sortedByY) {
+            val match = rowGroups.lastOrNull { grp ->
+                abs(grp.first().y1 - cell.y1) <= 4f && abs(grp.first().y2 - cell.y2) <= 4f
+            }
+            if (match != null) match += cell else rowGroups += mutableListOf(cell)
+        }
+
+        // Keep only rows that have >= 2 aligned columns and cluster vertically adjacent rows
+        val gridRows = rowGroups.filter { it.size >= 2 }
+        if (gridRows.size < 2) return emptyList()
+
+        val tables = mutableListOf<MutableList<MutableList<RawRect>>>()
+        for (row in gridRows) {
+            val lastTable = tables.lastOrNull()
+            val rowTop = row.minOf { it.y1 }
+            val lastBot = lastTable?.lastOrNull()?.maxOf { it.y2 }
+            val rowLeft = row.minOf { it.x1 }
+            val rowRight = row.maxOf { it.x2 }
+            val lastLeft = lastTable?.lastOrNull()?.minOf { it.x1 }
+            val lastRight = lastTable?.lastOrNull()?.maxOf { it.x2 }
+            val alignedX = lastLeft != null && lastRight != null &&
+                minOf(rowRight, lastRight) - maxOf(rowLeft, lastLeft) >= (rowRight - rowLeft) * 0.6f
+            if (lastTable != null && lastBot != null && abs(rowTop - lastBot) <= 6f && alignedX) {
+                lastTable += row
+            } else {
+                tables += mutableListOf(row)
+            }
+        }
+
+        val out = mutableListOf<CvTableGrid>()
+        for (tbl in tables) {
+            if (tbl.size < 2) continue
+            val allCells = tbl.flatten()
+            val xStarts = clusterCoords(allCells.map { it.x1 }, tol = 5f)
+            val xEnds = clusterCoords(allCells.map { it.x2 }, tol = 5f)
+            val boundaries = clusterCoords(xStarts + xEnds, tol = 5f)
+            if (boundaries.size < 3) continue
+            val colBounds = boundaries.zipWithNext { a, b -> a.roundToInt()..b.roundToInt() }
+                .filter { it.last - it.first >= 18 }
+            if (colBounds.size < 2) continue
+            val rowBands = tbl.map { r ->
+                r.minOf { it.y1 }.roundToInt()..r.maxOf { it.y2 }.roundToInt()
+            }.filter { it.last - it.first >= 8 }
+            if (rowBands.size < 2) continue
+            out += CvTableGrid(
+                page = pageNo,
+                xStart = colBounds.first().first,
+                yStart = rowBands.first().first,
+                xEnd = colBounds.last().last,
+                yEnd = rowBands.last().last,
+                columnBounds = colBounds,
+                rowBands = rowBands,
+                hasRuledLines = true,
+            )
+        }
+        return out
+    }
+
+    private fun clusterCoords(values: List<Float>, tol: Float): List<Float> {
+        if (values.isEmpty()) return emptyList()
+        val sorted = values.sorted()
+        val out = mutableListOf<Float>()
+        for (v in sorted) {
+            if (out.isEmpty() || v - out.last() > tol) {
+                out += v
+            } else {
+                out[out.lastIndex] = (out.last() + v) * 0.5f
+            }
+        }
+        return out
+    }
+
+    /** Tags every [TextBlock] with the smallest-area enclosing [RegionBox.id] and shaded fill color on its page. */
     fun assignBlocksToBoxes(
         blocks: List<TextBlock>,
         boxes: List<RegionBox>,
@@ -394,15 +559,20 @@ object TinyCvTableDetector {
         if (blocks.isEmpty() || boxes.isEmpty()) return blocks
         val byPage = boxes.groupBy { it.page }
         return blocks.map { b ->
-            val pageBoxes = byPage[b.page].orEmpty()
-            val bestBox = pageBoxes
+            val containing = byPage[b.page].orEmpty()
                 .filter { it.containsBlock(b.x, b.xEnd, b.y) }
+            val bestBox = containing.minByOrNull { it.area }
+            val bestBg = b.bgColorRgb ?: containing
+                .filter { it.isShaded && it.fillColorRgb != null }
                 .minByOrNull { it.area }
-            if (bestBox != null) b.copy(boxId = bestBox.id) else b
+                ?.fillColorRgb
+            if (bestBox != null || bestBg != b.bgColorRgb) {
+                b.copy(boxId = bestBox?.id ?: b.boxId, bgColorRgb = bestBg)
+            } else b
         }
     }
 
-    /** Tags every [TextSpan] with the smallest-area enclosing [RegionBox.id] on its page. */
+    /** Tags every [TextSpan] with the smallest-area enclosing [RegionBox.id] and shaded fill color on its page. */
     fun assignSpansToBoxes(
         spans: List<TextSpan>,
         boxes: List<RegionBox>,
@@ -410,11 +580,16 @@ object TinyCvTableDetector {
         if (spans.isEmpty() || boxes.isEmpty()) return spans
         val byPage = boxes.groupBy { it.page }
         return spans.map { s ->
-            val pageBoxes = byPage[s.page].orEmpty()
-            val bestBox = pageBoxes
+            val containing = byPage[s.page].orEmpty()
                 .filter { it.containsBlock(s.x.roundToInt(), s.endX.roundToInt(), s.y.roundToInt()) }
+            val bestBox = containing.minByOrNull { it.area }
+            val bestBg = s.bgColorRgb ?: containing
+                .filter { it.isShaded && it.fillColorRgb != null }
                 .minByOrNull { it.area }
-            if (bestBox != null) s.copy(boxId = bestBox.id) else s
+                ?.fillColorRgb
+            if (bestBox != null || bestBg != s.bgColorRgb) {
+                s.copy(boxId = bestBox?.id ?: s.boxId, bgColorRgb = bestBg)
+            } else s
         }
     }
 

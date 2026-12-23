@@ -13,6 +13,8 @@ data class RegionBox(
     val width: Int,
     val height: Int,
     val isShaded: Boolean = false,
+    val fillColorRgb: Int? = null,
+    val strokeColorRgb: Int? = null,
 ) {
     val xEnd: Int get() = x + width.coerceAtLeast(1)
     val yEnd: Int get() = y + height.coerceAtLeast(1)
@@ -53,4 +55,6 @@ data class PageGeometry(
     val boxes: List<RegionBox> = emptyList(),
     val tables: List<CvTableGrid> = emptyList(),
     val hasEmbeddedImages: Boolean = false,
+    val pageWidthPts: Float = 595f,
+    val pageHeightPts: Float = 842f,
 )

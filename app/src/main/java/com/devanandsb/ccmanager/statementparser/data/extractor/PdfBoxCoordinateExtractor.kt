@@ -2,12 +2,20 @@ package com.devanandsb.ccmanager.statementparser.data.extractor
 
 import android.content.Context
 import android.net.Uri
+import com.devanandsb.ccmanager.ingest.SpanRoleModel
 import com.devanandsb.ccmanager.security.SecurityGuard
 import com.devanandsb.ccmanager.statementparser.data.cv.PdfVectorGeometryExtractor
 import com.devanandsb.ccmanager.statementparser.data.cv.TinyCvTableDetector
+import com.devanandsb.ccmanager.statementparser.domain.model.ColorSemantics
 import com.devanandsb.ccmanager.statementparser.domain.model.PageGeometry
 import com.devanandsb.ccmanager.statementparser.domain.model.TextBlock
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
+import com.tom_roush.pdfbox.contentstream.operator.color.SetNonStrokingColor
+import com.tom_roush.pdfbox.contentstream.operator.color.SetNonStrokingColorN
+import com.tom_roush.pdfbox.contentstream.operator.color.SetNonStrokingColorSpace
+import com.tom_roush.pdfbox.contentstream.operator.color.SetNonStrokingDeviceCMYKColor
+import com.tom_roush.pdfbox.contentstream.operator.color.SetNonStrokingDeviceGrayColor
+import com.tom_roush.pdfbox.contentstream.operator.color.SetNonStrokingDeviceRGBColor
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.PDPage
 import com.tom_roush.pdfbox.pdmodel.encryption.InvalidPasswordException
@@ -19,17 +27,22 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
- * Thread-safe, one-time initializer for PdfBox-Android's font and encoding resources.
+ * Thread-safe, one-time initializer for PdfBox-Android's font/encoding resources
+ * and the offline [SpanRoleModel] classifier asset.
  */
 object PdfBoxInitializer {
     @Volatile
     private var initialized = false
 
     fun ensureInitialized(context: Context) {
-        if (initialized) return
+        if (initialized) {
+            SpanRoleModel.ensureLoaded(context.applicationContext)
+            return
+        }
         synchronized(this) {
             if (!initialized) {
                 PDFBoxResourceLoader.init(context.applicationContext)
+                SpanRoleModel.ensureLoaded(context.applicationContext)
                 initialized = true
             }
         }
@@ -74,10 +87,18 @@ class PdfBoxCoordinateExtractor(
                     val capturedBlocks = mutableListOf<TextBlock>()
                     val pageGeometries = mutableListOf<PageGeometry>()
                     val stripper = object : PDFTextStripper() {
-                        private val pagePositions = mutableListOf<TextPosition>()
+                        private val pagePositions = mutableListOf<PositionedGlyph>()
 
                         init {
                             sortByPosition = true
+                            // PDFTextStripper does not register color operators by default;
+                            // without these, graphicsState.nonStrokingColor stays black (#000000).
+                            addOperator(SetNonStrokingColorSpace())
+                            addOperator(SetNonStrokingColor())
+                            addOperator(SetNonStrokingColorN())
+                            addOperator(SetNonStrokingDeviceGrayColor())
+                            addOperator(SetNonStrokingDeviceRGBColor())
+                            addOperator(SetNonStrokingDeviceCMYKColor())
                         }
 
                         override fun startPage(page: PDPage) {
@@ -89,15 +110,34 @@ class PdfBoxCoordinateExtractor(
                             super.processTextPosition(text)
                             val ch = text.unicode ?: return
                             if (ch.isEmpty()) return
-                            pagePositions += text
+                            val colorRgb = runCatching {
+                                val c = graphicsState.nonStrokingColor
+                                if (!c.isPattern) c.toRGB() and 0xFFFFFF else null
+                            }.getOrElse {
+                                runCatching {
+                                    ColorSemantics.rgbFromComponents(graphicsState.nonStrokingColor.components)
+                                }.getOrNull()
+                            }
+                            val isBold = runCatching {
+                                ColorSemantics.isBoldFontName(text.font?.name) ||
+                                    (text.font?.fontDescriptor?.fontWeight ?: 0f) >= 600f
+                            }.getOrDefault(false)
+                            val fontSizePt = text.fontSizeInPt.takeIf { it > 0f } ?: text.heightDir.coerceAtLeast(0f)
+                            pagePositions += PositionedGlyph(text, colorRgb, isBold, fontSizePt)
                         }
 
                         override fun endPage(page: PDPage) {
                             super.endPage(page)
                             val geo = PdfVectorGeometryExtractor.extractPageGeometry(page, currentPageNo)
-                            pageGeometries += geo
                             val rawPageBlocks = buildPageBlocks(currentPageNo, pagePositions)
-                            capturedBlocks += TinyCvTableDetector.assignBlocksToBoxes(rawPageBlocks, geo.boxes)
+                            val taggedBlocks = TinyCvTableDetector.assignBlocksToBoxes(rawPageBlocks, geo.boxes)
+                            val enrichedTables = geo.tables.map { table ->
+                                if (table.hasRuledLines && table.columnBounds.isEmpty()) {
+                                    TinyCvTableDetector.inferColumnsFromBlocks(table, taggedBlocks)
+                                } else table
+                            }
+                            pageGeometries += geo.copy(tables = enrichedTables)
+                            capturedBlocks += taggedBlocks
                         }
                     }
 
@@ -125,16 +165,23 @@ class PdfBoxCoordinateExtractor(
             }
         }
 
-    private fun buildPageBlocks(pageNo: Int, positions: List<TextPosition>): List<TextBlock> {
+    private data class PositionedGlyph(
+        val pos: TextPosition,
+        val textColorRgb: Int?,
+        val isBold: Boolean,
+        val fontSizePt: Float,
+    )
+
+    private fun buildPageBlocks(pageNo: Int, positions: List<PositionedGlyph>): List<TextBlock> {
         if (positions.isEmpty()) return emptyList()
-        val sortedByY = positions.sortedWith(compareBy<TextPosition> { it.yDirAdj }.thenBy { it.xDirAdj })
-        val yRows = mutableListOf<MutableList<TextPosition>>()
-        for (pos in sortedByY) {
+        val sortedByY = positions.sortedWith(compareBy<PositionedGlyph> { it.pos.yDirAdj }.thenBy { it.pos.xDirAdj })
+        val yRows = mutableListOf<MutableList<PositionedGlyph>>()
+        for (glyph in sortedByY) {
             val lastRow = yRows.lastOrNull()
-            if (lastRow != null && abs(lastRow[0].yDirAdj - pos.yDirAdj) <= 2.0f) {
-                lastRow += pos
+            if (lastRow != null && abs(lastRow[0].pos.yDirAdj - glyph.pos.yDirAdj) <= 2.0f) {
+                lastRow += glyph
             } else {
-                yRows += mutableListOf(pos)
+                yRows += mutableListOf(glyph)
             }
         }
         val out = mutableListOf<TextBlock>()
@@ -145,20 +192,75 @@ class PdfBoxCoordinateExtractor(
             for (chunk in chunks) {
                 val chunkText = cleanFauxBoldText(buildChunkString(chunk))
                 if (chunkText.isBlank()) continue
-                val first = chunk.first()
-                val last = chunk.last()
+                val first = chunk.first().pos
+                val last = chunk.last().pos
                 val startX = first.xDirAdj
                 val endX = maxOf(last.xDirAdj + last.widthDirAdj, startX + 1f)
-                val avgY = chunk.map { it.yDirAdj }.average().roundToInt()
+                val avgY = chunk.map { it.pos.yDirAdj }.average().roundToInt()
+                var chunkColor: Int? = null
+                var chunkBold = false
+                var chunkFontSize = 0f
+                var chunkHeight = 0f
+                for (g in chunk) {
+                    chunkColor = ColorSemantics.mergeAmountTextColor(chunkColor, g.textColorRgb)
+                    if (g.isBold) chunkBold = true
+                    if (g.fontSizePt > chunkFontSize) chunkFontSize = g.fontSizePt
+                    val h = g.pos.heightDir
+                    if (h > chunkHeight) chunkHeight = h
+                }
+                val effHeight = (if (chunkHeight > 0f) chunkHeight else chunkFontSize).roundToInt()
                 rowBlocks += TextBlock(
                     text = chunkText,
                     x = startX.roundToInt(),
                     y = avgY,
                     width = (endX - startX).roundToInt().coerceAtLeast(1),
                     page = pageNo,
+                    height = effHeight,
+                    textColorRgb = chunkColor,
+                    isBold = chunkBold,
+                    fontSizePt = chunkFontSize,
                 )
             }
             out += mergeAtomicAmountBlocks(rowBlocks)
+        }
+        return mergeSubscriptDecimalBlocks(out)
+    }
+
+    /**
+     * Merges lowered smaller-font decimal tails (e.g. `₹4,952` at 18pt + `.00` at 12pt shifted 3..8pt lower).
+     */
+    private fun mergeSubscriptDecimalBlocks(blocks: List<TextBlock>): List<TextBlock> {
+        if (blocks.size < 2) return blocks
+        val decimalTailRx = Regex("^\\.\\d{1,2}$")
+        val pureIntRx = Regex("^[+\\-−–]?\\s*(?:[₹$`€£]|Rs\\.?|INR)?\\s*\\d[\\d,]*$", RegexOption.IGNORE_CASE)
+        val consumed = BooleanArray(blocks.size)
+        val out = ArrayList<TextBlock>(blocks.size)
+        for (i in blocks.indices) {
+            if (consumed[i]) continue
+            var cur = blocks[i]
+            val ct = cur.text.trim()
+            if (pureIntRx.matches(ct)) {
+                for (j in (i + 1) until blocks.size) {
+                    if (consumed[j]) continue
+                    val cand = blocks[j]
+                    val dy = cand.y - cur.y
+                    if (dy > 9) break
+                    if (dy < 2) continue
+                    val nt = cand.text.trim()
+                    val gap = cand.x - cur.xEnd
+                    val smallerFont = cur.fontSizePt <= 0f || cand.fontSizePt <= 0f || cand.fontSizePt <= cur.fontSizePt * 0.92f
+                    if (decimalTailRx.matches(nt) && gap in -3..8 && smallerFont) {
+                        cur = cur.copy(
+                            text = "$ct$nt",
+                            width = (cand.xEnd - cur.x).coerceAtLeast(cur.width),
+                            textColorRgb = ColorSemantics.mergeAmountTextColor(cur.textColorRgb, cand.textColorRgb),
+                        )
+                        consumed[j] = true
+                        break
+                    }
+                }
+            }
+            out += cur
         }
         return out
     }
@@ -197,6 +299,11 @@ class PdfBoxCoordinateExtractor(
                     cur = cur.copy(
                         text = "$ct$sep$nt",
                         width = (next.xEnd - cur.x).coerceAtLeast(cur.width),
+                        height = maxOf(cur.height, next.height),
+                        textColorRgb = ColorSemantics.mergeAmountTextColor(cur.textColorRgb, next.textColorRgb),
+                        bgColorRgb = cur.bgColorRgb ?: next.bgColorRgb,
+                        isBold = cur.isBold || next.isBold,
+                        fontSizePt = maxOf(cur.fontSizePt, next.fontSizePt),
                     )
                     i++
                 } else {
@@ -209,50 +316,53 @@ class PdfBoxCoordinateExtractor(
         return out
     }
 
-    private fun deduplicateGlyphPositions(positions: List<TextPosition>): List<TextPosition> {
+    private fun deduplicateGlyphPositions(positions: List<PositionedGlyph>): List<PositionedGlyph> {
         if (positions.size <= 1) return positions
-        val sorted = positions.sortedWith(compareBy<TextPosition> { it.xDirAdj }.thenBy { it.yDirAdj })
-        val result = ArrayList<TextPosition>(sorted.size)
-        for (pos in sorted) {
+        val sorted = positions.sortedWith(compareBy<PositionedGlyph> { it.pos.xDirAdj }.thenBy { it.pos.yDirAdj })
+        val result = ArrayList<PositionedGlyph>(sorted.size)
+        for (glyph in sorted) {
+            val pos = glyph.pos
             val ch = pos.unicode ?: continue
             if (ch.isEmpty()) continue
+            val maxDx = minOf(2.5f, maxOf(1.8f, pos.widthDirAdj * 0.55f))
             val isDuplicate = result.asReversed().take(4).any { prev ->
-                prev.unicode == ch &&
-                    abs(prev.xDirAdj - pos.xDirAdj) <= 1.8f &&
-                    abs(prev.yDirAdj - pos.yDirAdj) <= 1.8f
+                prev.pos.unicode == ch &&
+                    abs(prev.pos.xDirAdj - pos.xDirAdj) <= maxDx &&
+                    abs(prev.pos.yDirAdj - pos.yDirAdj) <= 1.8f
             }
-            if (!isDuplicate) result += pos
+            if (!isDuplicate) result += glyph
         }
         return result
     }
 
-    private fun splitIntoVisualChunks(positions: List<TextPosition>): List<List<TextPosition>> {
+    private fun splitIntoVisualChunks(positions: List<PositionedGlyph>): List<List<PositionedGlyph>> {
         if (positions.isEmpty()) return emptyList()
-        val chunks = mutableListOf<MutableList<TextPosition>>()
-        for (pos in positions) {
+        val chunks = mutableListOf<MutableList<PositionedGlyph>>()
+        for (glyph in positions) {
             val currentChunk = chunks.lastOrNull()
             if (currentChunk == null) {
-                chunks += mutableListOf(pos)
+                chunks += mutableListOf(glyph)
             } else {
-                val prev = currentChunk.last()
+                val prev = currentChunk.last().pos
                 val prevEndX = prev.xDirAdj + prev.widthDirAdj
-                val gap = pos.xDirAdj - prevEndX
+                val gap = glyph.pos.xDirAdj - prevEndX
                 val spaceWidth = prev.widthOfSpace.takeIf { it > 0f } ?: 3.5f
                 val columnGapThreshold = maxOf(spaceWidth * 1.35f, 5.5f)
                 if (gap <= columnGapThreshold) {
-                    currentChunk += pos
+                    currentChunk += glyph
                 } else {
-                    chunks += mutableListOf(pos)
+                    chunks += mutableListOf(glyph)
                 }
             }
         }
         return chunks
     }
 
-    private fun buildChunkString(chunk: List<TextPosition>): String {
+    private fun buildChunkString(chunk: List<PositionedGlyph>): String {
         val sb = StringBuilder()
-        var prevEndX = chunk.first().xDirAdj
-        for ((index, pos) in chunk.withIndex()) {
+        var prevEndX = chunk.first().pos.xDirAdj
+        for ((index, glyph) in chunk.withIndex()) {
+            val pos = glyph.pos
             val ch = pos.unicode ?: continue
             if (index > 0) {
                 val gap = pos.xDirAdj - prevEndX
@@ -294,8 +404,26 @@ class PdfBoxCoordinateExtractor(
                 val rows = mutableListOf<MutableList<TextBlock>>()
                 for (block in sorted) {
                     val lastRow = rows.lastOrNull()
-                    if (lastRow != null && abs(lastRow[0].y - block.y) <= yTolerance) {
-                        lastRow += block
+                    val fitsLastRow = if (lastRow == null) false else {
+                        val ref = lastRow[0]
+                        if (abs(ref.y - block.y) <= yTolerance) {
+                            true
+                        } else {
+                            // Align 2-line wrapped OCR blocks (tall bounding box whose top edge sits
+                            // higher than sibling single-line date/amount cells) by vertical center.
+                            val refH = ref.height.coerceAtLeast(0)
+                            val blkH = block.height.coerceAtLeast(0)
+                            val refCenter = ref.y + refH / 2f
+                            val blkCenter = block.y + blkH / 2f
+                            yTolerance >= 5 &&
+                                refH > 0 && blkH > 0 &&
+                                maxOf(refH, blkH) >= 16 &&
+                                minOf(refH, blkH) <= 13 &&
+                                abs(refCenter - blkCenter) <= yTolerance
+                        }
+                    }
+                    if (fitsLastRow) {
+                        lastRow!!.add(block)
                     } else {
                         rows += mutableListOf(block)
                     }

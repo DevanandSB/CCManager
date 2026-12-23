@@ -35,8 +35,13 @@ class DynamicColumnDetector {
         rows: List<List<TextBlock>>,
         tables: List<CvTableGrid> = emptyList(),
     ): ColumnLayout? {
-        for (rowIndex in rows.indices) {
-            detectAt(rowIndex, rows, tables)?.let { return it }
+        val stopIdx = rows.indices.drop(6).firstOrNull { idx ->
+            val line = rows[idx].joinToString(" ") { it.text }.lowercase()
+            ILLUSTRATION_STOP_MARKERS.any { line.contains(it) }
+        } ?: rows.size
+        val activeRows = rows.take(stopIdx)
+        for (rowIndex in activeRows.indices) {
+            detectAt(rowIndex, activeRows, tables)?.let { return it }
         }
         return null
     }
@@ -429,6 +434,20 @@ class DynamicColumnDetector {
             "foreign",
             "balance",
             "mcc",
+        )
+
+        private val ILLUSTRATION_STOP_MARKERS = listOf(
+            "illustrative example",
+            "illustration for calculating",
+            "sample calculation",
+            "interest charges calculation",
+            "minimum amount due calculation",
+            "finance charge calculation",
+            "how minimum amount due is calculated",
+            "schedule of charges",
+            "key fact statement",
+            "most important terms",
+            "glossary",
         )
     }
 }

@@ -2,6 +2,7 @@ package com.devanandsb.ccmanager.statementparser.data.cv
 
 import android.graphics.Path
 import android.graphics.PointF
+import com.devanandsb.ccmanager.statementparser.domain.model.ColorSemantics
 import com.devanandsb.ccmanager.statementparser.domain.model.PageGeometry
 import com.tom_roush.pdfbox.contentstream.PDFGraphicsStreamEngine
 import com.tom_roush.pdfbox.cos.COSName
@@ -10,9 +11,9 @@ import com.tom_roush.pdfbox.pdmodel.graphics.image.PDImage
 import kotlin.math.abs
 
 /**
- * Extracts exact drawn rectangles, summary-card borders, shaded header bands, and
- * horizontal/vertical table ruling lines directly from PDF vector graphics streams
- * via [PDFGraphicsStreamEngine], ignoring invisible clipping paths and white fills.
+ * Extracts exact drawn rectangles, summary-card borders, shaded header bands, rounded-card
+ * Bezier bounds, RGB fill/stroke colors, and horizontal/vertical table ruling lines directly
+ * from PDF vector graphics streams via [PDFGraphicsStreamEngine].
  */
 object PdfVectorGeometryExtractor {
 
@@ -41,10 +42,30 @@ object PdfVectorGeometryExtractor {
         val engine = object : PDFGraphicsStreamEngine(page) {
             private val pendingSegs = mutableListOf<FloatArray>() // [x1, y1, x2, y2]
             private val pendingRects = mutableListOf<FloatArray>() // [x1, y1, x2, y2]
+            private var pathMinX = Float.POSITIVE_INFINITY
+            private var pathMaxX = Float.NEGATIVE_INFINITY
+            private var pathMinY = Float.POSITIVE_INFINITY
+            private var pathMaxY = Float.NEGATIVE_INFINITY
+            private var pathOpCount = 0
             private var curX = 0f
             private var curY = 0f
             private var startX = 0f
             private var startY = 0f
+
+            private fun expandPathBounds(px: Float, py: Float) {
+                if (px < pathMinX) pathMinX = px
+                if (px > pathMaxX) pathMaxX = px
+                if (py < pathMinY) pathMinY = py
+                if (py > pathMaxY) pathMaxY = py
+            }
+
+            private fun resetPathBounds() {
+                pathMinX = Float.POSITIVE_INFINITY
+                pathMaxX = Float.NEGATIVE_INFINITY
+                pathMinY = Float.POSITIVE_INFINITY
+                pathMaxY = Float.NEGATIVE_INFINITY
+                pathOpCount = 0
+            }
 
             override fun appendRectangle(p0: PointF, p1: PointF, p2: PointF, p3: PointF) {
                 val (ax, ay) = toTopLeft(p0.x, p0.y)
@@ -66,17 +87,26 @@ object PdfVectorGeometryExtractor {
                 curY = ty
                 startX = tx
                 startY = ty
+                expandPathBounds(tx, ty)
             }
 
             override fun lineTo(x: Float, y: Float) {
                 val (tx, ty) = toTopLeft(x, y)
                 pendingSegs += floatArrayOf(curX, curY, tx, ty)
+                expandPathBounds(tx, ty)
+                pathOpCount++
                 curX = tx
                 curY = ty
             }
 
             override fun curveTo(x1: Float, y1: Float, x2: Float, y2: Float, x3: Float, y3: Float) {
+                val (c1x, c1y) = toTopLeft(x1, y1)
+                val (c2x, c2y) = toTopLeft(x2, y2)
                 val (tx, ty) = toTopLeft(x3, y3)
+                expandPathBounds(c1x, c1y)
+                expandPathBounds(c2x, c2y)
+                expandPathBounds(tx, ty)
+                pathOpCount++
                 curX = tx
                 curY = ty
             }
@@ -86,6 +116,7 @@ object PdfVectorGeometryExtractor {
             override fun closePath() {
                 if (abs(curX - startX) > 0.5f || abs(curY - startY) > 0.5f) {
                     pendingSegs += floatArrayOf(curX, curY, startX, startY)
+                    pathOpCount++
                 }
                 curX = startX
                 curY = startY
@@ -106,6 +137,7 @@ object PdfVectorGeometryExtractor {
             override fun endPath() {
                 pendingSegs.clear()
                 pendingRects.clear()
+                resetPathBounds()
             }
 
             override fun clip(windingRule: Path.FillType) {
@@ -115,21 +147,33 @@ object PdfVectorGeometryExtractor {
             override fun drawImage(pdImage: PDImage) {
                 hasEmbeddedImages = true
             }
+
             override fun shadingFill(shadingName: COSName) = Unit
 
-            private fun isWhiteNonStrokingFill(): Boolean {
-                val color = runCatching { graphicsState.nonStrokingColor }.getOrNull() ?: return false
-                val comps = runCatching { color.components }.getOrNull() ?: return false
-                return when (comps.size) {
-                    1 -> comps[0] > 0.985f // Grayscale white
-                    3 -> comps[0] > 0.985f && comps[1] > 0.985f && comps[2] > 0.985f // RGB white
-                    4 -> comps[0] < 0.015f && comps[1] < 0.015f && comps[2] < 0.015f && comps[3] < 0.015f // CMYK white
-                    else -> false
-                }
+            private fun currentFillRgb(): Int? = runCatching {
+                val c = graphicsState.nonStrokingColor
+                if (!c.isPattern) c.toRGB() and 0xFFFFFF else null
+            }.getOrElse {
+                runCatching {
+                    ColorSemantics.rgbFromComponents(graphicsState.nonStrokingColor.components)
+                }.getOrNull()
+            }
+
+            private fun currentStrokeRgb(): Int? = runCatching {
+                val c = graphicsState.strokingColor
+                if (!c.isPattern) c.toRGB() and 0xFFFFFF else null
+            }.getOrElse {
+                runCatching {
+                    ColorSemantics.rgbFromComponents(graphicsState.strokingColor.components)
+                }.getOrNull()
             }
 
             private fun commitPrimitives(isFill: Boolean, isStroke: Boolean) {
-                val ignoreWhiteFill = isFill && !isStroke && isWhiteNonStrokingFill()
+                val fillRgb = if (isFill) currentFillRgb() else null
+                val strokeRgb = if (isStroke) currentStrokeRgb() else null
+                val shaded = isFill && ColorSemantics.isVisibleShadedFill(fillRgb)
+                val ignoreWhiteFill = isFill && !isStroke && ColorSemantics.isWhiteRgb(fillRgb)
+
                 if (!ignoreWhiteFill) {
                     for (r in pendingRects) {
                         val w = r[2] - r[0]
@@ -147,17 +191,15 @@ object PdfVectorGeometryExtractor {
                                     y1 = r[1],
                                     x2 = r[2],
                                     y2 = r[3],
-                                    isShaded = isFill && !isStroke,
+                                    isShaded = shaded,
+                                    fillColorRgb = fillRgb,
+                                    strokeColorRgb = strokeRgb,
                                 )
                             }
                         }
                     }
 
-                    // Commit explicit horizontal/vertical line segments and rounded-box paths
-                    val segMinX = pendingSegs.minOfOrNull { minOf(it[0], it[2]) } ?: 0f
-                    val segMaxX = pendingSegs.maxOfOrNull { maxOf(it[0], it[2]) } ?: 0f
-                    val segMinY = pendingSegs.minOfOrNull { minOf(it[1], it[3]) } ?: 0f
-                    val segMaxY = pendingSegs.maxOfOrNull { maxOf(it[1], it[3]) } ?: 0f
+                    // Commit explicit horizontal/vertical line segments
                     for (s in pendingSegs) {
                         val dx = abs(s[2] - s[0])
                         val dy = abs(s[3] - s[1])
@@ -167,23 +209,29 @@ object PdfVectorGeometryExtractor {
                             vLines += TinyCvTableDetector.VLine((s[0] + s[2]) / 2f, minOf(s[1], s[3]), maxOf(s[1], s[3]))
                         }
                     }
-                    // If a closed multi-segment path forms a single rounded rectangle/card, capture it directly
-                    if (pendingSegs.size in 4..12) {
-                        val bw = segMaxX - segMinX
-                        val bh = segMaxY - segMinY
-                        if (bw in 32f..(pageW * 0.94f) && bh in 14f..(pageH * 0.85f)) {
+
+                    // Capture rounded-corner rectangles, tinted pill badges, and header banners built from lines + curveTo
+                    if (pathOpCount in 4..20 && pathMinX.isFinite() && pathMaxX.isFinite() &&
+                        pathMinY.isFinite() && pathMaxY.isFinite()
+                    ) {
+                        val bw = pathMaxX - pathMinX
+                        val bh = pathMaxY - pathMinY
+                        if (bw in 32f..(pageW * 0.96f) && bh in 14f..(pageH * 0.85f)) {
                             rects += TinyCvTableDetector.RawRect(
-                                x1 = segMinX,
-                                y1 = segMinY,
-                                x2 = segMaxX,
-                                y2 = segMaxY,
-                                isShaded = isFill && !isStroke,
+                                x1 = pathMinX,
+                                y1 = pathMinY,
+                                x2 = pathMaxX,
+                                y2 = pathMaxY,
+                                isShaded = shaded,
+                                fillColorRgb = fillRgb,
+                                strokeColorRgb = strokeRgb,
                             )
                         }
                     }
                 }
                 pendingSegs.clear()
                 pendingRects.clear()
+                resetPathBounds()
             }
         }
 

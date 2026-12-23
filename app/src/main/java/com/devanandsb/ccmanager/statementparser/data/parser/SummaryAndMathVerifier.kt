@@ -41,7 +41,7 @@ class SummaryAndMathVerifier {
         val searchBlob = if (page1Text.isNotBlank()) page1Text else rawText
 
         val bankName = detectBankName(rawText)
-        val last4 = extractLast4(searchBlob)
+        val last4 = extractLast4(searchBlob) ?: extractLast4(rawText)
         val formula = extractFormulaSummary(nonIllusPage1Rows)
         val proseMin = extractPaymentProseMin(nonIllusPage1Rows)
 
@@ -119,7 +119,7 @@ class SummaryAndMathVerifier {
                     if (t.value.compareTo(l.value) == 0 && l.value >= BigDecimal("10000") && totalPool.size > 1) score -= 45
                     if (availableCredit != null && availableCredit > BigDecimal.ZERO && t.value.compareTo(availableCredit) == 0 && l.value > availableCredit && totalPool.size > 1) score -= 40
                     if (t.value > BigDecimal.ZERO && l.value < t.value) score -= 35
-                    if (availableCredit != null && availableCredit > BigDecimal.ZERO && l.value < availableCredit) score -= 35
+                    if (availableCredit != null && availableCredit > BigDecimal.ZERO && l.value < availableCredit && availableCredit <= l.value.multiply(BigDecimal(3))) score -= 35
                     if (availableCredit != null && t.value >= BigDecimal.ZERO) {
                         val expected = availableCredit + t.value
                         if ((l.value - expected).abs() <= BigDecimal("5.00")) {
@@ -162,6 +162,8 @@ class SummaryAndMathVerifier {
                 BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP)
             } else null
 
+        val repairedAvailableCredit = sanitizeOcrAvailableCredit(availableCredit, creditLimit, totalAmountDue)
+
         val currentPurchases = formula?.purchases
             ?: findAmountCandidatesNearLabel(fusedPage1Rows, PURCHASES_LABELS).firstOrNull()?.abs()
             ?: findRegexAmount(searchBlob, PURCHASES_LABELS)?.abs()
@@ -176,9 +178,38 @@ class SummaryAndMathVerifier {
             openingBalance = openingBalance,
             currentPurchases = currentPurchases,
             creditLimit = creditLimit,
-            availableCredit = availableCredit,
+            availableCredit = repairedAvailableCredit,
             statementPeriod = statementPeriod,
         )
+    }
+
+    /**
+     * Repairs OCR leading-rupee-symbol misreads on Available Credit (e.g. `₹1,38,400.74` -> `81,38,400.74`)
+     * strictly using the accounting invariant `0 <= availableCredit <= creditLimit`.
+     */
+    private fun sanitizeOcrAvailableCredit(
+        availableCredit: BigDecimal?,
+        creditLimit: BigDecimal?,
+        totalAmountDue: BigDecimal?,
+    ): BigDecimal? {
+        if (availableCredit == null || creditLimit == null || creditLimit <= BigDecimal.ZERO) {
+            return availableCredit
+        }
+        if (availableCredit <= creditLimit) return availableCredit
+        val plain = availableCredit.toPlainString()
+        if (plain.length < 4 || plain[0] !in charArrayOf('8', '7', '3', '2', '5')) {
+            return availableCredit
+        }
+        val stripped = plain.substring(1).toBigDecimalOrNull() ?: return availableCredit
+        if (stripped < BigDecimal.ZERO || stripped > creditLimit) return availableCredit
+        val expected = totalAmountDue?.let { (creditLimit - it).max(BigDecimal.ZERO) }
+        return if (expected != null && (stripped - expected).abs() <= BigDecimal("5.00")) {
+            stripped
+        } else if (expected == null) {
+            stripped
+        } else {
+            availableCredit
+        }
     }
 
     private data class ScoredAmount(val value: BigDecimal, val score: Int)
@@ -631,7 +662,19 @@ class SummaryAndMathVerifier {
                 val low = GlobalStatementOntology.normalizeLabel(block.text)
                 if (low.contains("=") || low.length > 82 || PROSE_MARKERS.any { low.contains(it) }) continue
                 if (!allowLimitLabels && BLACKLISTED_SUMMARY_LABELS.any { low.contains(it) }) continue
-                if (rejectLimitTraps && GlobalStatementOntology.isCreditLimitTrapText(rawLow)) continue
+                // Handle OCR merging two adjacent summary headers into one block
+                // (e.g. "Credit Limit (Including cash) Available Credit (Including cash)").
+                val mergedCreditLimitPrefix = rejectLimitTraps &&
+                    (low.startsWith("credit limit") || low.startsWith("total credit limit")) &&
+                    low.contains("available credit") &&
+                    low.indexOf("available credit") > 12
+                if (rejectLimitTraps && !mergedCreditLimitPrefix && GlobalStatementOntology.isCreditLimitTrapText(rawLow)) continue
+
+                val effectiveBlock = if (mergedCreditLimitPrefix) {
+                    block.copy(width = (block.width * 0.48f).toInt().coerceAtLeast(30))
+                } else {
+                    block
+                }
 
                 val matchedLabel = sortedLabels.firstOrNull { lab ->
                     val idx = low.indexOf(lab)
@@ -648,20 +691,22 @@ class SummaryAndMathVerifier {
                 } ?: continue
 
                 // 1. Inline in same block after label (safe against leading footnotes & `(₹)` / `(INR)` hints)
-                val afterLabel = stripFollowingLabel(GlobalStatementOntology.sliceAfterLabel(block.text, matchedLabel))
-                parseAllAmountsInText(afterLabel, allowWholeRupee = true).firstOrNull()?.let {
-                    results += ScoredAmount(it, scoreFor(matchedLabel, rawLow, sameBox = block.boxId != null))
-                    continue
+                val afterLabel = stripFollowingLabel(GlobalStatementOntology.sliceAfterLabel(effectiveBlock.text, matchedLabel))
+                if (!mergedCreditLimitPrefix) {
+                    parseAllAmountsInText(afterLabel, allowWholeRupee = true).firstOrNull()?.let {
+                        results += ScoredAmount(it, scoreFor(matchedLabel, rawLow, sameBox = effectiveBlock.boxId != null))
+                        continue
+                    }
                 }
 
                 // 2. Same-box isolation: when label sits inside a CV/vector box, search strictly inside that box first.
-                val boxHit = if (block.boxId != null) {
-                    if (rowLabelsCount >= 2) {
-                        findBelowInVerticalCone(rows, rowIdx, row, colIdx, block, allowLimitLabels, requireSameBox = true)
-                            ?: findRightSiblingAmount(rows, rowIdx, row, colIdx, block, allowLimitLabels, requireSameBox = true)
+                val boxHit = if (effectiveBlock.boxId != null) {
+                    if (rowLabelsCount >= 2 || mergedCreditLimitPrefix) {
+                        findBelowInVerticalCone(rows, rowIdx, row, colIdx, effectiveBlock, allowLimitLabels, requireSameBox = true)
+                            ?: findRightSiblingAmount(rows, rowIdx, row, colIdx, effectiveBlock, allowLimitLabels, requireSameBox = true)
                     } else {
-                        findRightSiblingAmount(rows, rowIdx, row, colIdx, block, allowLimitLabels, requireSameBox = true)
-                            ?: findBelowInVerticalCone(rows, rowIdx, row, colIdx, block, allowLimitLabels, requireSameBox = true)
+                        findRightSiblingAmount(rows, rowIdx, row, colIdx, effectiveBlock, allowLimitLabels, requireSameBox = true)
+                            ?: findBelowInVerticalCone(rows, rowIdx, row, colIdx, effectiveBlock, allowLimitLabels, requireSameBox = true)
                     }
                 } else null
                 if (boxHit != null) {
@@ -670,12 +715,12 @@ class SummaryAndMathVerifier {
                 }
 
                 // Multi-header row -> check strict vertical cone BEFORE right sibling!
-                val fallbackHit = if (rowLabelsCount >= 2) {
-                    findBelowInVerticalCone(rows, rowIdx, row, colIdx, block, allowLimitLabels, requireSameBox = false)
-                        ?: findRightSiblingAmount(rows, rowIdx, row, colIdx, block, allowLimitLabels, requireSameBox = false)
+                val fallbackHit = if (rowLabelsCount >= 2 || mergedCreditLimitPrefix) {
+                    findBelowInVerticalCone(rows, rowIdx, row, colIdx, effectiveBlock, allowLimitLabels, requireSameBox = false)
+                        ?: findRightSiblingAmount(rows, rowIdx, row, colIdx, effectiveBlock, allowLimitLabels, requireSameBox = false)
                 } else {
-                    findRightSiblingAmount(rows, rowIdx, row, colIdx, block, allowLimitLabels, requireSameBox = false)
-                        ?: findBelowInVerticalCone(rows, rowIdx, row, colIdx, block, allowLimitLabels, requireSameBox = false)
+                    findRightSiblingAmount(rows, rowIdx, row, colIdx, effectiveBlock, allowLimitLabels, requireSameBox = false)
+                        ?: findBelowInVerticalCone(rows, rowIdx, row, colIdx, effectiveBlock, allowLimitLabels, requireSameBox = false)
                 }
                 if (fallbackHit != null) {
                     results += ScoredAmount(fallbackHit, scoreFor(matchedLabel, rawLow, sameBox = false))
@@ -1194,6 +1239,7 @@ class SummaryAndMathVerifier {
             "American Express" to listOf("american express", "amex"),
             "HSBC" to listOf("hsbc"),
             "Standard Chartered" to listOf("standard chartered"),
+            "CSB Bank" to listOf("csb bank", "csb edge", "edge csb", "jupiter edge", "jupiter"),
             "Slice" to listOf("slice", "quadrangle", "slice pay"),
             "OneCard" to listOf("onecard", "one card", "fpl technologies"),
             "Citibank" to listOf("citibank", "citi credit"),

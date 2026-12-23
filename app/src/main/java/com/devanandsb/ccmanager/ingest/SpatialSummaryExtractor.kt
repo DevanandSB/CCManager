@@ -1,5 +1,6 @@
 package com.devanandsb.ccmanager.ingest
 
+import com.devanandsb.ccmanager.statementparser.domain.model.ColorSemantics
 import com.devanandsb.ccmanager.statementparser.domain.model.CvTableGrid
 import com.devanandsb.ccmanager.statementparser.domain.model.RegionBox
 import java.time.LocalDate
@@ -14,6 +15,10 @@ data class TextSpan(
     val text: String,
     val boxId: Int? = null,
     val height: Float = 0f,
+    val textColorRgb: Int? = null,
+    val bgColorRgb: Int? = null,
+    val isBold: Boolean = false,
+    val fontSizePt: Float = 0f,
 )
 
 /** All positioned text spans and CV/vector layout regions for a single PDF page. */
@@ -35,9 +40,15 @@ data class GlyphBox(
     val spaceWidth: Float,
     val text: String,
     val height: Float = 0f,
+    val textColorRgb: Int? = null,
+    val isBold: Boolean = false,
+    val fontSizePt: Float = 0f,
 )
 
 object PageLayoutBuilder {
+    private val DECIMAL_TAIL_ONLY_RX = Regex("^\\.\\d{1,2}$")
+    private val INT_AMOUNT_TAIL_RX = Regex("^[+\\-−–]?\\s*(?:[₹$`€£]|Rs\\.?|INR)?\\s*\\d[\\d,]*$", RegexOption.IGNORE_CASE)
+
     fun buildSpans(pageNo: Int, glyphs: List<GlyphBox>): List<TextSpan> {
         if (glyphs.isEmpty()) return emptyList()
         val sorted = glyphs.sortedWith(compareBy<GlyphBox> { it.y }.thenBy { it.x })
@@ -86,6 +97,9 @@ object PageLayoutBuilder {
                 val endX = seg.maxOf { it.endX }
                 val tb = StringBuilder()
                 var prevEnd = seg.first().x
+                var segColor: Int? = null
+                var segBold = false
+                var segFontSize = 0f
                 for ((idx, g) in seg.withIndex()) {
                     if (idx > 0) {
                         val gap = g.x - prevEnd
@@ -95,25 +109,77 @@ object PageLayoutBuilder {
                         }
                     }
                     tb.append(g.text)
+                    segColor = ColorSemantics.mergeAmountTextColor(segColor, g.textColorRgb)
+                    if (g.isBold) segBold = true
+                    if (g.fontSizePt > segFontSize) segFontSize = g.fontSizePt
                     prevEnd = g.endX
                 }
                 val clean = Text.collapseFauxBold(
                     tb.toString().replace('\u00A0', ' ').replace(Regex("[ \t]+"), " ").trim(),
                 )
-                val segHeight = seg.map { it.height }.filter { it > 0f }.maxOrNull() ?: 0f
+                val segHeight = seg.map { it.height }.filter { it > 0f }.maxOrNull() ?: segFontSize
                 if (clean.isNotEmpty()) {
-                    rowSpans += TextSpan(pageNo, startX, endX, rowY, clean, height = segHeight)
+                    rowSpans += TextSpan(
+                        page = pageNo,
+                        x = startX,
+                        endX = endX,
+                        y = rowY,
+                        text = clean,
+                        height = segHeight,
+                        textColorRgb = segColor,
+                        isBold = segBold,
+                        fontSizePt = segFontSize,
+                    )
                 }
             }
             spans += mergeAtomicAmountSpans(rowSpans)
         }
-        return spans
+        return mergeSubscriptDecimalSpans(spans)
+    }
+
+    /**
+     * Merges lowered smaller-font decimal tails (e.g. fintech hero amounts like `₹4,952` at 18pt
+     * followed immediately by `.00` at 12pt shifted 3..8pt lower in baseline Y).
+     */
+    private fun mergeSubscriptDecimalSpans(spans: List<TextSpan>): List<TextSpan> {
+        if (spans.size < 2) return spans
+        val consumed = BooleanArray(spans.size)
+        val out = ArrayList<TextSpan>(spans.size)
+        for (i in spans.indices) {
+            if (consumed[i]) continue
+            var cur = spans[i]
+            val ct = cur.text.trim()
+            if (INT_AMOUNT_TAIL_RX.matches(ct)) {
+                for (j in (i + 1) until spans.size) {
+                    if (consumed[j]) continue
+                    val cand = spans[j]
+                    val dy = cand.y - cur.y
+                    if (dy > 9f) break
+                    if (dy < 1.5f) continue
+                    val nt = cand.text.trim()
+                    val gap = cand.x - cur.endX
+                    val smallerFont = cur.fontSizePt <= 0f || cand.fontSizePt <= 0f || cand.fontSizePt <= cur.fontSizePt * 0.92f
+                    if (DECIMAL_TAIL_ONLY_RX.matches(nt) && gap in -3f..8f && smallerFont) {
+                        cur = cur.copy(
+                            endX = maxOf(cur.endX, cand.endX),
+                            text = "$ct$nt",
+                            textColorRgb = ColorSemantics.mergeAmountTextColor(cur.textColorRgb, cand.textColorRgb),
+                        )
+                        consumed[j] = true
+                        break
+                    }
+                }
+            }
+            out += cur
+        }
+        return out
     }
 
     /**
      * Reassembles currency prefixes (`₹`, `Rs.`, `INR`, `` ` ``, `-`), split decimal fragments (`.00`),
      * and trailing `CR`/`DR`/`C`/`D` flags that PDF kerning/alignment split into separate sibling spans.
      * Prevents e.g. `12,345.00` + `CR` from losing its credit sign and becoming `+12,345.00`.
+     * Preserves semantic credit-green text color when e.g. `₹` is green and the digits are black (slice).
      */
     fun mergeAtomicAmountSpans(rowSpans: List<TextSpan>): List<TextSpan> {
         if (rowSpans.size < 2) return rowSpans
@@ -149,6 +215,10 @@ object PageLayoutBuilder {
                         text = "$ct$sep$nt",
                         boxId = cur.boxId ?: next.boxId,
                         height = maxOf(cur.height, next.height),
+                        textColorRgb = ColorSemantics.mergeAmountTextColor(cur.textColorRgb, next.textColorRgb),
+                        bgColorRgb = cur.bgColorRgb ?: next.bgColorRgb,
+                        isBold = cur.isBold || next.isBold,
+                        fontSizePt = maxOf(cur.fontSizePt, next.fontSizePt),
                     )
                     i++
                 } else {

@@ -554,7 +554,9 @@ class MlKitOcrFallbackExtractor(
                     val pageText = vectorTextByPage[pageGeo.page].orEmpty().joinToString(" ") { it.text }
                     val isSparseImage = pageGeo.hasEmbeddedImages && pageText.length < HYBRID_PAGE_VECTOR_TEXT_LIMIT
                     val isGarbled = isTextGarbled(pageText)
-                    isSparseImage || isGarbled || (pageGeo.page == 1 && !pageText.any { it.isDigit() })
+                    val p1HasDigits = pageText.any { it.isDigit() }
+                    val p1MissingLabels = pageGeo.page == 1 && hasMissingBillingLabels(pageText, p1HasDigits)
+                    isSparseImage || isGarbled || (pageGeo.page == 1 && (!p1HasDigits || p1MissingLabels))
                 }
                 .map { it.page }
                 .toSet()
@@ -659,6 +661,36 @@ class MlKitOcrFallbackExtractor(
             return false
         }
 
+        private val BILLING_LABEL_KEYWORDS = listOf(
+            "total", "minimum", "min.", "due", "limit", "balance", "summary",
+            "statement", "payment", "previous", "opening", "bill", "spends",
+            "purchases", "credits", "repayment", "available", "card",
+        )
+
+        private val AMOUNT_OR_DATE_HINT_RX = Regex(
+            "(?:rs\\.?|inr|₹|`|\\$|€|£)\\s*\\d|\\d{1,3}(?:,\\d{2,3})+(?:\\.\\d{1,2})?|\\d+\\.\\d{2}|\\b\\d{1,2}[/-]\\d{1,2}[/-]\\d{2,4}\\b|\\b\\d{1,2}\\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)",
+            RegexOption.IGNORE_CASE,
+        )
+
+        /**
+         * Generic, bank-agnostic detector for PDFs whose billing labels (e.g., "Total Amount Due",
+         * "Payment Due Date", "Credit Limit", "Previous Balance") were converted into vector Bezier
+         * outline curves or embedded images while numeric values remained plain PDF text (e.g. CSB Jupiter).
+         */
+        fun hasMissingBillingLabels(
+            page1Text: String,
+            page1HasAmountsOrDates: Boolean = true,
+        ): Boolean {
+            if (!page1HasAmountsOrDates || page1Text.isBlank()) return false
+            val low = page1Text.lowercase()
+            val valueHits = AMOUNT_OR_DATE_HINT_RX.findAll(page1Text).count()
+            if (valueHits < 2) return false
+            val distinctKeywords = BILLING_LABEL_KEYWORDS.count { kw ->
+                Regex("(^|[^a-z])${Regex.escape(kw)}([^a-z]|$)").containsMatchIn(low)
+            }
+            return distinctKeywords < 2
+        }
+
         /**
          * Determines whether PDFBox vector text should trigger ML Kit offline OCR fallback.
          */
@@ -666,11 +698,14 @@ class MlKitOcrFallbackExtractor(
             rawText: String,
             blockCount: Int,
             page1HasAmountsOrDates: Boolean = true,
+            page1Text: String = "",
         ): Boolean {
             if (blockCount == 0 || rawText.isBlank()) return true
             if (rawText.count { it.isLetterOrDigit() } < 120) return true
             if (!page1HasAmountsOrDates) return true
-            return isTextGarbled(rawText)
+            if (isTextGarbled(rawText)) return true
+            if (page1Text.isNotBlank() && hasMissingBillingLabels(page1Text, page1HasAmountsOrDates)) return true
+            return false
         }
 
         fun toPageLayouts(output: PdfExtractionOutput.Blocks): List<PageLayout> {
@@ -687,12 +722,16 @@ class MlKitOcrFallbackExtractor(
                         text = b.text,
                         boxId = b.boxId,
                         height = b.height.toFloat(),
+                        textColorRgb = b.textColorRgb,
+                        bgColorRgb = b.bgColorRgb,
+                        isBold = b.isBold,
+                        fontSizePt = b.fontSizePt,
                     )
                 }
                 PageLayout(
                     page = pageNo,
-                    width = 595f,
-                    height = 842f,
+                    width = geo?.pageWidthPts?.takeIf { it > 50f } ?: 595f,
+                    height = geo?.pageHeightPts?.takeIf { it > 50f } ?: 842f,
                     spans = spans,
                     boxes = geo?.boxes.orEmpty(),
                     tables = geo?.tables.orEmpty(),
@@ -708,8 +747,8 @@ class MlKitOcrFallbackExtractor(
         internal fun normalizeOcrChunk(raw: String): String {
             var s = raw.replace('\u00A0', ' ').replace(Regex("[ \t]+"), " ").trim()
             if (s.isEmpty()) return s
-            // Fix '?' misrecognized for '₹' before digits (e.g., "?1,250.50" -> "₹1,250.50")
-            s = s.replace(Regex("(^|\\s)\\?(?=\\s*\\d)"), "$1₹")
+            // Fix common OCR misreads for '₹' before digits (e.g., "?1,250.50", "{ 1,599.26", "}400.00" -> "₹...")
+            s = s.replace(Regex("(^|\\s)[?{}|~§](?=\\s*\\d)"), "$1₹")
             // Collapse spaces between currency symbol and digits (e.g., "₹ 950.00" -> "₹950.00")
             s = s.replace(Regex("([₹$€£])\\s+(?=\\d)"), "$1")
             // Normalize Unicode minus dashes in numeric contexts

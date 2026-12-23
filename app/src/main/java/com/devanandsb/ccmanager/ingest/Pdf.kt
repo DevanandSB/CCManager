@@ -5,7 +5,14 @@ import com.devanandsb.ccmanager.statementparser.data.cv.PdfVectorGeometryExtract
 import com.devanandsb.ccmanager.statementparser.data.cv.TinyCvTableDetector
 import com.devanandsb.ccmanager.statementparser.data.extractor.MlKitOcrFallbackExtractor
 import com.devanandsb.ccmanager.statementparser.data.extractor.PdfExtractionOutput
+import com.devanandsb.ccmanager.statementparser.domain.model.ColorSemantics
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
+import com.tom_roush.pdfbox.contentstream.operator.color.SetNonStrokingColor
+import com.tom_roush.pdfbox.contentstream.operator.color.SetNonStrokingColorN
+import com.tom_roush.pdfbox.contentstream.operator.color.SetNonStrokingColorSpace
+import com.tom_roush.pdfbox.contentstream.operator.color.SetNonStrokingDeviceCMYKColor
+import com.tom_roush.pdfbox.contentstream.operator.color.SetNonStrokingDeviceGrayColor
+import com.tom_roush.pdfbox.contentstream.operator.color.SetNonStrokingDeviceRGBColor
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.PDPage
 import com.tom_roush.pdfbox.pdmodel.encryption.InvalidPasswordException
@@ -43,6 +50,14 @@ object Pdf {
 
                         init {
                             sortByPosition = true
+                            // PDFTextStripper does not register color operators by default;
+                            // without these, graphicsState.nonStrokingColor stays black (#000000).
+                            addOperator(SetNonStrokingColorSpace())
+                            addOperator(SetNonStrokingColor())
+                            addOperator(SetNonStrokingColorN())
+                            addOperator(SetNonStrokingDeviceGrayColor())
+                            addOperator(SetNonStrokingDeviceRGBColor())
+                            addOperator(SetNonStrokingDeviceCMYKColor())
                         }
 
                         override fun startPage(page: PDPage) {
@@ -59,7 +74,32 @@ object Pdf {
                             val y = text.yDirAdj
                             val sw = text.widthOfSpace.takeIf { it > 0f } ?: 3.5f
                             val h = text.heightDir.takeIf { it > 0f } ?: 0f
-                            pageGlyphs.add(GlyphBox(x, x + w, y, sw, ch, h))
+                            val fontSizePt = text.fontSizeInPt.takeIf { it > 0f } ?: h
+                            val colorRgb = runCatching {
+                                val c = graphicsState.nonStrokingColor
+                                if (!c.isPattern) c.toRGB() and 0xFFFFFF else null
+                            }.getOrElse {
+                                runCatching {
+                                    ColorSemantics.rgbFromComponents(graphicsState.nonStrokingColor.components)
+                                }.getOrNull()
+                            }
+                            val isBold = runCatching {
+                                ColorSemantics.isBoldFontName(text.font?.name) ||
+                                    (text.font?.fontDescriptor?.fontWeight ?: 0f) >= 600f
+                            }.getOrDefault(false)
+                            pageGlyphs.add(
+                                GlyphBox(
+                                    x = x,
+                                    endX = x + w,
+                                    y = y,
+                                    spaceWidth = sw,
+                                    text = ch,
+                                    height = h,
+                                    textColorRgb = colorRgb,
+                                    isBold = isBold,
+                                    fontSizePt = fontSizePt,
+                                ),
+                            )
                         }
 
                         override fun endPage(page: PDPage) {
@@ -73,13 +113,18 @@ object Pdf {
                             val geo = PdfVectorGeometryExtractor.extractPageGeometry(page, currentPageNo)
                             val rawSpans = PageLayoutBuilder.buildSpans(currentPageNo, pageGlyphs)
                             val taggedSpans = TinyCvTableDetector.assignSpansToBoxes(rawSpans, geo.boxes)
+                            val enrichedTables = geo.tables.map { table ->
+                                if (table.hasRuledLines && table.columnBounds.isEmpty()) {
+                                    TinyCvTableDetector.inferColumnsFromSpans(table, taggedSpans)
+                                } else table
+                            }
                             pages += PageLayout(
                                 page = currentPageNo,
                                 width = pageW,
                                 height = pageH,
                                 spans = taggedSpans,
                                 boxes = geo.boxes,
-                                tables = geo.tables,
+                                tables = enrichedTables,
                                 hasEmbeddedImages = geo.hasEmbeddedImages,
                             )
                         }
@@ -116,20 +161,40 @@ object Pdf {
         if (vectorResult !is Result.Text) return vectorResult
 
         val p1 = vectorResult.pages.firstOrNull { it.page == 1 } ?: vectorResult.pages.firstOrNull()
+        val p1Text = p1?.spans?.joinToString(" ") { it.text }.orEmpty()
         val p1HasData = p1 != null && p1.spans.any { s ->
             s.text.any(Char::isDigit) &&
                 (Text.signedHeaderAmounts(s.text).isNotEmpty() || Text.dateTokens(s.text).isNotEmpty())
         }
+        val p1MissingLabels = p1 != null && MlKitOcrFallbackExtractor.hasMissingBillingLabels(p1Text, p1HasData)
+        val garbledPages = vectorResult.pages.asSequence()
+            .filter { page ->
+                val txt = page.spans.joinToString(" ") { it.text }
+                MlKitOcrFallbackExtractor.isTextGarbled(txt)
+            }
+            .map { it.page }
+            .toSet()
+
         val spanCount = vectorResult.pages.sumOf { it.spans.size }
-        val fullOcrNeeded = MlKitOcrFallbackExtractor.needsOcrFallback(vectorResult.text, spanCount, p1HasData)
+        val baseFullOcrNeeded = spanCount == 0 ||
+            vectorResult.text.count { it.isLetterOrDigit() } < 120 ||
+            (!p1HasData && garbledPages.isEmpty())
         val hybridImagePages = detectHybridImagePagesWithoutText(vectorResult.pages, p1HasData)
-        val hasHybridImagePages = hybridImagePages.isNotEmpty()
-        if (!fullOcrNeeded && !hasHybridImagePages) {
+        val targetedSet = buildSet {
+            addAll(hybridImagePages)
+            addAll(garbledPages)
+            if (p1MissingLabels) add(1)
+        }
+        val fullOcrNeeded = baseFullOcrNeeded ||
+            (targetedSet.size >= vectorResult.pages.size && vectorResult.pages.isNotEmpty()) ||
+            (garbledPages.isEmpty() && MlKitOcrFallbackExtractor.isTextGarbled(vectorResult.text))
+
+        if (!fullOcrNeeded && targetedSet.isEmpty()) {
             return vectorResult
         }
 
-        // Only rasterize the exact pages that need OCR on hybrid PDFs (saves huge RAM & CPU on 2GB devices).
-        val targetedPages = if (!fullOcrNeeded) hybridImagePages else null
+        // Only rasterize the exact pages that need OCR on hybrid/garbled/vector-outline PDFs (fast & 2GB-RAM safe).
+        val targetedPages = if (!fullOcrNeeded) targetedSet else null
         val ocrOut = MlKitOcrFallbackExtractor(context.applicationContext)
             .extractFromBytes(
                 bytes = bytes,
@@ -141,10 +206,10 @@ object Pdf {
             is PdfExtractionOutput.Blocks -> {
                 val vecAlnum = vectorResult.text.count { it.isLetterOrDigit() }
                 val ocrAlnum = ocrOut.rawText.count { it.isLetterOrDigit() }
-                if (ocrOut.blocks.isNotEmpty() && (targetedPages != null || ocrAlnum > vecAlnum || !p1HasData || MlKitOcrFallbackExtractor.isTextGarbled(vectorResult.text))) {
+                if (ocrOut.blocks.isNotEmpty() && (targetedPages != null || ocrAlnum > vecAlnum || !p1HasData || p1MissingLabels || MlKitOcrFallbackExtractor.isTextGarbled(vectorResult.text))) {
                     val ocrPages = MlKitOcrFallbackExtractor.toPageLayouts(ocrOut)
                     if (targetedPages != null) {
-                        mergeHybridOcrPages(vectorResult, ocrOut, ocrPages, targetedPages)
+                        mergeHybridOcrPages(vectorResult, ocrPages, targetedPages)
                     } else {
                         Result.Text(ocrOut.rawText, ocrPages)
                     }
@@ -174,32 +239,43 @@ object Pdf {
 
     private fun mergeHybridOcrPages(
         vectorResult: Result.Text,
-        ocrOut: PdfExtractionOutput.Blocks,
         ocrPages: List<PageLayout>,
         hybridImagePages: Set<Int>,
     ): Result.Text {
         val ocrByPage = ocrPages.associateBy { it.page }
+        val replacedActually = mutableSetOf<Int>()
         val mergedPages = vectorResult.pages.map { vectorPage ->
             val ocrPage = ocrByPage[vectorPage.page]
             if (vectorPage.page in hybridImagePages && ocrPage != null && ocrPage.spans.isNotEmpty()) {
-                ocrPage.copy(hasEmbeddedImages = true)
+                replacedActually += vectorPage.page
+                ocrPage.copy(hasEmbeddedImages = vectorPage.hasEmbeddedImages)
             } else {
                 vectorPage
             }
         }
-        val recoveredText = ocrOut.blocks
-            .filter { it.page in hybridImagePages }
-            .groupBy { it.page }
-            .toSortedMap()
-            .values
-            .flatten()
-            .joinToString("\n") { it.text }
-        val combinedText = if (recoveredText.isBlank()) {
-            vectorResult.text
-        } else {
-            "${vectorResult.text.trimEnd()}\n$recoveredText"
-        }
+        if (replacedActually.isEmpty()) return vectorResult
+        // Rebuild full text from merged pages so replaced garbled/label-less vector pages never linger in rawText.
+        val combinedText = buildTextFromPages(mergedPages)
         return Result.Text(combinedText, mergedPages)
+    }
+
+    private fun buildTextFromPages(pages: List<PageLayout>): String = buildString {
+        for (page in pages.sortedBy { it.page }) {
+            val rows = page.spans.sortedWith(compareBy<TextSpan> { it.y }.thenBy { it.x })
+                .fold(mutableListOf<MutableList<TextSpan>>()) { acc, span ->
+                    val last = acc.lastOrNull()
+                    if (last != null && kotlin.math.abs(last[0].y - span.y) <= 4.5f) {
+                        last += span
+                    } else {
+                        acc += mutableListOf(span)
+                    }
+                    acc
+                }
+            for (row in rows) {
+                row.sortBy { it.x }
+                appendLine(row.joinToString(" ") { it.text })
+            }
+        }
     }
 
     /**
@@ -228,7 +304,6 @@ object Pdf {
         val ocrPages = MlKitOcrFallbackExtractor.toPageLayouts(ocrOut)
         return mergeHybridOcrPages(
             vectorResult = Result.Text(baseText, basePages),
-            ocrOut = ocrOut,
             ocrPages = ocrPages,
             hybridImagePages = pagesToOcr,
         )

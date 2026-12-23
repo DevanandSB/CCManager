@@ -276,7 +276,19 @@ open class LabelParser(
         val lines = preprocessTxnLines(rawLines)
         val fields = HeaderFields(lines)
 
-        val periodDates = fields.dates(period, 2, received?.year)
+        val periodDates = fields.dates(period, 2, received?.year).ifEmpty {
+            // Handle unlabeled header date ranges (e.g. CSB Jupiter "07 NOV 2026 - 06 DEC 2026")
+            val rangeRx = Regex(
+                "\\b(\\d{1,2}[/-]\\d{1,2}[/-]\\d{2,4}|\\d{1,2}\\s+[A-Za-z]{3,9}\\s+\\d{4}|[A-Za-z]{3,9}\\s+\\d{1,2},?\\s+\\d{4})\\s*(?:to|[-–])\\s*(\\d{1,2}[/-]\\d{1,2}[/-]\\d{2,4}|\\d{1,2}\\s+[A-Za-z]{3,9}\\s+\\d{4}|[A-Za-z]{3,9}\\s+\\d{1,2},?\\s+\\d{4})\\b",
+                RegexOption.IGNORE_CASE,
+            )
+            lines.take(40).firstNotNullOfOrNull { line ->
+                val m = rangeRx.find(line) ?: return@firstNotNullOfOrNull null
+                val d1 = Text.date(m.groupValues[1], received?.year)
+                val d2 = Text.date(m.groupValues[2], d1?.year ?: received?.year)
+                if (d1 != null && d2 != null && !d1.isAfter(d2)) listOf(d1, d2) else null
+            }.orEmpty()
+        }
         val rawStart = periodDates.getOrNull(0)
         val nonIllusStmt = fields.nonIllustrationDateHits(stmtDate)
         val stmtCandidatesExplicit = (nonIllusStmt + listOfNotNull(periodDates.getOrNull(1)))
@@ -350,7 +362,7 @@ open class LabelParser(
             return false
         }
 
-        val validHits = totalHits.filterNot { isLimitFalsePositive(it.paise) }
+        val validHits = totalHits.filterNot { it.inIllustration || isLimitFalsePositive(it.paise) }
         val candidates = validHits.map { it.paise }.ifEmpty {
             listOfNotNull(summaryTotal, eqTotal)
         }.distinct()
@@ -381,20 +393,17 @@ open class LabelParser(
             }
             ?: eqTotal?.takeUnless(::isLimitFalsePositive)
             ?: totalHits.filterNot { it.inIllustration }.firstOrNull()?.paise
-            ?: totalHits.firstOrNull()?.paise
             ?: eqTotal
 
         val minHits = fields.amountHits(min)
-            .filter { it.paise >= 0L }
+            .filter { it.paise >= 0L && !it.inIllustration }
             .filterNot { isLimitFalsePositive(it.paise) || (available != null && available != pickedTotal && it.paise == available) }
             .sortedWith(
-                compareBy<HeaderFields.AmountHit> { it.inIllustration }
-                    .thenBy { it.nearLimit }
+                compareBy<HeaderFields.AmountHit> { it.nearLimit }
                     .thenByDescending { pickedTotal == null || pickedTotal < 0L || it.paise <= pickedTotal }
                     .thenByDescending { it.explicit },
             )
         val pickedMin = minHits.firstOrNull()?.paise
-            ?: fields.amount(min)?.coerceAtLeast(0L)?.takeUnless(::isLimitFalsePositive)
 
         val dueYear = (finalStmtWithTxns ?: stmtForTxns)?.year ?: fallbackYear
         val explicitDue = fields.nonIllustrationDateHits(due).ifEmpty { fields.dateHits(due) }
@@ -1245,14 +1254,16 @@ object Text {
     private const val AMOUNT_RX = "(?<![\\d,.])(?:(?:\\d{1,3}(?:\\.\\d{3})+,\\d{2}|\\d+,\\d{2})(?![\\d.,])|\\d+(?:,\\d+)*\\.\\d{2}(?!\\d))"
     private const val AMT_ANY_RX = "(?<![\\d,.])(?:(?:\\d{1,3}(?:\\.\\d{3})+,\\d{2}|\\d+,\\d{2})(?![\\d.,])|\\d+(?:,\\d+)*(?:\\.\\d{1,2})?(?!\\d))"
 
+    private const val SERIAL_PREFIX_RX = "\\d{1,3}(?!(?:st|nd|rd|th)?[\\s\\-/.]+(?:$MON)\\b)\\s+"
+
     private val DATE = Regex(DATE_RX, RegexOption.IGNORE_CASE)
     private val AMOUNT = Regex(AMOUNT_RX)
-    private val DATE_START = Regex("^(?:\\d{1,3}\\s+)?($DATE_RX)(?=\\s|$)", RegexOption.IGNORE_CASE)
+    private val DATE_START = Regex("^(?:$SERIAL_PREFIX_RX)?($DATE_RX)(?=\\s|$)", RegexOption.IGNORE_CASE)
 
     fun startsWithDate(line: String): Boolean = DATE_START.containsMatchIn(line)
 
     val DATE_ONLY = Regex(
-        "^(?:\\d{1,3}\\s+)?($DATE_RX)(?:\\s*[|,]?\\s*\\d{1,2}:\\d{2}(?::\\d{2})?(?:\\s*(?:AM|PM))?(?:\\s*IST)?)?$",
+        "^(?:$SERIAL_PREFIX_RX)?($DATE_RX)(?:\\s*[|,]?\\s*\\d{1,2}:\\d{2}(?::\\d{2})?(?:\\s*(?:AM|PM))?(?:\\s*IST)?)?$",
         RegexOption.IGNORE_CASE,
     )
     val AMT_ONLY = Regex(
@@ -1269,7 +1280,7 @@ object Text {
      * Groups: 1 date, 2 leading sign, 3 description, 4 trailing sign, 5 amount, 6 Cr/Dr marker.
      */
     val TXN = Regex(
-        "^(?:\\d{1,3}\\s+|[•●\\-*]\\s+|(?:\\d{4,6}[Xx*•]{4,8}\\d{4}|\\d{4}[ -]?(?:\\d{2}[Xx*•]{2}|[Xx*•]{4})[ -]?[Xx*•]{4}[ -]?\\d{4}|(?:[Xx*•]{2,4}[ -]?){1,3}\\d{4})\\s+|\\|\\s*)?($DATE_RX)(?:\\s*[|,]?\\s*\\d{1,2}:\\d{2}(?::\\d{2})?(?:\\s*(?:AM|PM))?(?:\\s*IST)?)?\\s+(?:$DATE_RX\\s+)?([+-])?\\s*(.+?)\\s+([+-])?\\s*(?:(?:₹|\\$|€|£|Rs\\.?|INR|USD|EUR|GBP|`|[\uE000-\uF8FF]|(?<![A-Za-z])(?-i:C))\\s*($AMT_ANY_RX)\\s*(?:\\(?\\s*(Cr|CR|cr|C|Dr|DR|dr|D)\\.?\\s*\\)?)?|($AMOUNT_RX)(?:\\s*(?:INR|Rs\\.?|₹|USD|EUR|GBP)\\b)?\\s*(?:\\(?\\s*(Cr|CR|cr|C|Dr|DR|dr|D)\\.?\\s*\\)?)?|($AMT_ANY_RX)(?:\\s*(?:INR|Rs\\.?|₹|USD|EUR|GBP)\\b)?\\s*\\(?\\s*(Cr|CR|cr|Dr|DR|dr)\\.?\\s*\\)?)\\.?(?:\\s+[l•●]|\\s+[+-]?\\s*\\d{1,6}(?:\\s*pts?)?)*$",
+        "^(?:$SERIAL_PREFIX_RX|[•●\\-*]\\s+|(?:\\d{4,6}[Xx*•]{4,8}\\d{4}|\\d{4}[ -]?(?:\\d{2}[Xx*•]{2}|[Xx*•]{4})[ -]?[Xx*•]{4}[ -]?\\d{4}|(?:[Xx*•]{2,4}[ -]?){1,3}\\d{4})\\s+|\\|\\s*)?($DATE_RX)(?:\\s*[|,]?\\s*\\d{1,2}:\\d{2}(?::\\d{2})?(?:\\s*(?:AM|PM))?(?:\\s*IST)?)?\\s+(?:$DATE_RX\\s+)?([+-])?\\s*(.+?)\\s+([+-])?\\s*(?:(?:₹|\\$|€|£|Rs\\.?|INR|USD|EUR|GBP|`|[\uE000-\uF8FF]|(?<![A-Za-z])(?-i:C))\\s*($AMT_ANY_RX)\\s*(?:\\(?\\s*(Cr|CR|cr|C|Dr|DR|dr|D)\\.?\\s*\\)?)?|($AMOUNT_RX)(?:\\s*(?:INR|Rs\\.?|₹|USD|EUR|GBP)\\b)?\\s*(?:\\(?\\s*(Cr|CR|cr|C|Dr|DR|dr|D)\\.?\\s*\\)?)?|($AMT_ANY_RX)(?:\\s*(?:INR|Rs\\.?|₹|USD|EUR|GBP)\\b)?\\s*\\(?\\s*(Cr|CR|cr|Dr|DR|dr)\\.?\\s*\\)?)\\.?(?:\\s+[l•●]|\\s+[+-]?\\s*\\d{1,6}(?:\\s*pts?)?)*$",
         RegexOption.IGNORE_CASE,
     )
 
@@ -1665,6 +1676,17 @@ object Text {
                 }
             }
         }
+        // Network transaction section header (e.g. "Rupay Transactions - 6927" on CSB Jupiter Edge+)
+        if (hits.isEmpty()) {
+            val networkTxnRx = Regex(
+                "\\b(?:rupay|visa|mastercard|amex|diners|card)\\s+transactions?\\s*[-–:]\\s*(\\d{4})(?!\\d)",
+                RegexOption.IGNORE_CASE,
+            )
+            for ((idx, line) in rawLines.withIndex()) {
+                val m = networkTxnRx.find(line) ?: continue
+                hits += Hit(2, idx, m.range.first, m.groupValues[1])
+            }
+        }
 
         val bestTier = hits.minOfOrNull { it.tier } ?: return emptyList()
         // Return all non-illustration hits ordered by tier then document order (fallback to illustration only if nothing else exists).
@@ -1772,7 +1794,7 @@ class IciciParser : LabelParser(
         val summaryTotal = if (prevBal != null && purchases != null) prevBal + purchases + cashAdv + finCharges - payments else null
         val txnComputed = (prevBal ?: 0L) + base.debits - base.credits
 
-        val totalHitObjs = fields.amountHits(total)
+        val totalHitObjs = fields.amountHits(total).filterNot { it.inIllustration }
         val equationTotal = Text.summaryEquation(lines)?.second
         fun isCreditLimitFalsePositive(amt: Long): Boolean {
             if (limit != null && limit > 0L && amt == limit) {
@@ -1808,7 +1830,7 @@ class IciciParser : LabelParser(
         val scored = candidates.map { cand ->
             var score = 0
             val bestHit = totalHitObjs.filter { it.paise == cand }
-                .sortedWith(compareBy<HeaderFields.AmountHit> { it.inIllustration }.thenBy { it.nearLimit }.thenByDescending { it.explicit })
+                .sortedWith(compareBy<HeaderFields.AmountHit> { it.nearLimit }.thenByDescending { it.explicit })
                 .firstOrNull()
             if (isCreditLimitFalsePositive(cand)) score -= 30
             if (isCashLimitFalsePositive(cand)) score -= 20
@@ -1818,10 +1840,9 @@ class IciciParser : LabelParser(
             if (limit != null && available != null && available in 1 until limit && abs((limit - available) - cand) <= 100L) score += 5
             if (bestHit != null) {
                 score += when {
-                    !bestHit.inIllustration && !bestHit.nearLimit && bestHit.explicit -> 6
-                    !bestHit.inIllustration && !bestHit.nearLimit -> 4
-                    !bestHit.inIllustration -> 1
-                    else -> -2
+                    !bestHit.nearLimit && bestHit.explicit -> 6
+                    !bestHit.nearLimit -> 4
+                    else -> 1
                 }
             }
             cand to score
@@ -1836,12 +1857,11 @@ class IciciParser : LabelParser(
             ?: if (prevBal != null && base.lines.isNotEmpty() && txnComputed >= 0L && !isCreditLimitFalsePositive(txnComputed)) txnComputed
             else base.totalDuePaise?.takeUnless { isCreditLimitFalsePositive(it) }
 
-        val minHits = fields.amountHits(min).filter { it.paise >= 0L }
+        val minHits = fields.amountHits(min).filter { it.paise >= 0L && !it.inIllustration }
         val resolvedMin = minHits
             .filterNot { isCreditLimitFalsePositive(it.paise) || isCashLimitFalsePositive(it.paise) || (available != null && available != resolvedTotal && it.paise == available) }
             .sortedWith(
-                compareBy<HeaderFields.AmountHit> { it.inIllustration }
-                    .thenByDescending { resolvedTotal != null && it.paise <= kotlin.math.max(0L, resolvedTotal) }
+                compareByDescending<HeaderFields.AmountHit> { resolvedTotal != null && it.paise <= kotlin.math.max(0L, resolvedTotal) }
                     .thenByDescending { it.explicit },
             )
             .firstOrNull()?.paise

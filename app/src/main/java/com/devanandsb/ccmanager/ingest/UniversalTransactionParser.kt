@@ -1,5 +1,6 @@
 package com.devanandsb.ccmanager.ingest
 
+import com.devanandsb.ccmanager.statementparser.domain.model.ColorSemantics
 import com.devanandsb.ccmanager.statementparser.domain.model.CvTableGrid
 import java.time.LocalDate
 import kotlin.math.abs
@@ -41,6 +42,7 @@ object UniversalTransactionParser {
         val plusSign: Boolean,
         val minusSign: Boolean,
         val rowBand: IntRange? = null,
+        val amountIsGreenCredit: Boolean = false,
     )
 
     private val ILLUSTRATION_HEADERS = listOf(
@@ -51,7 +53,8 @@ object UniversalTransactionParser {
     )
 
     private val TABLE_FOOTER_MARKERS = listOf(
-        "end of statement", "end of the statement", "earnings", "important messages",
+        "end of statement", "end of the statement", "end of transactions", "end of iransactions",
+        "earnings", "important messages",
         "important information", "cashback details", "# international spends",
         "gst details", "just so you know", "reward points you have earned",
         "statement summary", "payment summary", "summary of reward points",
@@ -164,6 +167,9 @@ object UniversalTransactionParser {
                 row.hasExplicitCredit != null -> row.hasExplicitCredit
                 row.plusSign -> true
                 row.minusSign && (minusMeansCredit || !anyPlus) -> true
+                row.amountIsGreenCredit &&
+                    !(lower.contains("cashback") && lower.contains("reversal")) &&
+                    !(lower.contains("payment") && lower.contains("reversal")) -> true
                 !anyDrCr && !anySign ->
                     !(lower.contains("cashback") && lower.contains("reversal")) &&
                         !(lower.contains("payment") && lower.contains("reversal")) &&
@@ -268,25 +274,20 @@ object UniversalTransactionParser {
     private fun detectHeaderOnRow(row: List<TextSpan>): List<ColumnSpec>? {
         val joined = row.joinToString(" ") { it.text }.lowercase()
         if (joined.contains("previous balance") && joined.contains("=")) return null
-        val hasDateHeader = row.any { s ->
-            val l = s.text.lowercase()
-            l == "date" || l.startsWith("txn date") || l.startsWith("txn. date") ||
+        fun isDateHeader(raw: String): Boolean {
+            val l = raw.lowercase().trim().trimEnd('*', '†', '‡', '1', '2', '3', ':').trim()
+            return l == "date" || l.startsWith("txn date") || l.startsWith("txn. date") ||
                 l.startsWith("tran date") || l.startsWith("transaction date") ||
                 l.startsWith("posting date") || l.startsWith("post date") || l.startsWith("value date")
         }
+        val dateSpan = row.firstOrNull { isDateHeader(it.text) } ?: return null
         val hasDescOrAmt = joined.contains("transaction") || joined.contains("description") ||
             joined.contains("particulars") || joined.contains("narration") ||
             joined.contains("merchant") || joined.contains("amount") ||
             joined.contains("debit") || joined.contains("amt")
-        if (!hasDateHeader || !hasDescOrAmt) return null
+        if (!hasDescOrAmt) return null
 
         // Exclude sidebars sitting on the same Y as header (e.g. "SPENDS OVERVIEW" at X=89 while "Date" is at X=207)
-        val dateSpan = row.first { s ->
-            val l = s.text.lowercase()
-            l == "date" || l.startsWith("txn date") || l.startsWith("txn. date") ||
-                l.startsWith("tran date") || l.startsWith("transaction date") ||
-                l.startsWith("posting date") || l.startsWith("post date") || l.startsWith("value date")
-        }
         val rightLimitHeader = row.filter { it.x >= dateSpan.x - 20f }
         val specs = rightLimitHeader.map { s ->
             ColumnSpec(classifyHeader(s.text), s.x, s.endX, (s.x + s.endX) / 2f)
@@ -297,7 +298,7 @@ object UniversalTransactionParser {
     }
 
     private fun classifyHeader(raw: String): ColKind {
-        val l = raw.lowercase().trim()
+        val l = raw.lowercase().trim().trimEnd('*', '†', '‡', '1', '2', '3', ':').trim()
         return when {
             l == "date" || l.contains("txn date") || l.contains("txn. date") || l.contains("tran date") ||
                 l.contains("transaction date") || l.contains("posting date") || l.contains("post date") || l.contains("value date") -> ColKind.DATE
@@ -387,6 +388,8 @@ object UniversalTransactionParser {
         var current: RawRow? = null
         var lastRowY = headerY
         var hitFooter = false
+        val pendingDescParts = mutableListOf<String>()
+        var pendingDescY = -1000f
 
         for (rIdx in (headerIdx + 1) until rows.size) {
             val rawRow = rows[rIdx]
@@ -405,6 +408,7 @@ object UniversalTransactionParser {
                     out += current
                     current = null
                 }
+                pendingDescParts.clear()
                 hitFooter = true
                 break
             }
@@ -442,6 +446,7 @@ object UniversalTransactionParser {
                 var debitAmt: Pair<Long, String>? = null
                 var creditAmt: Pair<Long, String>? = null
                 var singleAmt: Triple<Long, Boolean?, Pair<Boolean, Boolean>>? = null
+                var singleAmtGreen = false
                 var crDrColCredit: Boolean? = null
 
                 // Check if dateCell itself contains glued "21/10/2026 PAYMENT RECEIVED BBPS..."
@@ -469,6 +474,9 @@ object UniversalTransactionParser {
                             val mAmt = AMOUNT_CELL_RX.matchEntire(s.text.trim())
                             if (singleAmt == null && mAmt != null && columns.any { it.kind == ColKind.AMOUNT } && s.x >= (columns.first { it.kind == ColKind.AMOUNT }.minX - 60f)) {
                                 singleAmt = parseAmountToken(s.text)
+                                if (singleAmt != null && ColorSemantics.isCreditGreenHue(s.textColorRgb)) {
+                                    singleAmtGreen = true
+                                }
                             } else {
                                 mcc = mcc.ifEmpty { Text.extractMcc(s.text) }
                                 descParts += s.text
@@ -507,7 +515,12 @@ object UniversalTransactionParser {
                             }
                         }
                         ColKind.AMOUNT -> {
-                            parseAmountToken(s.text)?.let { singleAmt = it }
+                            parseAmountToken(s.text)?.let {
+                                singleAmt = it
+                                if (ColorSemantics.isCreditGreenHue(s.textColorRgb)) {
+                                    singleAmtGreen = true
+                                }
+                            }
                         }
                     }
                 }
@@ -518,10 +531,18 @@ object UniversalTransactionParser {
                     if (lastSpan != null && lastSpan !== dateCell && lastSpan.x > (descSpec?.maxX ?: dateCol.maxX) + 40f) {
                         parseAmountToken(lastSpan.text)?.let { parsedAmt ->
                             singleAmt = parsedAmt
+                            if (ColorSemantics.isCreditGreenHue(lastSpan.textColorRgb)) {
+                                singleAmtGreen = true
+                            }
                             descParts.remove(lastSpan.text)
                         }
                     }
                 }
+
+                if (descParts.none { p -> p.any(Char::isLetter) } && pendingDescParts.isNotEmpty() && y - pendingDescY in 1f..18f) {
+                    descParts.addAll(0, pendingDescParts)
+                }
+                pendingDescParts.clear()
 
                 val resolved = when {
                     creditAmt != null -> Triple(creditAmt.first, true as Boolean?, false to false)
@@ -546,10 +567,10 @@ object UniversalTransactionParser {
                     plusSign = resolved.third.first,
                     minusSign = resolved.third.second,
                     rowBand = currentBand,
+                    amountIsGreenCredit = singleAmtGreen && debitAmt == null && resolved.second == null,
                 )
                 lastRowY = y
-            } else if (current != null && (y - lastRowY <= 18f || (current.rowBand != null && current.rowBand == activeRuledTable?.rowBandForY(y.roundToInt())))) {
-                // Continuation line for multi-line wrapped merchant description (e.g. ICICI "IN" at X=305.26)
+            } else {
                 val descMinX = (descSpec?.minX ?: (dateCol.maxX + 8f)) - 12f
                 val descMaxX = (columns.firstOrNull { it.kind == ColKind.CATEGORY || it.kind == ColKind.REWARD || it.kind == ColKind.AMOUNT || it.kind == ColKind.DEBIT }?.minX
                     ?: Float.MAX_VALUE) - 6f
@@ -560,8 +581,35 @@ object UniversalTransactionParser {
                         s.text.any(Char::isLetter)
                 }
                 if (contParts.isNotEmpty()) {
-                    current.descParts.addAll(contParts.map { it.text })
-                    lastRowY = y
+                    // Look ahead 1 row: if the next row has date+amount with an empty description
+                    // (common OCR vertical skew), defer this lone description to that next row.
+                    val nextRaw = rows.getOrNull(rIdx + 1)
+                    val nextRow = nextRaw?.filter { it.endX >= tableMinX }.orEmpty()
+                    val nextY = nextRow.firstOrNull()?.y ?: Float.MAX_VALUE
+                    val nextDateCell = if (nextRow.isNotEmpty() && nextY - y in 1f..18f) {
+                        nextRow.firstOrNull { s -> s.x <= dateCol.maxX + 24f && Text.dateTokens(s.text).isNotEmpty() }
+                    } else null
+                    val nextHasDesc = nextDateCell != null && nextRow.any { s ->
+                        s !== nextDateCell &&
+                            columnForSpan(s).let { it == ColKind.DESC || it == ColKind.OTHER } &&
+                            AMOUNT_CELL_RX.matchEntire(s.text.trim()) == null &&
+                            s.text.any(Char::isLetter)
+                    }
+                    val nextHasAmt = nextDateCell != null && nextRow.any { s ->
+                        s !== nextDateCell &&
+                            (columnForSpan(s).let { it == ColKind.AMOUNT || it == ColKind.DEBIT || it == ColKind.CREDIT } ||
+                                s.x > (descSpec?.maxX ?: dateCol.maxX) + 40f) &&
+                            parseAmountToken(s.text) != null
+                    }
+                    if (nextDateCell != null && nextHasAmt && !nextHasDesc) {
+                        if (y - pendingDescY > 18f) pendingDescParts.clear()
+                        pendingDescParts.addAll(contParts.map { it.text })
+                        pendingDescY = y
+                    } else if (current != null && (y - lastRowY <= 18f || (current.rowBand != null && current.rowBand == activeRuledTable?.rowBandForY(y.roundToInt())))) {
+                        // Continuation line for multi-line wrapped merchant description (e.g. ICICI "IN" at X=305.26)
+                        current.descParts.addAll(contParts.map { it.text })
+                        lastRowY = y
+                    }
                 }
             }
         }

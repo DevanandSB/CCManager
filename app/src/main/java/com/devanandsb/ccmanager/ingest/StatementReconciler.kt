@@ -33,7 +33,8 @@ object StatementReconciler {
         val credits = parsed.credits
         val opening = parsed.openingPaise
         val limit = ctx.limitPaise ?: parsed.creditLimitPaise
-        val avail = ctx.availableCreditPaise
+        // Reject OCR-corrupted available credit values that exceed the credit limit (e.g. ₹ glyph read as '8').
+        val avail = ctx.availableCreditPaise?.takeIf { limit == null || limit <= 0L || it in 0L..limit }
         val cashLimit = ctx.cashLimitPaise
         val availCash = ctx.availableCashPaise
 
@@ -42,10 +43,12 @@ object StatementReconciler {
         val txnIdentity = if (opening != null && parsed.lines.isNotEmpty()) opening - credits + debits else null
         val zeroOpeningIdentity = if (opening == null && parsed.lines.isNotEmpty()) debits - credits else null
         val limitDiff = if (limit != null && avail != null && limit > 0L && avail in 1 until limit) limit - avail else null
+        val summaryConsistentWithTxns = ctx.summaryTotalPaise != null &&
+            (txnIdentity == null || abs(ctx.summaryTotalPaise - txnIdentity) <= TOLERANCE_PAISE)
 
         fun confirmsValue(amt: Long): Boolean {
             if (txnIdentity != null && abs(amt - txnIdentity) <= TOLERANCE_PAISE) return true
-            if (ctx.summaryTotalPaise != null && abs(amt - ctx.summaryTotalPaise) <= TOLERANCE_PAISE) return true
+            if (summaryConsistentWithTxns && abs(amt - ctx.summaryTotalPaise) <= TOLERANCE_PAISE) return true
             if (ctx.equationTotalPaise != null && abs(amt - ctx.equationTotalPaise) <= TOLERANCE_PAISE) return true
             return false
         }
@@ -95,8 +98,9 @@ object StatementReconciler {
                 allTotalCandidates.filter { !isBlacklistedLimit(it) && abs(it - txnIdentity) <= TOLERANCE_PAISE }
                     .minBy { abs(it - txnIdentity) }
 
-            // 4. Summary/Equation total confirms a candidate
-            ctx.summaryTotalPaise != null && !isBlacklistedLimit(ctx.summaryTotalPaise) &&
+            // 4. Summary/Equation total confirms a candidate (only when not contradicted by transaction identity)
+            summaryConsistentWithTxns &&
+                !isBlacklistedLimit(ctx.summaryTotalPaise) &&
                 validLabeled.any { abs(it - ctx.summaryTotalPaise) <= TOLERANCE_PAISE } ->
                 validLabeled.first { abs(it - ctx.summaryTotalPaise) <= TOLERANCE_PAISE }
 

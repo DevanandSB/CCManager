@@ -1,5 +1,6 @@
 package com.devanandsb.ccmanager.statementparser.data.parser
 
+import com.devanandsb.ccmanager.statementparser.domain.model.ColorSemantics
 import com.devanandsb.ccmanager.statementparser.domain.model.ColumnInterval
 import com.devanandsb.ccmanager.statementparser.domain.model.ColumnLayout
 import com.devanandsb.ccmanager.statementparser.domain.model.CvTableGrid
@@ -29,6 +30,7 @@ class TransactionRowParser(
         val descParts: MutableList<String>,
         val amount: BigDecimal,
         val type: TransactionType,
+        val hasExplicitFlag: Boolean,
         val page: Int,
         var lastY: Int,
         var rowBand: IntRange? = null,
@@ -41,6 +43,9 @@ class TransactionRowParser(
         tables: List<CvTableGrid> = emptyList(),
     ): List<StatementTransaction> {
         val collected = mutableListOf<MutableTxn>()
+        val pendingDescParts = mutableListOf<String>()
+        var pendingDescPage: Int? = null
+        var pendingDescY = Int.MIN_VALUE
         var activeLayout = layout
         var skipPage: Int? = null
         var index = layout.headerRowIndex + 1
@@ -54,6 +59,7 @@ class TransactionRowParser(
             val currentPage = row.first().page
             val rowY = row.first().y
             if (skipPage == currentPage) {
+                pendingDescParts.clear()
                 index++
                 continue
             }
@@ -66,11 +72,20 @@ class TransactionRowParser(
             val newHeaderLayout = columnDetector.detectAt(index, rows, tables)
             if (newHeaderLayout != null) {
                 activeLayout = newHeaderLayout
+                pendingDescParts.clear()
                 index = newHeaderLayout.headerRowIndex + 1
                 continue
             }
 
             if (isPageNoise(rowLine) || columnDetector.isHeaderRow(row)) {
+                pendingDescParts.clear()
+                index++
+                continue
+            }
+
+            if (isPageSectionStop(rowLine) && row.none { parseDateIso(it.text, inferredYear) != null }) {
+                pendingDescParts.clear()
+                skipPage = currentPage
                 index++
                 continue
             }
@@ -139,10 +154,11 @@ class TransactionRowParser(
             val creditColumnText = activeLayout.creditAmountColumn?.let { collectColumnText(activeBlocks, it) }.orEmpty()
             val crDrText = activeLayout.crDrIndicatorColumn?.let { collectColumnText(activeBlocks, it) }.orEmpty()
 
-            // Handle single merged span starting in Date column and extending into Description (e.g. Yes Bank)
+            // Handle single merged span starting in Date column and extending into SerNo/Description
+            // (e.g. Yes Bank or OCR merging "22/11/2026 14622944418" whose centerX falls inside ignored SerNo).
             var gluedDateSpanRemainder = ""
             if (dateText.isBlank()) {
-                val leftBlock = activeBlocks.firstOrNull {
+                val leftBlock = tableBlocks.firstOrNull {
                     it.x <= activeLayout.dateColumn.xEnd + 16 &&
                         extractLeadingDateToken(it.text) != null
                 }
@@ -150,7 +166,10 @@ class TransactionRowParser(
                     val tok = extractLeadingDateToken(leftBlock.text)!!
                     dateText = tok
                     val tokEnd = leftBlock.text.indexOf(tok) + tok.length
-                    gluedDateSpanRemainder = leftBlock.text.substring(tokEnd).trim()
+                    val tail = leftBlock.text.substring(tokEnd).trim()
+                    if (tail.isNotEmpty() && !PURE_SER_NO_RX.matches(tail)) {
+                        gluedDateSpanRemainder = tail
+                    }
                 }
             }
 
@@ -164,65 +183,152 @@ class TransactionRowParser(
             val parsedAmount = parsedAmountFromPrimary ?: parsedAmountFromCreditCol
 
             if (parsedDate == null && isPageSectionStop(rowLine)) {
+                pendingDescParts.clear()
                 skipPage = currentPage
                 index++
                 continue
             }
 
             if (parsedDate != null && parsedAmount != null) {
+                val pending = if (pendingDescParts.isNotEmpty() &&
+                    pendingDescPage == currentPage &&
+                    rowY - pendingDescY in 1..18
+                ) {
+                    pendingDescParts.joinToString(" ")
+                } else ""
+                pendingDescParts.clear()
+
                 val combinedDesc = listOf(gluedDateSpanRemainder, descText)
                     .filter { it.isNotBlank() }
                     .joinToString(" ")
                     .trim()
-                val cleanDesc = combinedDesc.ifBlank {
+                val rawDesc = combinedDesc.ifBlank {
                     // Fallback: any non-date, non-amount text between date and amount columns
                     activeBlocks.filter {
                         it.centerX in (activeLayout.dateColumn.xEnd + 1) until activeLayout.amountColumn.xStart
                     }.joinToString(" ") { it.text }
                 }.trim()
+                val cleanDesc = rawDesc.ifBlank { pending }.trim()
 
                 if (cleanDesc.isNotBlank() && !isSummaryOrNoiseDescription(cleanDesc)) {
+                    val hasExplicitFlag = (parsedAmountFromPrimary == null && parsedAmountFromCreditCol != null) ||
+                        EXPLICIT_FLAG_RX.containsMatchIn(amountText) ||
+                        crDrText.isNotBlank()
+                    val amtIsGreenCredit = !hasExplicitFlag && activeBlocks.any { b ->
+                        activeLayout.amountColumn.contains(b) &&
+                            ColorSemantics.isCreditGreenHue(b.textColorRgb)
+                    }
+                    val cleanLow = cleanDesc.lowercase(Locale.ENGLISH)
+                    val isReversal = (cleanLow.contains("cashback") && cleanLow.contains("reversal")) ||
+                        (cleanLow.contains("payment") && cleanLow.contains("reversal"))
+                    val resolvedType = if (amtIsGreenCredit && !isReversal) {
+                        TransactionType.CREDIT
+                    } else {
+                        parsedAmount.type
+                    }
                     collected += MutableTxn(
                         dateIso = parsedDate,
                         descParts = mutableListOf(cleanDesc),
                         amount = parsedAmount.amount,
-                        type = parsedAmount.type,
+                        type = resolvedType,
+                        hasExplicitFlag = hasExplicitFlag || amtIsGreenCredit,
                         page = currentPage,
                         lastY = rowY,
                         rowBand = currentRowBand,
                     )
                 }
             } else if (parsedDate == null && parsedAmount == null && descText.isNotBlank()) {
-                // Multi-line wrapped merchant description belonging to previous transaction
-                val last = collected.lastOrNull()
-                val sameRuledBand = last != null &&
-                    last.page == currentPage &&
-                    last.rowBand != null &&
-                    currentRowBand != null &&
-                    last.rowBand == currentRowBand
-                val yGap = if (last != null && last.page == currentPage) rowY - last.lastY else Int.MAX_VALUE
-                if (last != null && (sameRuledBand || yGap in 1..18) && !isLikelyNonContinuationLine(descText)) {
-                    last.descParts += descText
-                    last.lastY = rowY
+                // Look ahead 1 row: if the immediately following row on the same page has date+amount
+                // but an empty description (common OCR vertical skew), attach this lone description to it.
+                val nextRow = rows.getOrNull(index + 1)
+                val belongsToNextRow = !isLikelyNonContinuationLine(descText) &&
+                    descText.any(Char::isLetter) &&
+                    nextRow != null &&
+                    nextRow.isNotEmpty() &&
+                    nextRow.first().page == currentPage &&
+                    nextRow.first().y - rowY in 1..18 &&
+                    hasDateAndAmountWithoutDescription(nextRow, activeLayout, inferredYear)
+
+                if (belongsToNextRow) {
+                    if (pendingDescPage != currentPage || rowY - pendingDescY > 18) {
+                        pendingDescParts.clear()
+                    }
+                    pendingDescParts += descText
+                    pendingDescPage = currentPage
+                    pendingDescY = rowY
+                } else {
+                    // Multi-line wrapped merchant description belonging to previous transaction
+                    val last = collected.lastOrNull()
+                    val sameRuledBand = last != null &&
+                        last.page == currentPage &&
+                        last.rowBand != null &&
+                        currentRowBand != null &&
+                        last.rowBand == currentRowBand
+                    val yGap = if (last != null && last.page == currentPage) rowY - last.lastY else Int.MAX_VALUE
+                    if (last != null && (sameRuledBand || yGap in 1..18) && !isLikelyNonContinuationLine(descText)) {
+                        last.descParts += descText
+                        last.lastY = rowY
+                    }
                 }
             }
 
             index++
         }
 
+        val anyExplicitFlagInTable = collected.any { it.hasExplicitFlag }
         return collected.map { txn ->
             val mergedDesc = txn.descParts
                 .joinToString(" ")
                 .replace(Regex("\\s+"), " ")
                 .trim()
+            val descLow = mergedDesc.lowercase()
+            val resolvedType = if (!txn.hasExplicitFlag &&
+                !anyExplicitFlagInTable &&
+                txn.type == TransactionType.DEBIT &&
+                !(descLow.contains("cashback") && descLow.contains("reversal")) &&
+                !(descLow.contains("payment") && descLow.contains("reversal")) &&
+                com.devanandsb.ccmanager.ingest.GlobalStatementOntology.CREDIT_WORDS.any { descLow.contains(it) }
+            ) {
+                TransactionType.CREDIT
+            } else {
+                txn.type
+            }
             StatementTransaction(
                 date = txn.dateIso,
                 description = maskCardNumbers(mergedDesc),
                 amount = txn.amount.setScale(2, RoundingMode.HALF_UP),
-                type = txn.type,
+                type = resolvedType,
                 page = txn.page,
             )
         }
+    }
+
+    private fun hasDateAndAmountWithoutDescription(
+        row: List<TextBlock>,
+        activeLayout: ColumnLayout,
+        inferredYear: Int?,
+    ): Boolean {
+        val tableMinX = activeLayout.dateColumn.xStart - 12
+        val tableBlocks = row.filter { it.xEnd >= tableMinX }
+        val activeBlocks = tableBlocks.filterNot { activeLayout.isIgnored(it) }
+        if (activeBlocks.isEmpty()) return false
+        var dateText = collectColumnText(activeBlocks, activeLayout.dateColumn)
+        if (dateText.isBlank()) {
+            dateText = tableBlocks.firstOrNull {
+                it.x <= activeLayout.dateColumn.xEnd + 16 && extractLeadingDateToken(it.text) != null
+            }?.text?.let { extractLeadingDateToken(it) }.orEmpty()
+        }
+        if (parseDateIso(dateText, inferredYear) == null) return false
+        val amtText = collectColumnText(activeBlocks, activeLayout.amountColumn)
+        val crText = activeLayout.creditAmountColumn?.let { collectColumnText(activeBlocks, it) }.orEmpty()
+        val crDrText = activeLayout.crDrIndicatorColumn?.let { collectColumnText(activeBlocks, it) }.orEmpty()
+        val hasAmt = parseAmount(amtText, crDrText) != null || (crText.isNotBlank() && parseAmount(crText, "CR") != null)
+        if (!hasAmt) return false
+        val descText = collectColumnText(activeBlocks, activeLayout.descriptionColumn)
+        val betweenText = activeBlocks.filter {
+            it.centerX in (activeLayout.dateColumn.xEnd + 1) until activeLayout.amountColumn.xStart
+        }.joinToString(" ") { it.text }
+        return descText.isBlank() && betweenText.none(Char::isLetter)
     }
 
     private fun collectColumnText(blocks: List<TextBlock>, interval: ColumnInterval): String =
@@ -273,7 +379,9 @@ class TransactionRowParser(
 
     companion object {
         private val PAGE_NO_RX = Regex("^page\\s*:?\\s*\\d+(?:\\s+of\\s+\\d+)?$", RegexOption.IGNORE_CASE)
+        private val PURE_SER_NO_RX = Regex("^\\d{6,16}$")
         private val MASKED_CARD_ONLY_RX = Regex("^[0-9xX*•]{8,19}$")
+        private val EXPLICIT_FLAG_RX = Regex("^[+-]|\\b(?:CR|DR)\\b|\\)$", RegexOption.IGNORE_CASE)
 
         private val HARD_STOP_MARKERS = listOf(
             "illustrative example",
@@ -288,6 +396,8 @@ class TransactionRowParser(
         private val PAGE_STOP_MARKERS = listOf(
             "end of statement",
             "end of the statement",
+            "end of transactions",
+            "end of iransactions",
             "**** end of statement",
             "important messages",
             "important information",
