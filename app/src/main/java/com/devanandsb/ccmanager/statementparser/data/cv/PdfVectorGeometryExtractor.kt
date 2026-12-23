@@ -210,8 +210,11 @@ object PdfVectorGeometryExtractor {
                         }
                     }
 
-                    // Capture rounded-corner rectangles, tinted pill badges, and header banners built from lines + curveTo
-                    if (pathOpCount in 4..20 && pathMinX.isFinite() && pathMaxX.isFinite() &&
+                    // Capture rounded-corner rectangles, tinted pill badges, and header banners built from lines + curveTo.
+                    // Allow up to 48 ops for multi-segment fintech mobile cards while skipping decorative stroked charts.
+                    if (pathOpCount in 4..48 &&
+                        !(isStroke && !isFill && pathOpCount > 24) &&
+                        pathMinX.isFinite() && pathMaxX.isFinite() &&
                         pathMinY.isFinite() && pathMaxY.isFinite()
                     ) {
                         val bw = pathMaxX - pathMinX

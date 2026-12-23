@@ -72,6 +72,13 @@ interface StatementParser {
 
     fun parse(text: String, received: LocalDate? = null, pages: List<PageLayout> = emptyList()): ParsedStatement =
         parse(text, received)
+
+    fun parseWithAliases(
+        text: String,
+        received: LocalDate? = null,
+        pages: List<PageLayout> = emptyList(),
+        preferredAliases: Map<String, String> = emptyMap(),
+    ): ParsedStatement = parse(text, received, pages)
 }
 
 /**
@@ -100,10 +107,18 @@ open class LabelParser(
     protected val period = GlobalStatementOntology.PERIOD_LABELS
     protected val credits = (creditWords + GlobalStatementOntology.CREDIT_WORDS).distinct()
 
-    override fun parse(text: String, received: LocalDate?, pages: List<PageLayout>): ParsedStatement {
+    override fun parse(text: String, received: LocalDate?, pages: List<PageLayout>): ParsedStatement =
+        parseWithAliases(text, received, pages, emptyMap())
+
+    override fun parseWithAliases(
+        text: String,
+        received: LocalDate?,
+        pages: List<PageLayout>,
+        preferredAliases: Map<String, String>,
+    ): ParsedStatement {
         if (pages.isEmpty()) return parse(text, received)
         val textParsed = parse(text, received)
-        val spatial = SpatialSummaryExtractor.extract(pages, total, min, due, stmtDate, opening, received)
+        val spatial = SpatialSummaryExtractor.extract(pages, total, min, due, stmtDate, opening, received, preferredAliases)
         val preStmt = spatial.statementDate ?: spatial.periodEnd ?: textParsed.statementDate ?: received
         val periodStart = spatial.periodStart ?: textParsed.periodStart
         val spatialTxns = UniversalTransactionParser.extract(
@@ -1623,11 +1638,13 @@ object Text {
 
         fun extractFromLine(line: String, lineIdx: Int, prevLabeledCard: Boolean, inIllus: Boolean) {
             val hasCardLabel = cardLabelRx.containsMatchIn(line)
+            val isAddOn = Regex("\\badd[- ]?on\\s+(?:card|member)\\b", RegexOption.IGNORE_CASE).containsMatchIn(line)
             val isNonCard = nonCardLineRx.containsMatchIn(line) && !hasCardLabel
             if (isNonCard) return
 
             val baseTier = when {
                 inIllus -> 3
+                isAddOn -> 2
                 hasCardLabel || prevLabeledCard -> 0
                 lineIdx < 40 -> 1
                 else -> 2
@@ -1725,14 +1742,22 @@ class IciciParser : LabelParser(
     totalLabels = listOf("your total amount due", "current total amount due", "total amount due", "total amount payable", "amount payable"),
     openingLabels = listOf("previous balance", "prev balance", "prev. balance", "opening balance"),
 ) {
-    override fun parse(text: String, received: LocalDate?, pages: List<PageLayout>): ParsedStatement {
+    override fun parse(text: String, received: LocalDate?, pages: List<PageLayout>): ParsedStatement =
+        parseWithAliases(text, received, pages, emptyMap())
+
+    override fun parseWithAliases(
+        text: String,
+        received: LocalDate?,
+        pages: List<PageLayout>,
+        preferredAliases: Map<String, String>,
+    ): ParsedStatement {
         if (pages.isEmpty()) return parse(text, received)
-        val spatialBase = super.parse(text, received, pages)
+        val spatialBase = super.parseWithAliases(text, received, pages, preferredAliases)
         val lines = text.lines()
             .map { Text.collapseFauxBold(it.replace('\u00A0', ' ').replace(Regex("[ \t]+"), " ").trim()) }
             .filter { it.isNotEmpty() }
         val fields = HeaderFields(lines)
-        val spatialSummary = SpatialSummaryExtractor.extract(pages, total, min, due, stmtDate, opening, received)
+        val spatialSummary = SpatialSummaryExtractor.extract(pages, total, min, due, stmtDate, opening, received, preferredAliases)
         val avail = findIciciAvailableCredit(lines, fields) ?: spatialSummary.availableCreditPaise
         val limit = spatialBase.creditLimitPaise
             ?: spatialSummary.creditLimitPaise
@@ -2055,6 +2080,34 @@ object Parsers {
             low.contains("roarbank") || low.contains("unity small finance") -> unity
             else -> generic
         }
+    }
+
+    /**
+     * Redesign-proof entry point: runs the matched bank parser, and if it fails validation,
+     * accounting math, or misses critical fields, also races the bank-agnostic `generic` parser
+     * and keeps whichever candidate proves the accounting identity better.
+     */
+    fun parseWithRedesignFallback(
+        issuer: String,
+        text: String,
+        received: LocalDate? = null,
+        pages: List<PageLayout> = emptyList(),
+        preferredAliases: Map<String, String> = emptyMap(),
+    ): ParsedStatement {
+        val chosen = resolve(issuer, text)
+        val primary = chosen.parseWithAliases(text, received, pages, preferredAliases)
+        if (chosen.name == "generic") return primary
+        val primaryOk = validate(primary).ok
+        val primaryComplete = primary.totalDuePaise != null &&
+            primary.dueDate != null &&
+            primary.lines.isNotEmpty()
+        if (primaryOk && primaryComplete) return primary
+
+        val genericCandidate = generic.parseWithAliases(text, received, pages, preferredAliases)
+        return StatementEnsemble.selectBestAndMerge(
+            candidates = listOf(chosen.name to primary, "generic" to genericCandidate),
+            limitPaise = primary.creditLimitPaise ?: genericCandidate.creditLimitPaise,
+        ).statement
     }
 
     /**

@@ -284,7 +284,13 @@ fun EditScreen(
     var invalidCardError by rememberSaveable { mutableStateOf<String?>(null) }
     var autoFillNote by rememberSaveable { mutableStateOf<String?>(null) }
     var consumedPrefillVersion by rememberSaveable {
-        mutableIntStateOf(if (activePrefill != null) prefillVersion else -1)
+        mutableIntStateOf(
+            if (activePrefill != null && !((activePrefill.limitPaise ?: 0L) > 0L && (limit.isBlank() || (Money.parse(limit) ?: 0L) == 0L))) {
+                prefillVersion
+            } else {
+                -1
+            },
+        )
     }
     var consumedImportErrorVersion by rememberSaveable {
         mutableIntStateOf(if (importError != null) importErrorVersion else -1)
@@ -383,7 +389,8 @@ fun EditScreen(
             }
         }
         p.limitPaise?.takeIf { it > 0L }?.let {
-            if (forceOverwrite || limit.isBlank()) {
+            val currentLimitPaise = Money.parse(limit) ?: 0L
+            if (forceOverwrite || limit.isBlank() || currentLimitPaise == 0L) {
                 limit = Money.toInput(it)
                 filledParts += "Limit ${Money.inr(it, false)}"
             } else {

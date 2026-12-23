@@ -633,4 +633,44 @@ class EmailSyncLogicTest {
         assertEquals(LocalDate.of(2026, 11, 5).toEpochDay(), partialPrefill.dueEpochDay)
         assertEquals(420_000L, partialPrefill.totalDuePaise)
     }
+
+    @Test
+    fun `extractCardPrefill recovers credit limit from secondary page summary and learned alias`() {
+        val page1 = PageLayout(
+            page = 1,
+            width = 595f,
+            height = 842f,
+            spans = listOf(
+                TextSpan(1, 40f, 180f, 60f, "NOVA CREDIT CARD STATEMENT"),
+                TextSpan(1, 40f, 150f, 90f, "Card Ending 4242"),
+                TextSpan(1, 40f, 140f, 130f, "Total Amount Due"),
+                TextSpan(1, 200f, 260f, 130f, "₹4,500.00"),
+                TextSpan(1, 40f, 140f, 160f, "Payment Due Date"),
+                TextSpan(1, 200f, 270f, 160f, "20 Dec 2026"),
+            ),
+        )
+        val page2 = PageLayout(
+            page = 2,
+            width = 595f,
+            height = 842f,
+            spans = listOf(
+                TextSpan(2, 40f, 160f, 100f, "Total Card Spending Cap"),
+                TextSpan(2, 220f, 300f, 100f, "₹1,75,000.00"),
+            ),
+        )
+        val rawText = """
+            NOVA CREDIT CARD STATEMENT
+            Card Ending 4242
+            Total Amount Due ₹4,500.00
+            Payment Due Date 20 Dec 2026
+            Total Card Spending Cap ₹1,75,000.00
+        """.trimIndent()
+        val prefill = StatementSync.extractCardPrefill(
+            text = rawText,
+            pages = listOf(page1, page2),
+            preferredAliases = mapOf("limit" to "total card spending cap"),
+        )
+        assertEquals(17_500_000L, prefill.limitPaise)
+        assertEquals(450_000L, prefill.totalDuePaise)
+    }
 }

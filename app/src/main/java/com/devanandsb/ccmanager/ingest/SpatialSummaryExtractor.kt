@@ -141,7 +141,7 @@ object PageLayoutBuilder {
      * Merges lowered smaller-font decimal tails (e.g. fintech hero amounts like `₹4,952` at 18pt
      * followed immediately by `.00` at 12pt shifted 3..8pt lower in baseline Y).
      */
-    private fun mergeSubscriptDecimalSpans(spans: List<TextSpan>): List<TextSpan> {
+    internal fun mergeSubscriptDecimalSpans(spans: List<TextSpan>): List<TextSpan> {
         if (spans.size < 2) return spans
         val consumed = BooleanArray(spans.size)
         val out = ArrayList<TextSpan>(spans.size)
@@ -634,6 +634,12 @@ object SpatialSummaryExtractor {
             openingCands.firstOrNull() ?: eq?.openingPaise
         }
 
+        // Repairs OCR leading-rupee misreads (e.g. "₹1,38,400.74" -> "81,38,400.74", "₹14,000" -> "814,000")
+        // strictly using the accounting invariant 0 <= value <= creditLimit.
+        val repairedAvailCredit = sanitizeOcrLimitPaise(availCredit, jointLimit, jointTotal, isAvailableCredit = true)
+        val repairedCashLimit = sanitizeOcrLimitPaise(cashLimit, jointLimit, totalDue = null, isAvailableCredit = false)
+        val repairedAvailCash = sanitizeOcrLimitPaise(availCash, repairedCashLimit ?: jointLimit, totalDue = null, isAvailableCredit = false)
+
         // Rewards on non-illustration pages (e.g. AU Page 3, ICICI Page 1 EARNINGS, Slice Page 9 monies)
         val (ptsEarned, ptsBalance) = extractRewardsSpatial(nonIllusByPage)
 
@@ -653,15 +659,35 @@ object SpatialSummaryExtractor {
             paymentsPaise = finalPayments,
             creditLimitPaise = jointLimit,
             creditLimitCandidatesPaise = creditLimitCandidates,
-            availableCreditPaise = availCredit,
-            cashLimitPaise = cashLimit,
-            availableCashPaise = availCash,
+            availableCreditPaise = repairedAvailCredit,
+            cashLimitPaise = repairedCashLimit,
+            availableCashPaise = repairedAvailCash,
             page1NumericCandidates = p1NumericCandidates,
             pointsEarned = ptsEarned,
             pointsBalance = ptsBalance,
             excludedRewardsOpeningValues = rejectedRewardsOpeningValues,
             explicitNonNumericDue = explicitNonNumericDue,
         )
+    }
+
+    internal fun sanitizeOcrLimitPaise(
+        valuePaise: Long?,
+        creditLimitPaise: Long?,
+        totalDue: Long?,
+        isAvailableCredit: Boolean,
+    ): Long? {
+        if (valuePaise == null || creditLimitPaise == null || creditLimitPaise <= 0L) return valuePaise
+        if (valuePaise <= creditLimitPaise) return valuePaise
+        val rupeesStr = java.math.BigDecimal.valueOf(valuePaise).movePointLeft(2).toPlainString()
+        if (rupeesStr.length < 4 || rupeesStr[0] !in charArrayOf('8', '7', '3', '2', '5')) return valuePaise
+        val stripped = rupeesStr.substring(1).toBigDecimalOrNull() ?: return valuePaise
+        val strippedPaise = runCatching { stripped.movePointRight(2).longValueExact() }.getOrNull() ?: return valuePaise
+        if (strippedPaise < 0L || strippedPaise > creditLimitPaise) return valuePaise
+        if (isAvailableCredit && totalDue != null && totalDue >= 0L) {
+            val expected = (creditLimitPaise - totalDue).coerceAtLeast(0L)
+            return if (abs(strippedPaise - expected) <= 500L) strippedPaise else valuePaise
+        }
+        return strippedPaise
     }
 
     private data class LabeledMatch<T>(

@@ -248,7 +248,21 @@ object Pdf {
             val ocrPage = ocrByPage[vectorPage.page]
             if (vectorPage.page in hybridImagePages && ocrPage != null && ocrPage.spans.isNotEmpty()) {
                 replacedActually += vectorPage.page
-                ocrPage.copy(hasEmbeddedImages = vectorPage.hasEmbeddedImages)
+                // Keep real PDF vector boxes/tables if bitmap OCR didn't emit richer geometry,
+                // and re-tag OCR spans against those exact vector boxes.
+                val mergedBoxes = ocrPage.boxes.ifEmpty { vectorPage.boxes }
+                val mergedTables = ocrPage.tables.ifEmpty { vectorPage.tables }
+                val taggedSpans = if (mergedBoxes.isNotEmpty()) {
+                    TinyCvTableDetector.assignSpansToBoxes(ocrPage.spans, mergedBoxes)
+                } else {
+                    ocrPage.spans
+                }
+                ocrPage.copy(
+                    spans = taggedSpans,
+                    boxes = mergedBoxes,
+                    tables = mergedTables,
+                    hasEmbeddedImages = vectorPage.hasEmbeddedImages,
+                )
             } else {
                 vectorPage
             }

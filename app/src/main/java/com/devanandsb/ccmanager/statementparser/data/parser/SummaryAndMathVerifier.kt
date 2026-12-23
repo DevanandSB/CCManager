@@ -1,6 +1,7 @@
 package com.devanandsb.ccmanager.statementparser.data.parser
 
 import com.devanandsb.ccmanager.ingest.GlobalStatementOntology
+import com.devanandsb.ccmanager.statementparser.domain.model.ColorSemantics
 import com.devanandsb.ccmanager.statementparser.domain.model.CvTableGrid
 import com.devanandsb.ccmanager.statementparser.domain.model.StatementSummary
 import com.devanandsb.ccmanager.statementparser.domain.model.StatementTransaction
@@ -32,6 +33,7 @@ class SummaryAndMathVerifier {
         rawText: String,
         allRows: List<List<TextBlock>> = page1Rows,
         pageTables: List<CvTableGrid> = emptyList(),
+        preferredAliases: Map<String, String> = emptyMap(),
     ): StatementSummary {
         val nonIllusPage1Rows = trimAtIllustration(page1Rows)
         val nonIllusAllRows = trimAtIllustration(allRows)
@@ -76,16 +78,23 @@ class SummaryAndMathVerifier {
             findAmountCandidatesNearLabel(pRows, AVAILABLE_CREDIT_LABELS, allowLimitLabels = true).firstOrNull()
         }
 
+        val tadHint = preferredAliases["tad"]?.lowercase()?.takeIf { it.length >= 3 }
+        val madHint = preferredAliases["mad"]?.lowercase()?.takeIf { it.length >= 3 }
+        val limitHint = preferredAliases["limit"]?.lowercase()?.takeIf { it.length >= 3 }
+        val totalLabelsEff = if (tadHint != null && tadHint !in TOTAL_DUE_LABELS) listOf(tadHint) + TOTAL_DUE_LABELS else TOTAL_DUE_LABELS
+        val minLabelsEff = if (madHint != null && madHint !in MIN_DUE_LABELS) listOf(madHint) + MIN_DUE_LABELS else MIN_DUE_LABELS
+        val limitLabelsEff = if (limitHint != null && limitHint !in CREDIT_LIMIT_LABELS) listOf(limitHint) + CREDIT_LIMIT_LABELS else CREDIT_LIMIT_LABELS
+
         val totalMatches = (
             tableP1.totals +
-                findScoredCandidatesNearLabel(fusedPage1Rows, TOTAL_DUE_LABELS, isTotal = true) +
+                findScoredCandidatesNearLabel(fusedPage1Rows, totalLabelsEff, isTotal = true, preferredAlias = tadHint) +
                 listOfNotNull(formula?.totalDue?.let { ScoredAmount(it, 95) })
             )
             .sortedByDescending { it.score }
 
         val minMatches = (
             tableP1.mins +
-                findScoredCandidatesNearLabel(fusedPage1Rows, MIN_DUE_LABELS, isMin = true) +
+                findScoredCandidatesNearLabel(fusedPage1Rows, minLabelsEff, isMin = true, preferredAlias = madHint) +
                 listOfNotNull(
                     formula?.minDue?.let { ScoredAmount(it, 90) },
                     proseMin?.let { ScoredAmount(it, 85) },
@@ -98,9 +107,9 @@ class SummaryAndMathVerifier {
             tableP1.limits +
                 tableExtraLimits +
                 nonIllusByPage.flatMap { pRows ->
-                    findScoredCandidatesNearLabel(pRows, CREDIT_LIMIT_LABELS, allowLimitLabels = true, rejectLimitTraps = true)
+                    findScoredCandidatesNearLabel(pRows, limitLabelsEff, allowLimitLabels = true, rejectLimitTraps = true, preferredAlias = limitHint)
                 } +
-                listOfNotNull(findRegexAmount(searchBlob, CREDIT_LIMIT_LABELS, allowLimitLabels = true)?.let { ScoredAmount(it, 60) })
+                listOfNotNull(findRegexAmount(searchBlob, limitLabelsEff, allowLimitLabels = true)?.let { ScoredAmount(it, 60) })
             )
             .filter { it.value >= MIN_SENSIBLE_LIMIT }
             .sortedByDescending { it.score + GlobalStatementOntology.limitRoundnessScore(toPaiseSafe(it.value)) }
@@ -637,18 +646,40 @@ class SummaryAndMathVerifier {
         rejectLimitTraps: Boolean = false,
         isTotal: Boolean = false,
         isMin: Boolean = false,
+        preferredAlias: String? = null,
     ): List<ScoredAmount> {
         val sortedLabels = labels.sortedByDescending { it.length }
         val results = mutableListOf<ScoredAmount>()
 
-        fun scoreFor(matchedLabel: String, rawLow: String, sameBox: Boolean): Int {
+        val medianFontPt = rows.asSequence()
+            .flatten()
+            .map { it.fontSizePt }
+            .filter { it > 0f }
+            .sorted()
+            .toList()
+            .let { if (it.isNotEmpty()) it[it.size / 2] else 0f }
+
+        fun visualCueBoost(valueBlock: TextBlock?): Int {
+            if (valueBlock == null || (!isTotal && !isMin)) return 0
+            var boost = 0
+            if (valueBlock.isBold) boost += 4
+            if (ColorSemantics.isLightOnDark(valueBlock.textColorRgb, valueBlock.bgColorRgb)) boost += 6
+            if (isTotal && ColorSemantics.isAccentRedHue(valueBlock.textColorRgb)) boost += 5
+            if (valueBlock.fontSizePt > 0f && medianFontPt > 0f && valueBlock.fontSizePt >= medianFontPt * 1.15f) {
+                boost += 4
+            }
+            return boost.coerceAtMost(14)
+        }
+
+        fun scoreFor(matchedLabel: String, rawLow: String, sameBox: Boolean, valueBlock: TextBlock? = null): Int {
             val base = when {
                 isTotal -> GlobalStatementOntology.totalDueLabelPriority(matchedLabel, rawLow)
                 isMin -> GlobalStatementOntology.minDueLabelPriority(matchedLabel)
                 rejectLimitTraps -> GlobalStatementOntology.creditLimitLabelPriority(rawLow)
                 else -> 60
             }
-            return base + (if (sameBox) 10 else 0)
+            val aliasBoost = if (preferredAlias != null && rawLow.contains(preferredAlias)) 70 else 0
+            return base + (if (sameBox) 10 else 0) + visualCueBoost(valueBlock) + aliasBoost
         }
 
         for ((rowIdx, row) in rows.withIndex()) {
@@ -694,7 +725,7 @@ class SummaryAndMathVerifier {
                 val afterLabel = stripFollowingLabel(GlobalStatementOntology.sliceAfterLabel(effectiveBlock.text, matchedLabel))
                 if (!mergedCreditLimitPrefix) {
                     parseAllAmountsInText(afterLabel, allowWholeRupee = true).firstOrNull()?.let {
-                        results += ScoredAmount(it, scoreFor(matchedLabel, rawLow, sameBox = effectiveBlock.boxId != null))
+                        results += ScoredAmount(it, scoreFor(matchedLabel, rawLow, sameBox = effectiveBlock.boxId != null, valueBlock = effectiveBlock))
                         continue
                     }
                 }
@@ -710,7 +741,7 @@ class SummaryAndMathVerifier {
                     }
                 } else null
                 if (boxHit != null) {
-                    results += ScoredAmount(boxHit, scoreFor(matchedLabel, rawLow, sameBox = true))
+                    results += ScoredAmount(boxHit.first, scoreFor(matchedLabel, rawLow, sameBox = true, valueBlock = boxHit.second))
                     continue
                 }
 
@@ -723,7 +754,7 @@ class SummaryAndMathVerifier {
                         ?: findBelowInVerticalCone(rows, rowIdx, row, colIdx, effectiveBlock, allowLimitLabels, requireSameBox = false)
                 }
                 if (fallbackHit != null) {
-                    results += ScoredAmount(fallbackHit, scoreFor(matchedLabel, rawLow, sameBox = false))
+                    results += ScoredAmount(fallbackHit.first, scoreFor(matchedLabel, rawLow, sameBox = false, valueBlock = fallbackHit.second))
                 }
             }
         }
@@ -738,7 +769,7 @@ class SummaryAndMathVerifier {
         block: TextBlock,
         allowLimitLabels: Boolean,
         requireSameBox: Boolean = false,
-    ): BigDecimal? {
+    ): Pair<BigDecimal, TextBlock>? {
         val nextRightLabel = row.drop(colIdx + 1).firstOrNull { sib ->
             val sl = sib.text.lowercase()
             ALL_KNOWN_SUMMARY_LABELS.any { sl.contains(it) } ||
@@ -757,7 +788,7 @@ class SummaryAndMathVerifier {
                 val sibLow = sibling.text.lowercase()
                 if (!allowLimitLabels && BLACKLISTED_SUMMARY_LABELS.any { sibLow.contains(it) }) return@firstNotNullOfOrNull null
                 if (hasDifferentHeaderAbove(rows, rowIdx, sibling, block)) return@firstNotNullOfOrNull null
-                parseAllAmountsInText(sibling.text, allowWholeRupee = true).firstOrNull()
+                parseAllAmountsInText(sibling.text, allowWholeRupee = true).firstOrNull()?.let { it to sibling }
             }
         if (directHit != null) return directHit
 
@@ -785,7 +816,7 @@ class SummaryAndMathVerifier {
                     val sibLow = sibling.text.lowercase()
                     if (!allowLimitLabels && BLACKLISTED_SUMMARY_LABELS.any { sibLow.contains(it) }) return@firstNotNullOfOrNull null
                     if (hasDifferentHeaderAbove(rows, adjIdx, sibling, block)) return@firstNotNullOfOrNull null
-                    parseAllAmountsInText(sibling.text, allowWholeRupee = true).firstOrNull()
+                    parseAllAmountsInText(sibling.text, allowWholeRupee = true).firstOrNull()?.let { it to sibling }
                 }
             if (adjHit != null) return adjHit
         }
@@ -800,7 +831,7 @@ class SummaryAndMathVerifier {
         block: TextBlock,
         allowLimitLabels: Boolean,
         requireSameBox: Boolean = false,
-    ): BigDecimal? {
+    ): Pair<BigDecimal, TextBlock>? {
         val leftNeighbor = row.getOrNull(colIdx - 1)
         val rightNeighbor = row.getOrNull(colIdx + 1)
         val coneMinX = if (leftNeighbor != null) (leftNeighbor.xEnd + block.x) / 2 else maxOf(0, block.x - 44)
@@ -843,7 +874,7 @@ class SummaryAndMathVerifier {
                     stopCone = true
                     break
                 }
-                parseAllAmountsInText(below.text, allowWholeRupee = true).firstOrNull()?.let { return it }
+                parseAllAmountsInText(below.text, allowWholeRupee = true).firstOrNull()?.let { return it to below }
             }
             if (stopCone) break
         }

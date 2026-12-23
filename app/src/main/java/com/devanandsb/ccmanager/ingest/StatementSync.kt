@@ -5,6 +5,7 @@ import com.devanandsb.ccmanager.CardsApp
 import com.devanandsb.ccmanager.data.Card
 import com.devanandsb.ccmanager.data.ImportLog
 import com.devanandsb.ccmanager.data.Ledger
+import com.devanandsb.ccmanager.data.LocalLayoutHintStore
 import com.devanandsb.ccmanager.data.MailCrypt
 import com.devanandsb.ccmanager.data.Statement
 import com.devanandsb.ccmanager.data.isCredit
@@ -834,7 +835,10 @@ object StatementSync {
         if (prefillOnly) {
             val prefillIssuerHint = if (didPage1Ocr) Issuers.detect(classifyText) ?: effIssuer else effIssuer
             val prefillLast4Hints = if (didPage1Ocr) Text.allLast4s(classifyText).ifEmpty { candidateLast4s } else candidateLast4s
-            var prefill = extractCardPrefill(classifyText, classifyPages, prefillIssuerHint, prefillLast4Hints, received, emailSummary)
+            val prefillAliases = runCatching {
+                LocalLayoutHintStore(context).getHints(prefillIssuerHint.orEmpty()).toAliasMap()
+            }.getOrDefault(emptyMap())
+            var prefill = extractCardPrefill(classifyText, classifyPages, prefillIssuerHint, prefillLast4Hints, received, emailSummary, prefillAliases)
             val vLimit = prefill.limitPaise
             val vTotal = prefill.totalDuePaise
             val prefillLimitSuspicious = vLimit != null && (
@@ -869,6 +873,7 @@ object StatementSync {
                         Text.allLast4s(recovered.text).ifEmpty { candidateLast4s },
                         received,
                         emailSummary,
+                        prefillAliases,
                     )
                     val oLimit = ocrPrefill.limitPaise
                     val oTotal = ocrPrefill.totalDuePaise
@@ -1042,7 +1047,44 @@ object StatementSync {
             val hintBank = effIssuer?.let { "$it " } ?: ""
             val hintLast4 = candidateLast4s.firstOrNull()
             if (interactive) {
-                val prefill = extractCardPrefill(text, pages, effIssuer, candidateLast4s, received, emailSummary)
+                val aliases = runCatching {
+                    LocalLayoutHintStore(context).getHints(effIssuer.orEmpty()).toAliasMap()
+                }.getOrDefault(emptyMap())
+                var prefill = extractCardPrefill(text, pages, effIssuer, candidateLast4s, received, emailSummary, aliases)
+                val p1HasImage = pages.any { it.page == 1 && it.hasEmbeddedImages }
+                val prefillNeedsOcr = prefill.limitPaise == null ||
+                    prefill.totalDuePaise == null ||
+                    prefill.dueEpochDay == null ||
+                    prefill.statementEpochDay == null
+                if (prefillNeedsOcr && p1HasImage && !didPage1Ocr) {
+                    val recovered = Pdf.recoverImagePagesWithOcr(
+                        context = context,
+                        bytes = mail.bytes,
+                        candidates = candidates,
+                        baseText = text,
+                        basePages = pages,
+                        pagesToOcr = setOf(1),
+                        hasExplicitAttempt = extraPasswords.isNotEmpty(),
+                    )
+                    if (recovered != null) {
+                        val ocrPrefill = extractCardPrefill(
+                            recovered.text,
+                            recovered.pages,
+                            Issuers.detect(recovered.text) ?: effIssuer,
+                            Text.allLast4s(recovered.text).ifEmpty { candidateLast4s },
+                            received,
+                            emailSummary,
+                            aliases,
+                        )
+                        prefill = prefill.copy(
+                            limitPaise = prefill.limitPaise ?: ocrPrefill.limitPaise,
+                            totalDuePaise = prefill.totalDuePaise ?: ocrPrefill.totalDuePaise,
+                            statementEpochDay = prefill.statementEpochDay ?: ocrPrefill.statementEpochDay,
+                            dueEpochDay = prefill.dueEpochDay ?: ocrPrefill.dueEpochDay,
+                            dueOffsetDays = prefill.dueOffsetDays ?: ocrPrefill.dueOffsetDays,
+                        )
+                    }
+                }
                 val cardDescriptor = buildString {
                     if (prefill.issuer != "Other") append(prefill.issuer)
                     prefill.last4?.let {
@@ -1081,20 +1123,31 @@ object StatementSync {
         }
 
         val parser = Parsers.resolve(card.issuer, text)
+        val preferredAliases = runCatching {
+            LocalLayoutHintStore(context).getHints(card.issuer).toAliasMap()
+        }.getOrDefault(emptyMap())
         var effectiveText = text
-        var parsed = Parsers.mergeWithEmailSummary(parser.parse(text, received, pages), emailSummary, text)
+        var parsed = Parsers.mergeWithEmailSummary(
+            Parsers.parseWithRedesignFallback(card.issuer, text, received, pages, preferredAliases),
+            emailSummary,
+            text,
+        )
 
-        // Secondary hybrid recovery: if vector extraction had zero transactions despite positive due
-        // (or failed accounting math) and later/image pages contain embedded images, run targeted
-        // offline OCR on ONLY those image pages and pick the higher-scoring ensemble result.
+        // Secondary hybrid recovery: if vector extraction had zero transactions despite positive due,
+        // failed accounting math (including silent font-glyph swaps on image-bearing PDFs), or missed
+        // core summary fields, run targeted offline OCR and pick the higher-scoring ensemble result.
         val imagePages = pages.filter { it.hasEmbeddedImages }.map { it.page }.toSet()
         val missingCriticalSummary = parsed.totalDuePaise == null ||
             parsed.minDuePaise == null ||
             parsed.dueDate == null ||
             parsed.statementDate == null ||
             parsed.creditLimitPaise == null
+        val mathFailedWithTotals = !StatementEnsemble.isAccountingVerified(parsed) &&
+            parsed.openingPaise != null &&
+            parsed.totalDuePaise != null
         val needsTargetedOcr = imagePages.isNotEmpty() && (
             (!StatementEnsemble.isAccountingVerified(parsed) && parsed.lines.isEmpty() && (parsed.totalDuePaise ?: 0L) > 0L) ||
+                mathFailedWithTotals ||
                 missingCriticalSummary
             )
         if (needsTargetedOcr) {
@@ -1114,9 +1167,8 @@ object StatementSync {
                 hasExplicitAttempt = extraPasswords.isNotEmpty(),
             )
             if (recovered != null) {
-                val ocrParser = Parsers.resolve(card.issuer, recovered.text)
                 val ocrParsed = Parsers.mergeWithEmailSummary(
-                    ocrParser.parse(recovered.text, received, recovered.pages),
+                    Parsers.parseWithRedesignFallback(card.issuer, recovered.text, received, recovered.pages, preferredAliases),
                     emailSummary,
                     recovered.text,
                 )
@@ -1348,6 +1400,7 @@ object StatementSync {
         candidateLast4s: List<String> = Text.allLast4s(text),
         received: LocalDate? = null,
         emailSummary: EmailSummary? = null,
+        preferredAliases: Map<String, String> = emptyMap(),
     ): CardPrefillData {
         val initialIssuer = Issuers.canonical(detectedIssuer) ?: "Other"
         val parser = Parsers.resolve(initialIssuer, text)
@@ -1373,7 +1426,18 @@ object StatementSync {
             "unity" -> "Unity Bank (Roar)"
             else -> Issuers.discoverUnknownIssuer(text) ?: "Other"
         }
-        val parsed = Parsers.mergeWithEmailSummary(parser.parse(text, received, pages), emailSummary, text)
+        val parsed = Parsers.mergeWithEmailSummary(
+            Parsers.parseWithRedesignFallback(initialIssuer, text, received, pages, preferredAliases),
+            emailSummary,
+            text,
+        )
+        val recoveredLimitPaise = parsed.creditLimitPaise?.takeIf { it >= 100_000L }
+            ?: recoverCreditLimitFromSummaryEngines(
+                text = text,
+                pages = pages,
+                totalDuePaise = parsed.totalDuePaise,
+                preferredAliases = preferredAliases,
+            )
         val cardNumber = extractCardNumberFromText(text)
         val parsedLast4 = parsed.last4?.filter(Char::isDigit)?.takeIf { it.length == 4 }
         val verifiedCardLast4 = cardNumber?.takeLast(4)?.takeIf { candidateLast4s.isEmpty() || it in candidateLast4s }
@@ -1402,12 +1466,63 @@ object StatementSync {
             cvv = cvv,
             network = network,
             nickname = nickname,
-            limitPaise = parsed.creditLimitPaise?.takeIf { it > 0L },
+            limitPaise = recoveredLimitPaise,
             statementEpochDay = stmtDay,
             dueEpochDay = dueDay,
             dueOffsetDays = gap,
             totalDuePaise = parsed.totalDuePaise?.coerceAtLeast(0L),
         )
+    }
+
+    /**
+     * Secondary credit-limit recovery for Add Card prefill: runs the CV/table-aware
+     * [com.devanandsb.ccmanager.statementparser.data.parser.SummaryAndMathVerifier] across ALL
+     * non-illustration pages (catching multi-page limits like Page 2 / Page 10 Limit Details) and
+     * falls back to [Text.creditLimit] when the primary parser missed the credit limit.
+     */
+    private fun recoverCreditLimitFromSummaryEngines(
+        text: String,
+        pages: List<PageLayout>,
+        totalDuePaise: Long?,
+        preferredAliases: Map<String, String>,
+    ): Long? {
+        val minSensible = 100_000L
+        fun plausible(paise: Long?): Long? = paise?.takeIf {
+            it >= minSensible && (totalDuePaise == null || totalDuePaise <= 0L || it >= totalDuePaise)
+        }
+        if (pages.isNotEmpty()) {
+            val allBlocks = pages.flatMap { pg ->
+                pg.spans.map { s ->
+                    com.devanandsb.ccmanager.statementparser.domain.model.TextBlock(
+                        text = s.text,
+                        x = s.x.toInt(),
+                        y = s.y.toInt(),
+                        width = (s.endX - s.x).toInt().coerceAtLeast(1),
+                        page = s.page,
+                        boxId = s.boxId,
+                        height = s.height.toInt(),
+                        textColorRgb = s.textColorRgb,
+                        bgColorRgb = s.bgColorRgb,
+                        isBold = s.isBold,
+                        fontSizePt = s.fontSizePt,
+                    )
+                }
+            }
+            val allRows = com.devanandsb.ccmanager.statementparser.data.extractor.PdfBoxCoordinateExtractor
+                .groupBlocksIntoRows(allBlocks)
+            val p1Rows = allRows.filter { it.firstOrNull()?.page == 1 }
+            val allTables = pages.flatMap { it.tables }
+            val summary = com.devanandsb.ccmanager.statementparser.data.parser.SummaryAndMathVerifier()
+                .extractSummary(p1Rows, text, allRows, allTables, preferredAliases)
+            val summaryLimitPaise = summary.creditLimit?.let { bd ->
+                runCatching { bd.movePointRight(2).longValueExact() }.getOrNull()
+            }
+            plausible(summaryLimitPaise)?.let { return it }
+        }
+        val lines = text.lines()
+            .map { Text.collapseFauxBold(it.replace('\u00A0', ' ').replace(Regex("[ \t]+"), " ").trim()) }
+            .filter { it.isNotEmpty() }
+        return plausible(Text.creditLimit(lines, totalDue = totalDuePaise))
     }
 
     internal fun detectNetworkFromText(issuer: String, text: String): String? {

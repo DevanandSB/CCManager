@@ -418,6 +418,14 @@ object UniversalTransactionParser {
             if (fullLow.startsWith("card no:") || Regex("^[0-9xX*•]{8,19}$").matches(fullLow.replace(" ", ""))) {
                 continue
             }
+            if (isSectionSubtotalRow(fullLow)) {
+                if (current != null) {
+                    out += current
+                    current = null
+                }
+                pendingDescParts.clear()
+                continue
+            }
 
             // Look for date cell at the left side of the table
             val dateCell = row.firstOrNull { s ->
@@ -709,5 +717,28 @@ object UniversalTransactionParser {
             )
         }
         return out
+    }
+
+    /**
+     * Rejects section/card subtotal rows (e.g. "Subtotal - Add-on Card", "Total for Rupay Card",
+     * "Balance brought forward", "Total spends") so multi-card and dual-network statements are
+     * never double-counted as transactions.
+     */
+    private fun isSectionSubtotalRow(fullLow: String): Boolean {
+        val t = fullLow.trim()
+        return t == "total" ||
+            t.startsWith("subtotal") ||
+            t.startsWith("sub total") ||
+            t.startsWith("sub-total") ||
+            t.startsWith("total for ") ||
+            t.startsWith("total spends") ||
+            t.startsWith("total debits") ||
+            t.startsWith("total credits") ||
+            t.startsWith("total transactions") ||
+            t.startsWith("balance brought forward") ||
+            t.startsWith("carried forward") ||
+            t.contains("card total") ||
+            t.contains("domestic total") ||
+            t.contains("international total")
     }
 }

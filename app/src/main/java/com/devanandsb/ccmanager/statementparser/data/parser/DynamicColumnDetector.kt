@@ -1,5 +1,6 @@
 package com.devanandsb.ccmanager.statementparser.data.parser
 
+import com.devanandsb.ccmanager.ingest.GlobalStatementOntology
 import com.devanandsb.ccmanager.statementparser.domain.model.ColumnInterval
 import com.devanandsb.ccmanager.statementparser.domain.model.ColumnLayout
 import com.devanandsb.ccmanager.statementparser.domain.model.CvTableGrid
@@ -43,7 +44,104 @@ class DynamicColumnDetector {
         for (rowIndex in activeRows.indices) {
             detectAt(rowIndex, activeRows, tables)?.let { return it }
         }
-        return null
+        return detectHeaderless(activeRows, tables)
+    }
+
+    /**
+     * Infers transaction columns purely from data-type X-clusters when a new bank or redesign
+     * drops header rows or uses completely unfamiliar header wording.
+     * Requires at least 2 consistent rows with aligned date and decimal/currency amount columns.
+     */
+    private fun detectHeaderless(
+        activeRows: List<List<TextBlock>>,
+        tables: List<CvTableGrid>,
+    ): ColumnLayout? {
+        data class RowHit(
+            val rowIndex: Int,
+            val page: Int,
+            val y: Int,
+            val dateBlock: TextBlock,
+            val amountBlock: TextBlock,
+            val crDrBlock: TextBlock?,
+        )
+
+        val crDrRx = Regex("^\\(?\\s*(?:CR|DR|C|D)\\.?\\s*\\)?$", RegexOption.IGNORE_CASE)
+        val hits = mutableListOf<RowHit>()
+        for ((idx, row) in activeRows.withIndex()) {
+            if (row.size < 3) continue
+            val joinedLow = row.joinToString(" ") { it.text }.lowercase()
+            if (joinedLow.contains("statement period") || joinedLow.contains("total amount due") ||
+                joinedLow.contains("minimum amount due") || joinedLow.contains("payment due date") ||
+                joinedLow.contains("opening balance") || joinedLow.contains("credit limit") ||
+                joinedLow.contains("available credit") || joinedLow.contains("subtotal") ||
+                joinedLow.contains("sub total")
+            ) continue
+            val sorted = row.sortedBy { it.x }
+            val dateBlock = sorted.firstOrNull { TransactionRowParser.parseDateIso(it.text) != null } ?: continue
+            val amountBlock = sorted.lastOrNull { b ->
+                b !== dateBlock &&
+                    b.x > dateBlock.xEnd + 24 &&
+                    TransactionRowParser.parseAmount(b.text, "") != null &&
+                    (b.text.contains('.') || Regex("[₹$€£+-]|Rs\\.?|INR", RegexOption.IGNORE_CASE).containsMatchIn(b.text))
+            } ?: continue
+            val hasAlphaMiddle = sorted.any { b ->
+                b !== dateBlock && b !== amountBlock &&
+                    b.x >= dateBlock.xEnd - 4 && b.xEnd <= amountBlock.x + 8 &&
+                    b.text.any(Char::isLetter) &&
+                    !crDrRx.matches(b.text.trim())
+            }
+            if (!hasAlphaMiddle) continue
+            val crDrBlock = sorted.firstOrNull { b ->
+                b !== dateBlock && b !== amountBlock &&
+                    b.x >= amountBlock.xEnd - 2 && b.x - amountBlock.xEnd <= 48 &&
+                    crDrRx.matches(b.text.trim())
+            }
+            hits += RowHit(idx, dateBlock.page, dateBlock.y, dateBlock, amountBlock, crDrBlock)
+        }
+        if (hits.size < 2) return null
+
+        // Pick the dominant (dateX, amountX) cluster so stray summary lines cannot form a false table
+        val bestCluster = hits.map { anchor ->
+            hits.filter { h ->
+                abs(h.dateBlock.x - anchor.dateBlock.x) <= 36 &&
+                    abs(h.amountBlock.xEnd - anchor.amountBlock.xEnd) <= 44
+            }
+        }.maxByOrNull { it.size } ?: return null
+        if (bestCluster.size < 2) return null
+
+        val first = bestCluster.minBy { it.rowIndex }
+        val dateMinX = (bestCluster.minOf { it.dateBlock.x } - 12).coerceAtLeast(0)
+        val dateMaxX = bestCluster.maxOf { it.dateBlock.xEnd } + 10
+        val amtMinX = (bestCluster.minOf { it.amountBlock.x } - 16).coerceAtLeast(dateMaxX + 20)
+        val amtMaxX = bestCluster.maxOf { it.amountBlock.xEnd } + 16
+        val crDrHits = bestCluster.mapNotNull { it.crDrBlock }
+        val crDrInterval = if (crDrHits.size * 2 >= bestCluster.size) {
+            ColumnInterval(
+                xStart = maxOf(amtMaxX + 1, crDrHits.minOf { it.x } - 6),
+                xEnd = crDrHits.maxOf { it.xEnd } + 12,
+            )
+        } else null
+
+        val matchingGrid = tables.firstOrNull { g ->
+            g.page == first.page && g.columnBounds.size >= 3 && first.y in (g.yStart - 16)..(g.yEnd + 4)
+        }
+        val baseDate = ColumnInterval(dateMinX, dateMaxX)
+        val baseDesc = ColumnInterval(dateMaxX + 1, amtMinX - 1)
+        val baseAmt = ColumnInterval(amtMinX, crDrInterval?.let { it.xStart - 1 } ?: amtMaxX)
+        if (baseDesc.xEnd <= baseDesc.xStart) return null
+
+        return ColumnLayout(
+            headerRowIndex = (first.rowIndex - 1).coerceAtLeast(-1),
+            headerPage = first.page,
+            headerY = (first.y - 1).coerceAtLeast(0),
+            dateColumn = matchingGrid?.columnRangeForX((baseDate.xStart + baseDate.xEnd) / 2)
+                ?.let { ColumnInterval(it.first, it.last) } ?: baseDate,
+            descriptionColumn = baseDesc,
+            amountColumn = baseAmt,
+            creditAmountColumn = null,
+            crDrIndicatorColumn = crDrInterval,
+            ignoredIntervals = emptyList(),
+        )
     }
 
     /**
@@ -327,18 +425,40 @@ class DynamicColumnDetector {
     }
 
     private fun classifyHeader(raw: String): HeaderRole {
-        val norm = raw.lowercase()
+        val rawNorm = raw.lowercase()
             .replace(Regex("\\s+"), " ")
             .trim()
 
-        if (IGNORED_HEADER_KEYWORDS.any { norm.contains(it) }) return HeaderRole.IGNORED
-        if (CR_DR_SYNONYMS.any { matchesHeaderTerm(norm, it) }) return HeaderRole.CR_DR_INDICATOR
-        if (DATE_SYNONYMS.any { matchesHeaderTerm(norm, it) }) return HeaderRole.DATE
-        if (DESC_SYNONYMS.any { matchesHeaderTerm(norm, it) }) return HeaderRole.DESCRIPTION
-        if (AMOUNT_SYNONYMS.any { matchesHeaderTerm(norm, it) }) return HeaderRole.AMOUNT
-        if (DEBIT_SYNONYMS.any { matchesHeaderTerm(norm, it) }) return HeaderRole.DEBIT_AMOUNT
-        if (CREDIT_SYNONYMS.any { matchesHeaderTerm(norm, it) }) return HeaderRole.CREDIT_AMOUNT
-        return HeaderRole.IGNORED
+        // Always check exact ignored keywords and synonyms BEFORE OCR typo normalization
+        // so legitimate substrings like "rn" in "SerNo." are never rewritten to "m" ("semo.").
+        if (IGNORED_HEADER_KEYWORDS.any { rawNorm.contains(it) }) return HeaderRole.IGNORED
+        if (CR_DR_SYNONYMS.any { matchesHeaderTerm(rawNorm, it) }) return HeaderRole.CR_DR_INDICATOR
+        if (DATE_SYNONYMS.any { matchesHeaderTerm(rawNorm, it) }) return HeaderRole.DATE
+        if (DESC_SYNONYMS.any { matchesHeaderTerm(rawNorm, it) }) return HeaderRole.DESCRIPTION
+        if (AMOUNT_SYNONYMS.any { matchesHeaderTerm(rawNorm, it) }) return HeaderRole.AMOUNT
+        if (DEBIT_SYNONYMS.any { matchesHeaderTerm(rawNorm, it) }) return HeaderRole.DEBIT_AMOUNT
+        if (CREDIT_SYNONYMS.any { matchesHeaderTerm(rawNorm, it) }) return HeaderRole.CREDIT_AMOUNT
+
+        // OCR-normalized + fuzzy fallback for noisy/corrupted headers (e.g. "Transactlon Detalls")
+        val ocrNorm = GlobalStatementOntology.normalizeOcrTypos(rawNorm)
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        if (IGNORED_HEADER_KEYWORDS.any { ocrNorm.contains(it) }) return HeaderRole.IGNORED
+        if (CR_DR_SYNONYMS.any { matchesHeaderTerm(ocrNorm, it) }) return HeaderRole.CR_DR_INDICATOR
+        if (DATE_SYNONYMS.any { matchesHeaderTerm(ocrNorm, it) }) return HeaderRole.DATE
+        if (DESC_SYNONYMS.any { matchesHeaderTerm(ocrNorm, it) }) return HeaderRole.DESCRIPTION
+        if (AMOUNT_SYNONYMS.any { matchesHeaderTerm(ocrNorm, it) }) return HeaderRole.AMOUNT
+        if (DEBIT_SYNONYMS.any { matchesHeaderTerm(ocrNorm, it) }) return HeaderRole.DEBIT_AMOUNT
+        if (CREDIT_SYNONYMS.any { matchesHeaderTerm(ocrNorm, it) }) return HeaderRole.CREDIT_AMOUNT
+
+        return when {
+            GlobalStatementOntology.fuzzyMatchLabel(ocrNorm, DATE_SYNONYMS) != null -> HeaderRole.DATE
+            GlobalStatementOntology.fuzzyMatchLabel(ocrNorm, DESC_SYNONYMS) != null -> HeaderRole.DESCRIPTION
+            GlobalStatementOntology.fuzzyMatchLabel(ocrNorm, AMOUNT_SYNONYMS) != null -> HeaderRole.AMOUNT
+            GlobalStatementOntology.fuzzyMatchLabel(ocrNorm, DEBIT_SYNONYMS) != null -> HeaderRole.DEBIT_AMOUNT
+            GlobalStatementOntology.fuzzyMatchLabel(ocrNorm, CREDIT_SYNONYMS) != null -> HeaderRole.CREDIT_AMOUNT
+            else -> HeaderRole.IGNORED
+        }
     }
 
     private fun matchesHeaderTerm(normalizedCell: String, term: String): Boolean {
@@ -352,6 +472,7 @@ class DynamicColumnDetector {
     companion object {
         private val DATE_SYNONYMS = listOf(
             "transaction date",
+            "activity date",
             "txn date",
             "txn. date",
             "post date",
@@ -366,13 +487,16 @@ class DynamicColumnDetector {
             "transaction details",
             "transaction description",
             "transaction/ details",
+            "spend particulars",
             "merchant / description",
             "merchant name",
             "description",
             "particulars",
             "narration",
+            "activity",
             "merchant",
             "details",
+            "entry",
         )
 
         private val AMOUNT_SYNONYMS = listOf(
@@ -388,23 +512,36 @@ class DynamicColumnDetector {
             "amount (rs)",
             "billing amount",
             "debit/credit",
+            "total amt",
+            "charges",
+            "spends",
             "amount",
+            "value",
             "amt (rs.)",
             "amt",
             "inr",
+            "usd",
+            "eur",
+            "gbp",
         )
 
         private val CR_DR_SYNONYMS = listOf(
+            "dr/cr indicator",
+            "cr/dr indicator",
             "cr/dr",
             "dr/cr",
             "cr / dr",
             "dr / cr",
+            "d/c",
+            "c/d",
             "type",
         )
 
         private val DEBIT_SYNONYMS = listOf(
             "debit (in rs.)",
             "debit amount",
+            "withdrawals",
+            "withdrawal",
             "debits",
             "debit",
         )
@@ -412,6 +549,8 @@ class DynamicColumnDetector {
         private val CREDIT_SYNONYMS = listOf(
             "credit (in rs.)",
             "credit amount",
+            "deposits",
+            "deposit",
             "credits",
             "credit",
         )

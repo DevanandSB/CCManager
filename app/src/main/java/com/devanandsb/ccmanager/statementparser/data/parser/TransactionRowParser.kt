@@ -363,15 +363,29 @@ class TransactionRowParser(
     }
 
     private fun isSummaryOrNoiseDescription(desc: String): Boolean {
-        val low = desc.lowercase()
-        return low == "total" || low == "sub total" || low == "subtotal" || low.startsWith("opening balance")
+        val low = desc.lowercase().trim()
+        return low == "total" || low == "sub total" || low == "subtotal" || low == "sub-total" ||
+            low.startsWith("opening balance") ||
+            low.startsWith("balance brought forward") ||
+            low.startsWith("carried forward") ||
+            low.startsWith("subtotal") || low.startsWith("sub total") || low.startsWith("sub-total") ||
+            low.startsWith("total for ") || low.startsWith("total spends") ||
+            low.startsWith("total debits") || low.startsWith("total credits") ||
+            low.startsWith("total transactions") ||
+            low == "card total" || low == "domestic total" || low == "international total" ||
+            low == "rupay total" || low == "visa total" || low == "mastercard total"
     }
 
     private fun isLikelyNonContinuationLine(text: String): Boolean {
         val low = text.lowercase()
         return low.startsWith("page ") ||
             low.startsWith("total ") ||
+            low.startsWith("subtotal") ||
+            low.startsWith("sub total") ||
+            low.startsWith("sub-total") ||
             low.startsWith("card no") ||
+            low.startsWith("add-on card") ||
+            low.startsWith("primary card") ||
             low.contains("continued on next page") ||
             low.contains("reward points") ||
             low.startsWith("# international")

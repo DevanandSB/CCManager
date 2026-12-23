@@ -2,6 +2,7 @@ package com.devanandsb.ccmanager.statementparser.data
 
 import android.content.Context
 import android.net.Uri
+import com.devanandsb.ccmanager.data.LocalLayoutHintStore
 import com.devanandsb.ccmanager.domain.StatementDocumentClassifier
 import com.devanandsb.ccmanager.domain.StatementDocumentType
 import com.devanandsb.ccmanager.ingest.Parsers
@@ -33,6 +34,7 @@ class StatementParserRepositoryImpl(
     private val rowParser: TransactionRowParser = TransactionRowParser(columnDetector),
     private val bankPluginRegistry: BankPluginRegistry = BankPluginRegistry(),
     private val summaryAndMathVerifier: SummaryAndMathVerifier = SummaryAndMathVerifier(),
+    private val layoutHintStore: LocalLayoutHintStore = LocalLayoutHintStore(context.applicationContext),
 ) : StatementParserRepository {
 
     init {
@@ -119,9 +121,11 @@ class StatementParserRepositoryImpl(
                 )
                 val noTxnsDespiteDue = bestResult.transactions.isEmpty() &&
                     (bestResult.summary.totalAmountDue ?: BigDecimal.ZERO) > BigDecimal.ZERO
+                val hasAnyEmbeddedImages = extracted.pageGeometries.any { it.hasEmbeddedImages }
                 val mismatchWithSparsePages = !bestResult.isMathVerified &&
                     bestResult.discrepancyAmount > BigDecimal("2.00") &&
-                    (hasSparseLaterPages(extracted) || hasEmbeddedImagePagesAfterFirst(extracted))
+                    (hasSparseLaterPages(extracted) || hasEmbeddedImagePagesAfterFirst(extracted) ||
+                        (hasAnyEmbeddedImages && bestResult.summary.openingBalance != null && bestResult.summary.totalAmountDue != null))
                 val isGarbledFallbackNeeded = !bestResult.isMathVerified &&
                     MlKitOcrFallbackExtractor.isTextGarbled(extracted.rawText)
                 val missingCoreSummary = bestResult.summary.totalAmountDue == null || bestResult.summary.paymentDueDate == null
@@ -179,11 +183,14 @@ class StatementParserRepositoryImpl(
     ): ParsedStatementResult {
         val page1Rows = extracted.rows.filter { row -> row.firstOrNull()?.page == 1 }
         val allTables = extracted.pageGeometries.flatMap { it.tables }
+        val detectedBank = com.devanandsb.ccmanager.domain.Issuers.detect(extracted.rawText).orEmpty()
+        val preferredAliases = if (detectedBank.isNotBlank()) layoutHintStore.getHints(detectedBank).toAliasMap() else emptyMap()
         val initialSummary = summaryAndMathVerifier.extractSummary(
             page1Rows = page1Rows,
             rawText = extracted.rawText,
             allRows = extracted.rows,
             pageTables = allTables,
+            preferredAliases = preferredAliases,
         )
 
         val inferredYear = initialSummary.statementDate?.take(4)?.toIntOrNull()
@@ -270,8 +277,15 @@ class StatementParserRepositoryImpl(
         baseSummary: StatementSummary,
     ): ParsedStatementResult? = runCatching {
         val pages = MlKitOcrFallbackExtractor.toPageLayouts(extracted)
-        val parser = Parsers.resolve("", extracted.rawText)
-        val parsed = parser.parse(extracted.rawText, received = null, pages = pages)
+        val detectedBank = baseSummary.bankName ?: com.devanandsb.ccmanager.domain.Issuers.detect(extracted.rawText).orEmpty()
+        val preferredAliases = if (detectedBank.isNotBlank()) layoutHintStore.getHints(detectedBank).toAliasMap() else emptyMap()
+        val parsed = Parsers.parseWithRedesignFallback(
+            issuer = detectedBank,
+            text = extracted.rawText,
+            received = null,
+            pages = pages,
+            preferredAliases = preferredAliases,
+        )
         val validation = Parsers.validate(parsed)
 
         fun paiseToBd(p: Long?): BigDecimal? = p?.let {
@@ -330,6 +344,8 @@ class StatementParserRepositoryImpl(
         ingest: ParsedStatementResult,
     ): Boolean {
         if (ingest.isMathVerified && !primary.isMathVerified) return true
+        // Never replace a math-verified result with an unverified one.
+        if (primary.isMathVerified && !ingest.isMathVerified) return false
         val primaryComplete = summaryCompletenessScore(primary)
         val ingestComplete = summaryCompletenessScore(ingest)
         if (ingestComplete > primaryComplete) return true
