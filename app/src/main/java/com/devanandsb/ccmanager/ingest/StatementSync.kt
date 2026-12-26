@@ -907,7 +907,7 @@ object StatementSync {
                 .distinct()
             val cleanExpIssuer = expectedIssuer?.trim()?.takeIf { it.isNotBlank() && it != "Other" }
                 ?.let { Issuers.canonical(it) ?: it }
-            val cleanExpLast4 = expectedLast4?.trim()?.takeIf { it.length == 4 && it.all(Char::isDigit) }
+            val cleanExpLast4 = normalizeCardLast4(expectedLast4)
 
             val detectedDesc = listOfNotNull(
                 detectedIssuer?.takeIf { it != "Other" },
@@ -985,9 +985,14 @@ object StatementSync {
                 prefill.dueEpochDay != null ||
                 prefill.totalDuePaise != null
             return if (hasAnyData) {
+                val alignedPrefill = if (cleanExpLast4 != null && cleanExpLast4 in detectedLast4s && prefill.last4 != cleanExpLast4) {
+                    prefill.copy(last4 = cleanExpLast4)
+                } else {
+                    prefill
+                }
                 val cardDescriptor = buildString {
-                    if (prefill.issuer != "Other") append(prefill.issuer)
-                    prefill.last4?.let {
+                    if (alignedPrefill.issuer != "Other") append(alignedPrefill.issuer)
+                    alignedPrefill.last4?.let {
                         if (isNotEmpty()) append(' ')
                         append("•• ").append(it)
                     }
@@ -999,9 +1004,9 @@ object StatementSync {
                     message = "Statement details extracted.",
                     keep = keepForSave,
                     returnKey = if (keepForSave) mail.key else "",
-                    detectedIssuer = prefill.issuer,
-                    detectedLast4 = prefill.last4,
-                    prefill = prefill,
+                    detectedIssuer = alignedPrefill.issuer,
+                    detectedLast4 = alignedPrefill.last4,
+                    prefill = alignedPrefill,
                 )
             } else {
                 done(
@@ -1015,8 +1020,13 @@ object StatementSync {
         val card: Card? = if (forceCard != null) {
             forceCard
         } else if (interactive && preferredCard != null) {
-            val matchesPreferred = verifyStatementBelongsToCard(
-                card = preferredCard,
+            val expIssuer = expectedIssuer?.trim()?.takeIf { it.isNotBlank() && it != "Other" }
+                ?.let { Issuers.canonical(it) ?: it }
+                ?: preferredCard.issuer
+            val expLast4 = normalizeCardLast4(expectedLast4) ?: preferredCard.last4
+            val matchesPreferred = verifyStatementMatchesExpected(
+                expectedIssuer = expIssuer,
+                expectedLast4 = expLast4,
                 pdfIssuer = pdfIssuer,
                 senderIssuer = senderIssuer,
                 candidateLast4s = candidateLast4s,
@@ -1027,7 +1037,11 @@ object StatementSync {
                     effIssuer?.takeIf { it.isNotBlank() && it != "Other" },
                     candidateLast4s.firstOrNull()?.let { "•• $it" },
                 ).joinToString(" ").ifBlank { "unknown card" }
-                val expectedDesc = "${preferredCard.nickname} (•• ${preferredCard.last4})"
+                val expectedDesc = if (Issuers.sameIssuer(expIssuer, preferredCard.issuer) && expLast4 == preferredCard.last4) {
+                    "${preferredCard.nickname} (•• ${preferredCard.last4})"
+                } else {
+                    "$expIssuer (•• $expLast4)"
+                }
                 return done(
                     outcome = "statement_mismatch",
                     detail = "Statement ($detectedDesc) doesn't match $expectedDesc.",
@@ -1256,8 +1270,40 @@ object StatementSync {
     internal const val OLD_STATEMENT_DAYS_THRESHOLD = 30L
 
     /**
+     * Normalizes a card number input or last-4 value into strictly 4 digits.
+     * For full card numbers (12-19 digits, e.g. 16-digit Visa/MC/RuPay or 15-digit Amex),
+     * returns only the last 4 digits.
+     */
+    internal fun normalizeCardLast4(raw: String?): String? {
+        val digits = raw?.filter(Char::isDigit) ?: return null
+        return when {
+            digits.length == 4 -> digits
+            digits.length in 12..19 -> digits.takeLast(4)
+            else -> null
+        }
+    }
+
+    /**
+     * Extracts the last 4 digits from the EditScreen card input state.
+     * - In Last 4 only mode, accepts exactly 4 digits from [last4].
+     * - In Full number mode, takes only the last 4 digits when a full card number is entered (12-19 digits),
+     *   falls back to [last4] only when [number] is blank (existing card with encrypted number), and returns
+     *   null when the user has typed an incomplete card number.
+     */
+    internal fun extractLast4FromCardInput(number: String, last4: String, manualLast4Mode: Boolean): String? {
+        if (manualLast4Mode) return last4.filter(Char::isDigit).takeIf { it.length == 4 }
+        val numDigits = number.filter(Char::isDigit)
+        return when {
+            numDigits.length in 12..19 -> numDigits.takeLast(4)
+            numDigits.isEmpty() -> last4.filter(Char::isDigit).takeIf { it.length == 4 }
+            else -> null
+        }
+    }
+
+    /**
      * Strictly verifies that BOTH the bank name and the last 4 digits of the unlocked statement PDF
-     * match [expectedIssuer] and [expectedLast4]. Fails closed when either cannot be verified.
+     * match [expectedIssuer] and [expectedLast4]. If [expectedLast4] is a full card number (e.g. 16 digits),
+     * only its last 4 digits are compared. Fails closed when either cannot be verified.
      */
     internal fun verifyStatementMatchesExpected(
         expectedIssuer: String,
@@ -1268,8 +1314,7 @@ object StatementSync {
         text: String,
     ): Boolean {
         val normExpectedIssuer = Issuers.canonical(expectedIssuer) ?: return false
-        val cleanExpectedLast4 = expectedLast4.trim()
-        if (cleanExpectedLast4.length != 4 || !cleanExpectedLast4.all(Char::isDigit)) return false
+        val cleanExpectedLast4 = normalizeCardLast4(expectedLast4) ?: return false
 
         val effIssuer = Issuers.canonical(pdfIssuer ?: senderIssuer) ?: return false
         if (!Issuers.matchesWithCobrand(normExpectedIssuer, effIssuer, text)) {

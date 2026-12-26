@@ -447,6 +447,61 @@ class EmailSyncLogicTest {
     }
 
     @Test
+    fun `normalizeCardLast4 and extractLast4FromCardInput handle 16-digit numbers and validate inputs`() {
+        assertEquals("4321", StatementSync.normalizeCardLast4("4321"))
+        assertEquals("4321", StatementSync.normalizeCardLast4("4111222233334321"))
+        assertEquals("4321", StatementSync.normalizeCardLast4("4111 2222 3333 4321"))
+        assertEquals("0005", StatementSync.normalizeCardLast4("378282246310005"))
+        assertNull(StatementSync.normalizeCardLast4("411122"))
+        assertNull(StatementSync.normalizeCardLast4("123"))
+        assertNull(StatementSync.normalizeCardLast4(""))
+
+        // Full number mode: takes only last 4 of 16-digit card number
+        assertEquals("4321", StatementSync.extractLast4FromCardInput("4111 2222 3333 4321", "", manualLast4Mode = false))
+        // Full number mode: takes last 4 of 15-digit Amex number
+        assertEquals("0005", StatementSync.extractLast4FromCardInput("378282246310005", "", manualLast4Mode = false))
+        // Full number mode: falls back to stored last4 only when number is empty
+        assertEquals("9988", StatementSync.extractLast4FromCardInput("", "9988", manualLast4Mode = false))
+        // Full number mode: rejects incomplete card number even if stale last4 is present
+        assertNull(StatementSync.extractLast4FromCardInput("411122", "9988", manualLast4Mode = false))
+        // Last 4 only mode: strictly reads 4 digits from last4
+        assertEquals("7654", StatementSync.extractLast4FromCardInput("4111222233334321", "7654", manualLast4Mode = true))
+        assertNull(StatementSync.extractLast4FromCardInput("4111222233334321", "76", manualLast4Mode = true))
+
+        val hdfcText = "HDFC Bank Credit Card Statement\nCard No: 5123 XXXX XXXX 4321"
+        assertTrue(
+            StatementSync.verifyStatementMatchesExpected(
+                expectedIssuer = "HDFC Bank",
+                expectedLast4 = "4111 2222 3333 4321",
+                pdfIssuer = "HDFC Bank",
+                senderIssuer = null,
+                candidateLast4s = listOf("4321"),
+                text = hdfcText,
+            ),
+        )
+        assertFalse(
+            StatementSync.verifyStatementMatchesExpected(
+                expectedIssuer = "ICICI Bank",
+                expectedLast4 = "4111 2222 3333 4321",
+                pdfIssuer = "HDFC Bank",
+                senderIssuer = null,
+                candidateLast4s = listOf("4321"),
+                text = hdfcText,
+            ),
+        )
+        assertFalse(
+            StatementSync.verifyStatementMatchesExpected(
+                expectedIssuer = "HDFC Bank",
+                expectedLast4 = "4111 2222 3333 9999",
+                pdfIssuer = "HDFC Bank",
+                senderIssuer = null,
+                candidateLast4s = listOf("4321"),
+                text = hdfcText,
+            ),
+        )
+    }
+
+    @Test
     fun `findDuplicateStatement detects fileHash or same card statement cycle and total`() {
         val stmt = Statement(
             id = 7L,

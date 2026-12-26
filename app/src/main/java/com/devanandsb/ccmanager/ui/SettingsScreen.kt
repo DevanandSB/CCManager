@@ -50,6 +50,7 @@ import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.foundation.border
 import androidx.compose.material.icons.outlined.PhotoCamera
+import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Screenshot
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.WifiOff
@@ -60,6 +61,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -163,6 +165,7 @@ fun SettingsScreen(
     var confirmWipe by remember { mutableStateOf(false) }
     var wiping by remember { mutableStateOf(false) }
     var showLockdownDialog by remember { mutableStateOf(false) }
+    var showReminderTimeDialog by remember { mutableStateOf(false) }
     var tick by remember { mutableIntStateOf(0) }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         tick++
@@ -189,6 +192,50 @@ fun SettingsScreen(
     }
     val connectedAccounts = remember(mailAccounts) {
         mailAccounts.filter { it.user.isNotBlank() }
+    }
+
+    if (showReminderTimeDialog) {
+        ReminderTimeDialog(
+            initialHour = reminderHour,
+            initialMinute = reminderMinute,
+            initialSelected = reminderConfigured,
+            onDismiss = { showReminderTimeDialog = false },
+            onSave = { h, m ->
+                reminderHour = h
+                reminderMinute = m
+                reminderConfigured = true
+                prefs.defaultReminderHour = h
+                prefs.defaultReminderMinute = m
+                prefs.reminderTimeConfigured = true
+                if (!inspection) {
+                    val customIds = prefs.customReminderCardIds.mapNotNull { it.toLongOrNull() }.toSet()
+                    scope.launch(Dispatchers.IO) {
+                        CardsApp.from(context).repo.applyReminderTimeToDefaults(h, m, customIds)
+                    }
+                }
+                showReminderTimeDialog = false
+            },
+            onResetAll = { h, m ->
+                reminderHour = h
+                reminderMinute = m
+                reminderConfigured = true
+                prefs.defaultReminderHour = h
+                prefs.defaultReminderMinute = m
+                prefs.reminderTimeConfigured = true
+                prefs.customReminderCardIds = emptySet()
+                if (!inspection) {
+                    scope.launch(Dispatchers.IO) {
+                        CardsApp.from(context).repo.applyReminderTimeToAll(h, m)
+                    }
+                }
+                Toast.makeText(
+                    context,
+                    "Applied ${ReminderTime.format(h, m)} to all cards",
+                    Toast.LENGTH_SHORT,
+                ).show()
+                showReminderTimeDialog = false
+            },
+        )
     }
 
     if (confirmWipe) {
@@ -557,7 +604,7 @@ fun SettingsScreen(
                     }
                 }
                 SettingsTab.Sync -> {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (!BuildConfig.OFFLINE_BUILD) Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Row(
                             Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -568,7 +615,7 @@ fun SettingsScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.weight(1f),
                             )
-                            if (!BuildConfig.OFFLINE_BUILD && connectedAccounts.isNotEmpty()) {
+                            if (connectedAccounts.isNotEmpty()) {
                                 if (mailSyncRunning) {
                                     CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
                                 } else {
@@ -583,42 +630,7 @@ fun SettingsScreen(
                             }
                         }
 
-                        if (BuildConfig.OFFLINE_BUILD) {
-                            VaultCardContainer(contentPadding = PaddingValues(18.dp)) {
-                                Row(
-                                    Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                                ) {
-                                    Box(
-                                        Modifier
-                                            .size(42.dp)
-                                            .clip(RoundedCornerShape(13.dp))
-                                            .background(MaterialTheme.colorScheme.surfaceContainerHigh),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Icon(
-                                            Icons.Outlined.WifiOff,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(20.dp),
-                                        )
-                                    }
-                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                        Text(
-                                            "OS-Enforced Offline Build",
-                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                                            color = MaterialTheme.colorScheme.onSurface,
-                                        )
-                                        Text(
-                                            "INTERNET permission, IMAP sync, OTA updates & Play Integrity are compiled out. Import PDFs locally anytime.",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                    }
-                                }
-                            }
-                        } else if (connectedAccounts.isEmpty()) {
+                        if (connectedAccounts.isEmpty()) {
                             VaultCardContainer(contentPadding = PaddingValues(18.dp)) {
                                 Row(
                                     Modifier.fillMaxWidth(),
@@ -666,7 +678,7 @@ fun SettingsScreen(
                             }
                         }
 
-                        if (!BuildConfig.OFFLINE_BUILD) Panel(padded = false) {
+                        Panel(padded = false) {
                             SettingsSwitchRow(
                                 icon = Icons.Outlined.WifiOff,
                                 title = "100% offline mode",
@@ -818,52 +830,18 @@ fun SettingsScreen(
                                 }
                             }
                             RowDivider(inset = false)
-                            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                VaultReminderClock(
-                                    hour24 = reminderHour,
-                                    minute = reminderMinute,
-                                    isSelected = reminderConfigured,
-                                    onTimeChange = { h, m ->
-                                        reminderHour = h
-                                        reminderMinute = m
-                                        reminderConfigured = true
-                                        prefs.defaultReminderHour = h
-                                        prefs.defaultReminderMinute = m
-                                        prefs.reminderTimeConfigured = true
-                                        if (!inspection) {
-                                            val customIds = prefs.customReminderCardIds.mapNotNull { it.toLongOrNull() }.toSet()
-                                            scope.launch(Dispatchers.IO) {
-                                                CardsApp.from(context).repo.applyReminderTimeToDefaults(h, m, customIds)
-                                            }
-                                        }
-                                    },
-                                    title = "Default notification time",
-                                    subtitle = "Used by every card unless overridden in Alerts",
-                                )
-                                if (reminderConfigured) {
-                                    TextButton(
-                                        onClick = {
-                                            prefs.customReminderCardIds = emptySet()
-                                            if (!inspection) {
-                                                scope.launch(Dispatchers.IO) {
-                                                    CardsApp.from(context).repo.applyReminderTimeToAll(reminderHour, reminderMinute)
-                                                }
-                                            }
-                                            Toast.makeText(
-                                                context,
-                                                "Applied ${ReminderTime.format(reminderHour, reminderMinute)} to all cards",
-                                                Toast.LENGTH_SHORT,
-                                            ).show()
-                                        },
-                                        modifier = Modifier.align(Alignment.End),
-                                    ) {
-                                        Text(
-                                            "Reset all cards to ${ReminderTime.format(reminderHour, reminderMinute)}",
-                                            style = MaterialTheme.typography.labelLarge,
-                                        )
-                                    }
-                                }
-                            }
+                            ListRow(
+                                icon = Icons.Outlined.Schedule,
+                                title = "Default notification time",
+                                subtitle = if (reminderConfigured) {
+                                    "${ReminderTime.format(reminderHour, reminderMinute)} · Used by cards without a custom time"
+                                } else {
+                                    "Not set · Tap to choose a time"
+                                },
+                                iconTint = MaterialTheme.colorScheme.primary,
+                                chevron = true,
+                                onClick = { showReminderTimeDialog = true },
+                            )
                             RowDivider(inset = false)
                             ListRow(
                                 icon = Icons.Outlined.NotificationsActive,
@@ -1117,6 +1095,92 @@ private fun AutofillRow() {
                 .onFailure { try { context.startActivity(Intent(Settings.ACTION_SETTINGS)) } catch (_: Exception) {} }
         },
     )
+}
+
+@Composable
+private fun ReminderTimeDialog(
+    initialHour: Int,
+    initialMinute: Int,
+    initialSelected: Boolean,
+    onDismiss: () -> Unit,
+    onSave: (hour24: Int, minute: Int) -> Unit,
+    onResetAll: (hour24: Int, minute: Int) -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    var draftHour by remember { mutableIntStateOf(initialHour) }
+    var draftMinute by remember { mutableIntStateOf(initialMinute) }
+    var draftSelected by remember { mutableStateOf(initialSelected) }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        SecureDialogWindow()
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp),
+            shape = RoundedCornerShape(28.dp),
+            color = cs.surfaceContainerLow,
+            tonalElevation = 4.dp,
+            border = androidx.compose.foundation.BorderStroke(
+                1.dp,
+                cs.outlineVariant.copy(alpha = 0.45f),
+            ),
+            shadowElevation = 18.dp,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                VaultReminderClock(
+                    hour24 = draftHour,
+                    minute = draftMinute,
+                    isSelected = draftSelected,
+                    onTimeChange = { h, m ->
+                        draftHour = h
+                        draftMinute = m
+                        draftSelected = true
+                    },
+                    title = "Default notification time",
+                    subtitle = "Used by every card unless overridden in Alerts",
+                )
+                if (draftSelected) {
+                    TextButton(
+                        onClick = { onResetAll(draftHour, draftMinute) },
+                        modifier = Modifier.align(Alignment.End),
+                    ) {
+                        Text(
+                            "Apply ${ReminderTime.format(draftHour, draftMinute)} to all cards",
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = onDismiss,
+                        shape = CircleShape,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("Cancel")
+                    }
+                    Button(
+                        onClick = { onSave(draftHour, draftMinute) },
+                        shape = CircleShape,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("Save")
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable
