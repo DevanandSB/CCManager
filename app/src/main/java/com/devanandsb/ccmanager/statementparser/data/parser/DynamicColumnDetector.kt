@@ -231,23 +231,23 @@ class DynamicColumnDetector {
         }
 
         val dateCell = classified.firstOrNull { it.role == HeaderRole.DATE } ?: return null
-        val descCell = classified.firstOrNull { it.role == HeaderRole.DESCRIPTION } ?: return null
-        val amountCell = classified.firstOrNull { it.role == HeaderRole.AMOUNT }
-        val debitCell = classified.firstOrNull { it.role == HeaderRole.DEBIT_AMOUNT }
-        val creditCell = classified.firstOrNull { it.role == HeaderRole.CREDIT_AMOUNT }
-        val crDrCell = classified.firstOrNull { it.role == HeaderRole.CR_DR_INDICATOR }
+        // Ignore left sidebar headings sitting to the left of Date (e.g. "SPENDS OVERVIEW" on ICICI)
+        val tableCells = classified.filter { it.x >= dateCell.x - 16 }.sortedBy { it.x }
+        val descCell = tableCells.firstOrNull { it.role == HeaderRole.DESCRIPTION } ?: return null
+        val amountCell = tableCells.firstOrNull { it.role == HeaderRole.AMOUNT }
+        val debitCell = tableCells.firstOrNull { it.role == HeaderRole.DEBIT_AMOUNT }
+        val creditCell = tableCells.firstOrNull { it.role == HeaderRole.CREDIT_AMOUNT }
+        val crDrCell = tableCells.firstOrNull { it.role == HeaderRole.CR_DR_INDICATOR }
 
         // Require Date + Description + (Amount OR separate Debit/Credit)
         val primaryAmountCell = amountCell ?: debitCell ?: creditCell ?: return null
 
         // Sanity check: avoid matching narrative prose or formula equation lines
-        val joinedLow = mergedCells.joinToString(" ") { it.text }.lowercase()
+        val joinedLow = tableCells.joinToString(" ") { it.text }.lowercase()
         if (joinedLow.contains("previous balance") && joinedLow.contains("=")) return null
-        if (mergedCells.sumOf { it.text.length } > 170) return null
+        if (tableCells.sumOf { it.text.length } > 170) return null
         if (dateCell.x >= primaryAmountCell.xEnd) return null
 
-        // Ignore left sidebar headings sitting to the left of Date (e.g. "SPENDS OVERVIEW")
-        val tableCells = classified.filter { it.x >= dateCell.x - 16 }.sortedBy { it.x }
         val baseIntervals = buildIntervals(tableCells)
         val headerPage = sorted.first().page
         val headerY = sorted.first().y
@@ -573,6 +573,7 @@ class DynamicColumnDetector {
             "foreign",
             "balance",
             "mcc",
+            "overview",
         )
 
         private val ILLUSTRATION_STOP_MARKERS = listOf(
@@ -587,6 +588,8 @@ class DynamicColumnDetector {
             "key fact statement",
             "most important terms",
             "glossary",
+            "assume no previous amount",
+            "interest will be charged according to",
         )
     }
 }

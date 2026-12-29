@@ -1,5 +1,6 @@
 package com.devanandsb.ccmanager.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -28,9 +29,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Key
+import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
@@ -55,6 +58,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.text.font.FontWeight
@@ -63,6 +70,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -260,24 +268,32 @@ fun PasswordsScreen(
         }
     }
 
+    val cs = MaterialTheme.colorScheme
+    val isDark = LocalIsDark.current
+
     Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
+        containerColor = cs.background,
         topBar = {
             VaultTopAppBar(
                 title = "PDF Passwords",
+                subtitle = if (!checkingLock && unlocked && loaded) {
+                    if (entries.isEmpty()) "Encrypted vault" else "${entries.size} saved in vault"
+                } else {
+                    null
+                },
                 onBack = onBack,
             )
         },
         bottomBar = {
             if (!checkingLock && unlocked && loaded) {
                 Surface(
-                    color = MaterialTheme.colorScheme.background,
+                    color = cs.background,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column(modifier = Modifier.fillMaxWidth().navigationBarsPadding()) {
                         HorizontalDivider(
                             thickness = 0.5.dp,
-                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+                            color = cs.outlineVariant.copy(alpha = 0.35f),
                         )
                         VaultPrimaryButton(
                             text = if (allSelectable.isEmpty()) "Add a card first" else "Add password",
@@ -299,58 +315,97 @@ fun PasswordsScreen(
         }
         if (!unlocked || !loaded) {
             Box(
-                Modifier.fillMaxSize().padding(pad).padding(horizontal = Gutter),
+                Modifier
+                    .fillMaxSize()
+                    .padding(pad)
+                    .padding(horizontal = Gutter),
                 contentAlignment = Alignment.Center,
             ) {
-                Column(
-                    Modifier.fillMaxWidth().padding(horizontal = 12.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(20.dp),
+                Surface(
+                    shape = RoundedCornerShape(28.dp),
+                    color = cs.surfaceContainerLow,
+                    border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = if (isDark) 0.45f else 0.55f)),
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Box(
-                        Modifier
-                            .size(96.dp)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.primary),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            Icons.Outlined.Lock,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onPrimary,
-                            modifier = Modifier.size(40.dp),
-                        )
-                    }
                     Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .drawBehind {
+                                drawCircle(
+                                    brush = Brush.radialGradient(
+                                        colors = listOf(cs.primary.copy(alpha = if (isDark) 0.16f else 0.10f), Color.Transparent),
+                                        center = Offset(size.width * 0.5f, 0f),
+                                        radius = size.width * 0.85f,
+                                    ),
+                                    center = Offset(size.width * 0.5f, 0f),
+                                    radius = size.width * 0.85f,
+                                )
+                            }
+                            .padding(horizontal = 24.dp, vertical = 28.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(18.dp),
                     ) {
-                        Text(
-                            "Protected by device security",
-                            style = MaterialTheme.typography.headlineMedium,
-                            textAlign = TextAlign.Center,
-                        )
-                        Text(
-                            authError ?: "Use fingerprint or face unlock to view saved statement passwords.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = TextAlign.Center,
-                        )
-                    }
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        VaultTonalButton(
-                            text = "Back",
-                            onClick = onBack,
-                            modifier = Modifier.weight(1f),
-                        )
-                        VaultPrimaryButton(
-                            text = "Unlock",
-                            onClick = { unlockAttempt++ },
-                            modifier = Modifier.weight(1f),
-                        )
+                        Box(
+                            Modifier
+                                .size(72.dp)
+                                .clip(CircleShape)
+                                .background(cs.primary.copy(alpha = if (isDark) 0.18f else 0.12f))
+                                .border(1.dp, cs.primary.copy(alpha = 0.35f), CircleShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                Icons.Outlined.Lock,
+                                contentDescription = null,
+                                tint = cs.primary,
+                                modifier = Modifier.size(32.dp),
+                            )
+                        }
+                        Surface(
+                            shape = CircleShape,
+                            color = cs.primaryContainer.copy(alpha = if (isDark) 0.6f else 0.85f),
+                        ) {
+                            Text(
+                                "VAULT PROTECTED",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    letterSpacing = 0.8.sp,
+                                ),
+                                color = cs.onPrimaryContainer,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                            )
+                        }
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                "Protected by device security",
+                                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                                color = cs.onSurface,
+                                textAlign = TextAlign.Center,
+                            )
+                            Text(
+                                authError ?: "Verify fingerprint, face, or device lock to view saved statement passwords.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = cs.onSurfaceVariant,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            VaultTonalButton(
+                                text = "Back",
+                                onClick = onBack,
+                                modifier = Modifier.weight(1f),
+                            )
+                            VaultPrimaryButton(
+                                text = "Unlock",
+                                onClick = { unlockAttempt++ },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
                     }
                 }
             }
@@ -364,197 +419,342 @@ fun PasswordsScreen(
                 .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = Gutter)
-                .padding(top = 16.dp, bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(18.dp),
+                .padding(top = 12.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
-            // Privacy status banner matching Stitch pdf_passwords_security/code.html
-            val status = VaultStatus
-            VaultCardContainer(
-                containerColor = if (deviceSecure) status.goodContainer else status.warnContainer,
-                borderColor = (if (deviceSecure) status.good else status.warn).copy(alpha = 0.25f),
-                contentPadding = PaddingValues(16.dp),
+            // App-themed Vault Security Summary Card
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = cs.surfaceContainerLow,
+                border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = if (isDark) 0.45f else 0.55f)),
+                modifier = Modifier.fillMaxWidth(),
             ) {
-                Row(
-                    verticalAlignment = Alignment.Top,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .drawBehind {
+                            drawCircle(
+                                brush = Brush.radialGradient(
+                                    colors = listOf(cs.primary.copy(alpha = if (isDark) 0.16f else 0.09f), Color.Transparent),
+                                    center = Offset(size.width * 0.9f, 0f),
+                                    radius = size.width * 0.7f,
+                                ),
+                                center = Offset(size.width * 0.9f, 0f),
+                                radius = size.width * 0.7f,
+                            )
+                        }
+                        .padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    Icon(
-                        Icons.Outlined.VerifiedUser,
-                        contentDescription = null,
-                        tint = if (deviceSecure) status.onGoodContainer else status.onWarnContainer,
-                        modifier = Modifier.size(22.dp).padding(top = 1.dp),
-                    )
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            if (deviceSecure) "Locked safely on your phone" else "Device lock is off",
-                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                            color = if (deviceSecure) status.onGoodContainer else status.onWarnContainer,
-                        )
-                        Text(
-                            if (deviceSecure) {
-                                "Only you can open these details with your fingerprint or phone PIN."
-                            } else {
-                                "Set a PIN, pattern, or fingerprint lock in Android Settings to protect these passwords."
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (deviceSecure) status.onGoodContainer.copy(alpha = 0.88f) else status.onWarnContainer.copy(alpha = 0.88f),
-                        )
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        Box(
+                            Modifier
+                                .size(48.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(cs.primary.copy(alpha = if (isDark) 0.18f else 0.12f))
+                                .border(1.dp, cs.primary.copy(alpha = 0.28f), RoundedCornerShape(14.dp)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                if (deviceSecure) Icons.Outlined.VerifiedUser else Icons.Outlined.Shield,
+                                contentDescription = null,
+                                tint = cs.primary,
+                                modifier = Modifier.size(24.dp),
+                            )
+                        }
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                if (deviceSecure) "Encrypted on this device" else "Device lock is off",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                color = cs.onSurface,
+                            )
+                            Text(
+                                if (deviceSecure) {
+                                    "Only unlocked by your fingerprint, face, or phone PIN."
+                                } else {
+                                    "Enable a screen lock in Android Settings to protect saved passwords."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = cs.onSurfaceVariant,
+                            )
+                        }
+                    }
+
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Surface(
+                            shape = CircleShape,
+                            color = cs.primaryContainer.copy(alpha = if (isDark) 0.6f else 0.85f),
+                        ) {
+                            Text(
+                                if (deviceSecure) "DEVICE PROTECTED" else "LOCK RECOMMENDED",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    letterSpacing = 0.6.sp,
+                                ),
+                                color = cs.onPrimaryContainer,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            )
+                        }
+                        Surface(
+                            shape = CircleShape,
+                            color = cs.surfaceContainerHigh,
+                        ) {
+                            Text(
+                                "${entries.size} ${if (entries.size == 1) "PASSWORD" else "PASSWORDS"}",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = FontWeight.SemiBold,
+                                    letterSpacing = 0.6.sp,
+                                ),
+                                color = cs.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            )
+                        }
                     }
                 }
             }
 
-            // Remembered passwords grouped clearly with the card they belong to
+            // Remembered passwords section
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Column(
-                    Modifier.fillMaxWidth().padding(horizontal = 4.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    Text(
-                        "Remembered passwords",
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                    )
-                    Text(
-                        "Every password is linked to a card's statement PDF",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
+                Text(
+                    "SAVED PASSWORDS",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.8.sp,
+                    ),
+                    color = cs.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 4.dp),
+                )
 
                 if (entries.isEmpty()) {
-                    VaultCardContainer {
+                    Surface(
+                        shape = RoundedCornerShape(22.dp),
+                        color = cs.surfaceContainerLow,
+                        border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = if (isDark) 0.42f else 0.55f)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
                         Column(
-                            Modifier.fillMaxWidth().padding(vertical = 16.dp),
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 24.dp, vertical = 32.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             Box(
                                 Modifier
-                                    .size(48.dp)
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                                    .size(56.dp)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(cs.primary.copy(alpha = if (isDark) 0.16f else 0.10f))
+                                    .border(1.dp, cs.primary.copy(alpha = 0.25f), RoundedCornerShape(16.dp)),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Icon(Icons.Outlined.Key, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
+                                Icon(
+                                    Icons.Outlined.Key,
+                                    contentDescription = null,
+                                    tint = cs.primary,
+                                    modifier = Modifier.size(26.dp),
+                                )
                             }
                             Text(
-                                "No saved statement passwords yet",
-                                style = MaterialTheme.typography.titleSmall,
+                                "No saved PDF passwords yet",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                color = cs.onSurface,
                                 textAlign = TextAlign.Center,
                             )
                             Text(
                                 if (allSelectable.isEmpty()) {
-                                    "Add a card to your wallet first. Every statement password must be linked to a card."
+                                    "Add a credit card first. Every statement password must be linked to a card."
                                 } else {
-                                    "Save a password linked to any card so its PDF statements unlock automatically."
+                                    "Save a password linked to any card so its statement PDFs unlock automatically."
                                 },
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = cs.onSurfaceVariant,
                                 textAlign = TextAlign.Center,
                             )
                         }
                     }
                 } else {
-                    Panel(padded = false) {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         entries.forEachIndexed { index, entry ->
-                            if (index > 0) RowDivider()
                             val card = entry.cardId?.let { cardsById[it] }
                             val key = "${entry.cardId ?: "none"}:${entry.password}:$index"
                             val shown = key in revealedKeys
+                            val isUnlinked = card == null && entry.cardLabel.isBlank()
                             val cardTitle = when {
-                                card != null -> "${card.nickname} · •• ${card.last4}"
+                                card != null -> card.nickname
                                 entry.cardLabel.isNotBlank() -> entry.cardLabel
                                 else -> "Unlinked PDF password"
                             }
-                            val cardSub = when {
-                                card != null -> card.issuer
+                            val cardMeta = when {
+                                card != null -> "${card.issuer} · •• ${card.last4}"
                                 entry.cardLabel.isNotBlank() -> "Saved card"
-                                allSelectable.isNotEmpty() -> "Tap to tag a card"
+                                allSelectable.isNotEmpty() -> "Tap to link a card"
                                 else -> "Needs a card"
                             }
 
-                            Row(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .then(
-                                        if (activeCards.isNotEmpty() || cards.isNotEmpty()) {
-                                            Modifier.clickable { assignTargetIndex = index }
-                                        } else {
-                                            Modifier
-                                        },
-                                    )
-                                    .heightIn(min = 68.dp)
-                                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
+                            Surface(
+                                shape = RoundedCornerShape(20.dp),
+                                color = cs.surfaceContainerLow,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (isUnlinked && allSelectable.isNotEmpty()) {
+                                        cs.primary.copy(alpha = 0.4f)
+                                    } else {
+                                        cs.outlineVariant.copy(alpha = if (isDark) 0.42f else 0.55f)
+                                    },
+                                ),
+                                modifier = Modifier.fillMaxWidth(),
                             ) {
-                                if (card != null) {
-                                    BankBadge(card.issuer, size = 38.dp)
-                                } else {
-                                    Box(
-                                        Modifier
-                                            .size(38.dp)
-                                            .clip(RoundedCornerShape(11.dp))
-                                            .background(MaterialTheme.colorScheme.surfaceContainerHigh),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Icon(
-                                            Icons.Outlined.Key,
-                                            null,
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(19.dp),
-                                        )
-                                    }
-                                }
-
                                 Column(
-                                    Modifier.weight(1f).padding(start = 14.dp, end = 6.dp),
-                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    Modifier.padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(12.dp),
                                 ) {
-                                    Text(
-                                        cardTitle,
-                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    Text(
-                                        cardSub,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = if (card == null && entry.cardLabel.isBlank() && activeCards.isNotEmpty()) {
-                                            MaterialTheme.colorScheme.primary
+                                    // Card identity header
+                                    Row(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .then(
+                                                if (allSelectable.isNotEmpty()) {
+                                                    Modifier.clickable { assignTargetIndex = index }
+                                                } else {
+                                                    Modifier
+                                                },
+                                            ),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
+                                        if (card != null) {
+                                            BankBadge(card.issuer, size = 40.dp)
                                         } else {
-                                            MaterialTheme.colorScheme.onSurfaceVariant
-                                        },
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    Text(
-                                        if (shown) entry.password else "•".repeat(entry.password.length.coerceIn(6, 12)),
-                                        style = MonoSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
+                                            Box(
+                                                Modifier
+                                                    .size(40.dp)
+                                                    .clip(RoundedCornerShape(12.dp))
+                                                    .background(cs.primary.copy(alpha = if (isDark) 0.16f else 0.10f)),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Icon(
+                                                    Icons.Outlined.Key,
+                                                    contentDescription = null,
+                                                    tint = cs.primary,
+                                                    modifier = Modifier.size(20.dp),
+                                                )
+                                            }
+                                        }
 
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    IconButton(
-                                        onClick = {
-                                            revealedKeys = if (shown) revealedKeys - key else revealedKeys + key
-                                        },
+                                        Column(
+                                            Modifier.weight(1f),
+                                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                                        ) {
+                                            Text(
+                                                cardTitle,
+                                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                                color = cs.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                cardMeta,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = if (isUnlinked && allSelectable.isNotEmpty()) {
+                                                    cs.primary
+                                                } else {
+                                                    cs.onSurfaceVariant
+                                                },
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+
+                                        if (allSelectable.isNotEmpty()) {
+                                            Surface(
+                                                shape = CircleShape,
+                                                color = cs.surfaceContainerHigh,
+                                            ) {
+                                                Row(
+                                                    Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                ) {
+                                                    Icon(
+                                                        Icons.Outlined.Link,
+                                                        contentDescription = null,
+                                                        tint = cs.onSurfaceVariant,
+                                                        modifier = Modifier.size(13.dp),
+                                                    )
+                                                    Text(
+                                                        if (card != null) "Change" else "Link",
+                                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                        color = cs.onSurfaceVariant,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    // Password vault strip
+                                    Row(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .background(if (isDark) cs.surfaceContainer else cs.surfaceContainerHighest.copy(alpha = 0.55f))
+                                            .border(
+                                                0.75.dp,
+                                                cs.outlineVariant.copy(alpha = if (isDark) 0.35f else 0.45f),
+                                                RoundedCornerShape(14.dp),
+                                            )
+                                            .padding(start = 14.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
                                     ) {
                                         Icon(
-                                            if (shown) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
-                                            if (shown) "Hide" else "Reveal",
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            Icons.Outlined.Lock,
+                                            contentDescription = null,
+                                            tint = cs.primary,
+                                            modifier = Modifier.size(15.dp),
                                         )
-                                    }
-                                    IconButton(
-                                        onClick = {
-                                            val next = entries.toMutableList().apply { removeAt(index) }
-                                            revealedKeys -= key
-                                            persistEntries(next, "Password removed")
-                                        },
-                                    ) {
-                                        Icon(Icons.Outlined.Delete, "Forget", tint = Danger)
+                                        Spacer(Modifier.width(10.dp))
+                                        Text(
+                                            if (shown) entry.password else "•".repeat(entry.password.length.coerceIn(6, 14)),
+                                            style = MonoMedium,
+                                            color = if (shown) cs.onSurface else cs.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        IconButton(
+                                            onClick = {
+                                                revealedKeys = if (shown) revealedKeys - key else revealedKeys + key
+                                            },
+                                        ) {
+                                            Icon(
+                                                if (shown) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                                contentDescription = if (shown) "Hide password" else "Reveal password",
+                                                tint = if (shown) cs.primary else cs.onSurfaceVariant,
+                                                modifier = Modifier.size(20.dp),
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = {
+                                                val next = entries.toMutableList().apply { removeAt(index) }
+                                                revealedKeys -= key
+                                                persistEntries(next, "Password removed")
+                                            },
+                                        ) {
+                                            Icon(
+                                                Icons.Outlined.DeleteOutline,
+                                                contentDescription = "Delete password",
+                                                tint = cs.error,
+                                                modifier = Modifier.size(20.dp),
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -568,10 +768,9 @@ fun PasswordsScreen(
     assignTargetIndex?.let { idx ->
         val current = entries.getOrNull(idx)
         if (current != null) {
-            val allSelectable = cards.sortedWith(compareBy<Card> { it.archivedAt != null }.thenBy { it.nickname.lowercase() })
             EditSheet(
-                title = "Which card is this for?",
-                note = "Link this remembered PDF password to the card whose statement it unlocks.",
+                title = "Link to card",
+                note = "Choose which card's statement PDF this password unlocks.",
                 onDismiss = { assignTargetIndex = null },
                 confirmLabel = "Done",
                 onConfirm = { assignTargetIndex = null },
@@ -580,15 +779,20 @@ fun PasswordsScreen(
                     Text(
                         "Add a card to your wallet first to link this password.",
                         style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = cs.onSurfaceVariant,
                     )
                 } else {
-                    Panel(padded = false) {
-                        allSelectable.forEachIndexed { i, c ->
-                            if (i > 0) RowDivider()
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        allSelectable.forEach { c ->
                             val selected = current.cardId == c.id
-                            Row(
-                                Modifier
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = if (selected) cs.primaryContainer.copy(alpha = if (isDark) 0.45f else 0.7f) else cs.surfaceContainer,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (selected) cs.primary.copy(alpha = 0.55f) else cs.outlineVariant.copy(alpha = 0.4f),
+                                ),
+                                modifier = Modifier
                                     .fillMaxWidth()
                                     .clickable {
                                         assignTargetIndex = null
@@ -598,18 +802,46 @@ fun PasswordsScreen(
                                             cardLabel = "${c.nickname} · •• ${c.last4}",
                                         )
                                         persistEntries(next.distinctBy { it.password to it.cardId }, "Linked to ${c.nickname}")
-                                    }
-                                    .heightIn(min = 58.dp)
-                                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
+                                    },
                             ) {
-                                BankBadge(c.issuer, size = 34.dp)
-                                Column(Modifier.weight(1f).padding(start = 12.dp)) {
-                                    Text("${c.nickname} · •• ${c.last4}", style = MaterialTheme.typography.titleSmall)
-                                    Text(c.issuer, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                                if (selected) {
-                                    Icon(Icons.Filled.Check, "Selected", tint = MaterialTheme.colorScheme.primary)
+                                Row(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 58.dp)
+                                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    BankBadge(c.issuer, size = 36.dp)
+                                    Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                                        Text(
+                                            "${c.nickname} · •• ${c.last4}",
+                                            style = MaterialTheme.typography.titleSmall.copy(
+                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
+                                            ),
+                                            color = cs.onSurface,
+                                        )
+                                        Text(
+                                            c.issuer,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = cs.onSurfaceVariant,
+                                        )
+                                    }
+                                    if (selected) {
+                                        Box(
+                                            Modifier
+                                                .size(26.dp)
+                                                .clip(CircleShape)
+                                                .background(cs.primary),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(
+                                                Icons.Filled.Check,
+                                                contentDescription = "Selected",
+                                                tint = cs.onPrimary,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -626,7 +858,7 @@ fun PasswordsScreen(
 
         EditSheet(
             title = "Add statement password",
-            note = "Every statement password must be linked to a card.",
+            note = "Link this password to a card so its PDF statements unlock automatically.",
             onDismiss = {
                 passwordState.clearText()
                 showAddSheet = false
@@ -652,39 +884,70 @@ fun PasswordsScreen(
                 Text(
                     "Add a card to your wallet first. Every statement password must be linked to a card.",
                     style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = cs.onSurfaceVariant,
                 )
             } else {
-                Text("Linked card", style = MaterialTheme.typography.labelLarge)
-                Panel(padded = false) {
-                    allSelectable.forEachIndexed { i, c ->
-                        if (i > 0) RowDivider()
+                Text(
+                    "LINKED CARD",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.8.sp,
+                    ),
+                    color = cs.onSurfaceVariant,
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    allSelectable.forEach { c ->
                         val sel = c.id == selectedCardId
-                        Row(
-                            Modifier
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = if (sel) cs.primaryContainer.copy(alpha = if (isDark) 0.45f else 0.7f) else cs.surfaceContainer,
+                            border = BorderStroke(
+                                1.dp,
+                                if (sel) cs.primary.copy(alpha = 0.55f) else cs.outlineVariant.copy(alpha = 0.4f),
+                            ),
+                            modifier = Modifier
                                 .fillMaxWidth()
-                                .background(
-                                    if (sel) MaterialTheme.colorScheme.primary.copy(alpha = 0.08f)
-                                    else MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0f),
-                                )
-                                .clickable { selectedCardId = c.id }
-                                .heightIn(min = 56.dp)
-                                .padding(horizontal = 14.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                                .clickable { selectedCardId = c.id },
                         ) {
-                            BankBadge(c.issuer, size = 32.dp)
-                            Spacer(Modifier.width(12.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text(
-                                    "${c.nickname} · •• ${c.last4}",
-                                    style = MaterialTheme.typography.titleSmall.copy(
-                                        fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
-                                    ),
-                                )
-                                Text(c.issuer, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                            if (sel) {
-                                Icon(Icons.Filled.Check, "Selected", tint = MaterialTheme.colorScheme.primary)
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 56.dp)
+                                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                BankBadge(c.issuer, size = 34.dp)
+                                Spacer(Modifier.width(12.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        "${c.nickname} · •• ${c.last4}",
+                                        style = MaterialTheme.typography.titleSmall.copy(
+                                            fontWeight = if (sel) FontWeight.Bold else FontWeight.SemiBold,
+                                        ),
+                                        color = cs.onSurface,
+                                    )
+                                    Text(
+                                        c.issuer,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = cs.onSurfaceVariant,
+                                    )
+                                }
+                                if (sel) {
+                                    Box(
+                                        Modifier
+                                            .size(24.dp)
+                                            .clip(CircleShape)
+                                            .background(cs.primary),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            Icons.Filled.Check,
+                                            contentDescription = "Selected",
+                                            tint = cs.onPrimary,
+                                            modifier = Modifier.size(15.dp),
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -692,19 +955,22 @@ fun PasswordsScreen(
                 OutlinedSecureTextField(
                     state = passwordState,
                     label = { Text("Statement PDF password") },
-                    shape = MaterialTheme.shapes.small,
+                    shape = RoundedCornerShape(14.dp),
                     colors = OutlinedTextFieldDefaults.colors(
-                        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
-                        focusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
-                        unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
-                        focusedBorderColor = MaterialTheme.colorScheme.primary,
+                        unfocusedContainerColor = cs.surfaceContainer,
+                        focusedContainerColor = cs.surfaceContainer,
+                        unfocusedBorderColor = cs.outlineVariant,
+                        focusedBorderColor = cs.primary,
                     ),
                     textStyle = MonoMedium,
                     modifier = Modifier.fillMaxWidth(),
                     textObfuscationMode = if (showNewPw) TextObfuscationMode.Visible else TextObfuscationMode.Hidden,
                     trailingIcon = {
                         IconButton(onClick = { showNewPw = !showNewPw }) {
-                            Icon(if (showNewPw) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility, if (showNewPw) "Hide" else "Show")
+                            Icon(
+                                if (showNewPw) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                contentDescription = if (showNewPw) "Hide" else "Show",
+                            )
                         }
                     },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),

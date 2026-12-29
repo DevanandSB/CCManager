@@ -199,9 +199,10 @@ object TinyCvTableDetector {
      *   flatten cleanly to neutral grayscale.
      * - Automatically detects inverted polarity (white text on dark/colored bank banner) and
      *   flips luminance so ML Kit always sees crisp dark text on a light background.
+     * - Samples an inset background ring so 1-3px dark card borders never cause false inversion.
      * - Applies percentile contrast stretching in a single pixel buffer (low RAM on 2GB/3GB devices).
      */
-    fun enhanceCropContrast(crop: Bitmap): Bitmap {
+    fun enhanceCropContrast(crop: Bitmap, forceInvert: Boolean? = null): Bitmap {
         val w = crop.width.coerceAtLeast(1)
         val h = crop.height.coerceAtLeast(1)
         val pixels = IntArray(w * h)
@@ -219,32 +220,39 @@ object TinyCvTableDetector {
             hist[lum]++
         }
 
-        // Estimate dominant background luminance from outer border pixels (ignores text inside the card).
-        var borderDarkCount = 0
-        var borderTotal = 0
-        val borderBand = maxOf(1, minOf(4, minOf(w, h) / 8))
-        for (y in 0 until h) {
-            val isYBorder = y < borderBand || y >= h - borderBand
-            val rowOff = y * w
-            for (x in 0 until w) {
-                if (isYBorder || x < borderBand || x >= w - borderBand) {
-                    if (lums[rowOff + x] < 135) borderDarkCount++
-                    borderTotal++
+        val total = pixels.size
+        val invertPolarity = forceInvert ?: run {
+            // Sample an inset ring so thin dark card borders don't trick polarity detection.
+            val inset = if (minOf(w, h) >= 24) 5 else 0
+            val band = maxOf(1, minOf(4, minOf(w, h) / 10))
+            var borderDarkCount = 0
+            var borderTotal = 0
+            val yStart = inset
+            val yEnd = (h - inset).coerceAtLeast(yStart + 1)
+            val xStart = inset
+            val xEnd = (w - inset).coerceAtLeast(xStart + 1)
+            for (y in yStart until yEnd) {
+                val isYBorder = y < yStart + band || y >= yEnd - band
+                val rowOff = y * w
+                for (x in xStart until xEnd) {
+                    if (isYBorder || x < xStart + band || x >= xEnd - band) {
+                        if (lums[rowOff + x] < 135) borderDarkCount++
+                        borderTotal++
+                    }
                 }
             }
-        }
-        val total = pixels.size
-        var medianLum = 255
-        var medAcc = 0
-        val half = total / 2
-        for (i in 0..255) {
-            medAcc += hist[i]
-            if (medAcc >= half) {
-                medianLum = i
-                break
+            var medianLum = 255
+            var medAcc = 0
+            val half = total / 2
+            for (i in 0..255) {
+                medAcc += hist[i]
+                if (medAcc >= half) {
+                    medianLum = i
+                    break
+                }
             }
+            (borderTotal > 0 && borderDarkCount * 100 / borderTotal >= 60) || medianLum < 120
         }
-        val invertPolarity = (borderTotal > 0 && borderDarkCount * 100 / borderTotal >= 60) || medianLum < 120
 
         if (invertPolarity) {
             hist.fill(0)
@@ -276,6 +284,28 @@ object TinyCvTableDetector {
         val out = createBitmap(w, h)
         out.setPixels(pixels, 0, w, 0, 0, w, h)
         return out
+    }
+
+    /** Returns fraction `[0, 1]` of pixels in [crop] darker than luminance 125 (sampled cheaply). */
+    fun darkPixelFraction(crop: Bitmap): Float {
+        val w = crop.width.coerceAtLeast(1)
+        val h = crop.height.coerceAtLeast(1)
+        val step = maxOf(1, minOf(w, h) / 64)
+        var dark = 0
+        var sampled = 0
+        var y = 0
+        while (y < h) {
+            var x = 0
+            while (x < w) {
+                val c = crop.getPixel(x, y)
+                val lum = (77 * ((c ushr 16) and 0xFF) + 150 * ((c ushr 8) and 0xFF) + 29 * (c and 0xFF)) ushr 8
+                if (lum < 125) dark++
+                sampled++
+                x += step
+            }
+            y += step
+        }
+        return if (sampled == 0) 0f else dark.toFloat() / sampled.toFloat()
     }
 
     /** Runs full Tiny CV Table & Summary-Box detection on a rendered page [Bitmap]. */

@@ -50,6 +50,7 @@ object UniversalTransactionParser {
         "interest charges calculation", "how minimum amount due is calculated",
         "finance charge calculation", "minimum amount due calculation",
         "schedule of charges", "key fact statement", "glossary",
+        "assume no previous amount", "interest will be charged according to",
     )
 
     private val TABLE_FOOTER_MARKERS = listOf(

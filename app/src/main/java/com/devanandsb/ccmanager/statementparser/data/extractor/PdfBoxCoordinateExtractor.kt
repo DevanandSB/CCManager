@@ -2,6 +2,9 @@ package com.devanandsb.ccmanager.statementparser.data.extractor
 
 import android.content.Context
 import android.net.Uri
+import com.devanandsb.ccmanager.ingest.DigitGlyphDecoder
+import com.devanandsb.ccmanager.ingest.GlyphBox
+import com.devanandsb.ccmanager.ingest.Pdf
 import com.devanandsb.ccmanager.ingest.SpanRoleModel
 import com.devanandsb.ccmanager.security.SecurityGuard
 import com.devanandsb.ccmanager.statementparser.data.cv.PdfVectorGeometryExtractor
@@ -16,9 +19,12 @@ import com.tom_roush.pdfbox.contentstream.operator.color.SetNonStrokingColorSpac
 import com.tom_roush.pdfbox.contentstream.operator.color.SetNonStrokingDeviceCMYKColor
 import com.tom_roush.pdfbox.contentstream.operator.color.SetNonStrokingDeviceGrayColor
 import com.tom_roush.pdfbox.contentstream.operator.color.SetNonStrokingDeviceRGBColor
+import com.tom_roush.pdfbox.contentstream.operator.text.SetTextRenderingMode
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.PDPage
 import com.tom_roush.pdfbox.pdmodel.encryption.InvalidPasswordException
+import com.tom_roush.pdfbox.pdmodel.font.PDFont
+import com.tom_roush.pdfbox.pdmodel.graphics.state.RenderingMode
 import com.tom_roush.pdfbox.text.PDFTextStripper
 import com.tom_roush.pdfbox.text.TextPosition
 import kotlinx.coroutines.Dispatchers
@@ -37,12 +43,14 @@ object PdfBoxInitializer {
     fun ensureInitialized(context: Context) {
         if (initialized) {
             SpanRoleModel.ensureLoaded(context.applicationContext)
+            DigitGlyphDecoder.ensureLoaded(context.applicationContext)
             return
         }
         synchronized(this) {
             if (!initialized) {
                 PDFBoxResourceLoader.init(context.applicationContext)
                 SpanRoleModel.ensureLoaded(context.applicationContext)
+                DigitGlyphDecoder.ensureLoaded(context.applicationContext)
                 initialized = true
             }
         }
@@ -86,24 +94,29 @@ class PdfBoxCoordinateExtractor(
                 PDDocument.load(pdfBytes, password.orEmpty()).use { document ->
                     val capturedBlocks = mutableListOf<TextBlock>()
                     val pageGeometries = mutableListOf<PageGeometry>()
+                    var droppedInvisible = false
+                    var decodedCipher = false
                     val stripper = object : PDFTextStripper() {
-                        private val pagePositions = mutableListOf<PositionedGlyph>()
+                        private val visiblePositions = mutableListOf<PositionedGlyph>()
+                        private val invisiblePositions = mutableListOf<PositionedGlyph>()
 
                         init {
                             sortByPosition = true
-                            // PDFTextStripper does not register color operators by default;
-                            // without these, graphicsState.nonStrokingColor stays black (#000000).
+                            // PDFTextStripper does not register color or text-rendering-mode operators by default;
+                            // without these, nonStrokingColor stays black and 3 Tr invisible decoy text isn't detected.
                             addOperator(SetNonStrokingColorSpace())
                             addOperator(SetNonStrokingColor())
                             addOperator(SetNonStrokingColorN())
                             addOperator(SetNonStrokingDeviceGrayColor())
                             addOperator(SetNonStrokingDeviceRGBColor())
                             addOperator(SetNonStrokingDeviceCMYKColor())
+                            addOperator(SetTextRenderingMode())
                         }
 
                         override fun startPage(page: PDPage) {
                             super.startPage(page)
-                            pagePositions.clear()
+                            visiblePositions.clear()
+                            invisiblePositions.clear()
                         }
 
                         override fun processTextPosition(text: TextPosition) {
@@ -123,13 +136,36 @@ class PdfBoxCoordinateExtractor(
                                     (text.font?.fontDescriptor?.fontWeight ?: 0f) >= 600f
                             }.getOrDefault(false)
                             val fontSizePt = text.fontSizeInPt.takeIf { it > 0f } ?: text.heightDir.coerceAtLeast(0f)
-                            pagePositions += PositionedGlyph(text, colorRgb, isBold, fontSizePt)
+                            val pg = PositionedGlyph(
+                                pos = text,
+                                textColorRgb = colorRgb,
+                                isBold = isBold,
+                                fontSizePt = fontSizePt,
+                                unicodeOverride = ch,
+                                font = text.font,
+                                charCode = text.characterCodes.firstOrNull() ?: -1,
+                            )
+                            val isInvisible = runCatching {
+                                graphicsState.textState.renderingMode == RenderingMode.NEITHER
+                            }.getOrDefault(false)
+                            if (isInvisible) {
+                                invisiblePositions += pg
+                            } else {
+                                visiblePositions += pg
+                            }
                         }
 
                         override fun endPage(page: PDPage) {
                             super.endPage(page)
+                            val activePositions = if (visiblePositions.isNotEmpty()) {
+                                if (invisiblePositions.isNotEmpty()) droppedInvisible = true
+                                visiblePositions
+                            } else {
+                                invisiblePositions
+                            }
+                            val resolvedPositions = decodeCipherPositions(activePositions) { decodedCipher = true }
                             val geo = PdfVectorGeometryExtractor.extractPageGeometry(page, currentPageNo)
-                            val rawPageBlocks = buildPageBlocks(currentPageNo, pagePositions)
+                            val rawPageBlocks = buildPageBlocks(currentPageNo, resolvedPositions)
                             val taggedBlocks = TinyCvTableDetector.assignBlocksToBoxes(rawPageBlocks, geo.boxes)
                             val enrichedTables = geo.tables.map { table ->
                                 if (table.hasRuledLines && table.columnBounds.isEmpty()) {
@@ -141,13 +177,16 @@ class PdfBoxCoordinateExtractor(
                         }
                     }
 
-                    val rawText = stripper.getText(document)
+                    val strippedRawText = stripper.getText(document)
                     val dedupedBlocks = deduplicateOverlappingBlocks(capturedBlocks)
                     val rows = groupBlocksIntoRows(dedupedBlocks)
+                    val finalRawText = if (droppedInvisible || decodedCipher) {
+                        rows.joinToString("\n") { row -> row.joinToString(" ") { it.text } }
+                    } else strippedRawText
                     PdfExtractionOutput.Blocks(
                         blocks = dedupedBlocks,
                         rows = rows,
-                        rawText = rawText,
+                        rawText = finalRawText,
                         pageCount = document.numberOfPages,
                         pageGeometries = pageGeometries,
                     )
@@ -170,7 +209,40 @@ class PdfBoxCoordinateExtractor(
         val textColorRgb: Int?,
         val isBold: Boolean,
         val fontSizePt: Float,
+        val unicodeOverride: String,
+        val font: PDFont?,
+        val charCode: Int,
     )
+
+    private fun decodeCipherPositions(
+        positions: List<PositionedGlyph>,
+        onDecoded: () -> Unit,
+    ): List<PositionedGlyph> {
+        if (positions.isEmpty() || !DigitGlyphDecoder.isLoaded()) return positions
+        val entries = positions.map { pg ->
+            val t = pg.pos
+            val sw = t.widthOfSpace.takeIf { it > 0f } ?: 3.5f
+            Triple(
+                GlyphBox(
+                    x = t.xDirAdj,
+                    endX = t.xDirAdj + t.widthDirAdj,
+                    y = t.yDirAdj,
+                    spaceWidth = sw,
+                    text = pg.unicodeOverride,
+                    height = t.heightDir.takeIf { it > 0f } ?: 0f,
+                    textColorRgb = pg.textColorRgb,
+                    isBold = pg.isBold,
+                    fontSizePt = pg.fontSizePt,
+                ),
+                pg.font,
+                pg.charCode,
+            )
+        }
+        val (decodedGlyphs, changed) = Pdf.decodeCipherFontsOnAndroid(entries)
+        if (!changed) return positions
+        onDecoded()
+        return positions.indices.map { i -> positions[i].copy(unicodeOverride = decodedGlyphs[i].text) }
+    }
 
     private fun buildPageBlocks(pageNo: Int, positions: List<PositionedGlyph>): List<TextBlock> {
         if (positions.isEmpty()) return emptyList()
@@ -322,11 +394,11 @@ class PdfBoxCoordinateExtractor(
         val result = ArrayList<PositionedGlyph>(sorted.size)
         for (glyph in sorted) {
             val pos = glyph.pos
-            val ch = pos.unicode ?: continue
+            val ch = glyph.unicodeOverride
             if (ch.isEmpty()) continue
             val maxDx = minOf(2.5f, maxOf(1.8f, pos.widthDirAdj * 0.55f))
             val isDuplicate = result.asReversed().take(4).any { prev ->
-                prev.pos.unicode == ch &&
+                prev.unicodeOverride == ch &&
                     abs(prev.pos.xDirAdj - pos.xDirAdj) <= maxDx &&
                     abs(prev.pos.yDirAdj - pos.yDirAdj) <= 1.8f
             }
@@ -363,7 +435,8 @@ class PdfBoxCoordinateExtractor(
         var prevEndX = chunk.first().pos.xDirAdj
         for ((index, glyph) in chunk.withIndex()) {
             val pos = glyph.pos
-            val ch = pos.unicode ?: continue
+            val ch = glyph.unicodeOverride
+            if (ch.isEmpty()) continue
             if (index > 0) {
                 val gap = pos.xDirAdj - prevEndX
                 val spaceWidth = pos.widthOfSpace.takeIf { it > 0f } ?: 3.5f

@@ -95,6 +95,7 @@ import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -134,8 +135,16 @@ import com.devanandsb.ccmanager.domain.Billing
 import com.devanandsb.ccmanager.domain.CardWithDue
 import com.devanandsb.ccmanager.domain.Dates
 import com.devanandsb.ccmanager.domain.Money
+import com.devanandsb.ccmanager.reminders.Notifications
+import com.devanandsb.ccmanager.reminders.Reminders
 import com.devanandsb.ccmanager.security.DeviceSecurityProfile
 import com.devanandsb.ccmanager.security.ProtectionLevel
+import android.content.Intent
+import android.os.Build
+import android.provider.Settings
+import androidx.core.net.toUri
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import kotlinx.coroutines.launch
 
 data class InfoItem(
@@ -211,6 +220,10 @@ fun HomeScreen(
     val developerOptionsEnabled = remember {
         android.provider.Settings.Global.getInt(context.contentResolver, android.provider.Settings.Global.DEVELOPMENT_SETTINGS_ENABLED, 0) != 0
     }
+    var permTick by remember { mutableIntStateOf(0) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { permTick++ }
+    val notificationsEnabled = remember(permTick, isPreview) { isPreview || Notifications.enabled(context) }
+    val exactAlarmsAllowed = remember(permTick, isPreview) { isPreview || Reminders.canExact(context) }
     var permanentlyDisabledIds by remember { mutableStateOf(app?.prefs?.permanentlyDisabledInfoIds ?: emptySet()) }
     var dismissedInfoIds by rememberSaveable { mutableStateOf(setOf<String>()) }
     var showInfoSheet by rememberSaveable { mutableStateOf(false) }
@@ -238,7 +251,7 @@ fun HomeScreen(
     }
 
     val primaryColor = MaterialTheme.colorScheme.primary
-    val allInfoItems = remember(completeDataLockdown, deviceSecure, developerOptionsEnabled, primaryColor, permanentlyDisabledIds) {
+    val allInfoItems = remember(completeDataLockdown, deviceSecure, developerOptionsEnabled, notificationsEnabled, exactAlarmsAllowed, primaryColor, permanentlyDisabledIds) {
         buildList {
             if (completeDataLockdown && "lockdown" !in permanentlyDisabledIds) {
                 add(
@@ -249,6 +262,40 @@ fun HomeScreen(
                         subtitle = "Backups, copy, autofill, camera/NFC & alerts are blocked. Statement PDF import still works.",
                         iconTint = primaryColor,
                         onClick = onSettings,
+                    ),
+                )
+            }
+            if (!completeDataLockdown && !notificationsEnabled && "notif_blocked" !in permanentlyDisabledIds) {
+                add(
+                    InfoItem(
+                        id = "notif_blocked",
+                        icon = Icons.Outlined.Notifications,
+                        title = "Notifications Blocked",
+                        subtitle = "Tap to allow notifications in phone settings so bill reminders appear.",
+                        iconTint = primaryColor,
+                        onClick = {
+                            openSystemSettings(
+                                context,
+                                Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName),
+                            )
+                        },
+                    ),
+                )
+            }
+            if (!completeDataLockdown && !exactAlarmsAllowed && Build.VERSION.SDK_INT >= 31 && "exact_alarms" !in permanentlyDisabledIds) {
+                add(
+                    InfoItem(
+                        id = "exact_alarms",
+                        icon = Icons.Outlined.Schedule,
+                        title = "Exact Alarms Not Allowed",
+                        subtitle = "Tap to allow exact alarms in phone settings so reminders aren't delayed.",
+                        iconTint = primaryColor,
+                        onClick = {
+                            openSystemSettings(
+                                context,
+                                Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, "package:${context.packageName}".toUri()),
+                            )
+                        },
                     ),
                 )
             }
@@ -1228,7 +1275,18 @@ fun InfoBoxSheet(
                             shape = RoundedCornerShape(16.dp),
                             color = MaterialTheme.colorScheme.surfaceContainer,
                             border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)),
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .then(
+                                    if (item.onClick != null) {
+                                        Modifier.clickable {
+                                            onDismiss()
+                                            item.onClick.invoke()
+                                        }
+                                    } else {
+                                        Modifier
+                                    },
+                                ),
                         ) {
                             Column(
                                 Modifier.padding(14.dp),

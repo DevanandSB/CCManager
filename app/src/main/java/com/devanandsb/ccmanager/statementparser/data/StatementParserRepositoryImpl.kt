@@ -43,6 +43,7 @@ class StatementParserRepositoryImpl(
 
     override suspend fun parseStatement(uri: Uri, password: String?): ParseOutcome =
         withContext(Dispatchers.IO) {
+            var initialOcrError: String? = null
             val (engine, extracted) = when (val vectorOut = pdfBoxExtractor.extract(uri, password)) {
                 is PdfExtractionOutput.PasswordRequired -> {
                     return@withContext ParseOutcome.PasswordRequired(
@@ -57,19 +58,25 @@ class StatementParserRepositoryImpl(
                 is PdfExtractionOutput.Blocks -> {
                     val p1Blocks = vectorOut.blocks.filter { it.page == 1 }
                     val p1Text = p1Blocks.joinToString(" ") { it.text }
-                    val p1HasDigits = p1Blocks.any { it.text.any(Char::isDigit) }
-                    val p1MissingLabels = MlKitOcrFallbackExtractor.hasMissingBillingLabels(p1Text, p1HasDigits)
+                    val p1HasData = p1Blocks.any { b ->
+                        b.text.any(Char::isDigit) &&
+                            (com.devanandsb.ccmanager.ingest.Text.signedHeaderAmounts(b.text).isNotEmpty() ||
+                                com.devanandsb.ccmanager.ingest.Text.dateTokens(b.text).isNotEmpty())
+                    }
+                    val p1MissingLabels = MlKitOcrFallbackExtractor.hasMissingBillingLabels(p1Text, p1HasData)
                     val needsOcr = MlKitOcrFallbackExtractor.needsOcrFallback(
                         rawText = vectorOut.rawText,
                         blockCount = vectorOut.blocks.size,
-                        page1HasAmountsOrDates = p1HasDigits,
+                        page1HasAmountsOrDates = p1HasData,
                         page1Text = p1Text,
                     )
                     if (!needsOcr) {
                         ExtractionEngine.PDFBOX_VECTOR to vectorOut
                     } else {
-                        // Zero, sparse, garbled CMap, vector-outline labels, or hybrid rasterized PDF -> offline ML Kit OCR fallback
-                        when (val ocrOut = mlKitOcrExtractor.extract(uri, password)) {
+                        // Only rasterize pages that actually need OCR on hybrid/outlined-label PDFs (fast & 2GB-RAM safe).
+                        val targetedPages = MlKitOcrFallbackExtractor.identifyPagesNeedingOcr(vectorOut)
+                            .takeIf { it.isNotEmpty() && it.size < vectorOut.pageCount }
+                        when (val ocrOut = mlKitOcrExtractor.extract(uri, password, pagesToOcr = targetedPages)) {
                             is PdfExtractionOutput.PasswordRequired -> {
                                 return@withContext ParseOutcome.PasswordRequired(
                                     incorrectAttempt = ocrOut.incorrectAttempt,
@@ -77,6 +84,7 @@ class StatementParserRepositoryImpl(
                             }
 
                             is PdfExtractionOutput.Error -> {
+                                initialOcrError = ocrOut.message
                                 if (vectorOut.blocks.isNotEmpty()) {
                                     ExtractionEngine.PDFBOX_VECTOR to vectorOut
                                 } else {
@@ -94,7 +102,7 @@ class StatementParserRepositoryImpl(
                                             "No readable text was detected in this PDF.",
                                         )
                                     }
-                                    ocrAlnum > vectorAlnum || !p1HasDigits || p1MissingLabels || MlKitOcrFallbackExtractor.isTextGarbled(vectorOut.rawText) -> {
+                                    ocrAlnum > vectorAlnum || !p1HasData || p1MissingLabels || MlKitOcrFallbackExtractor.isTextGarbled(vectorOut.rawText) -> {
                                         ExtractionEngine.MLKIT_OCR to candidate
                                     }
                                     else -> {
@@ -130,9 +138,46 @@ class StatementParserRepositoryImpl(
                     MlKitOcrFallbackExtractor.isTextGarbled(extracted.rawText)
                 val missingCoreSummary = bestResult.summary.totalAmountDue == null || bestResult.summary.paymentDueDate == null
                 if (noTxnsDespiteDue || mismatchWithSparsePages || isGarbledFallbackNeeded || (p1MissingLabels && missingCoreSummary)) {
-                    val ocrOut = mlKitOcrExtractor.extract(uri, password)
+                    val autoPages = MlKitOcrFallbackExtractor.identifyPagesNeedingOcr(extracted)
+                    val targetPages = when {
+                        autoPages.isNotEmpty() -> autoPages
+                        hasEmbeddedImagePagesAfterFirst(extracted) ->
+                            extracted.pageGeometries.filter { it.page > 1 && it.hasEmbeddedImages }.map { it.page }.toSet()
+                        else -> extracted.pageGeometries.filter { it.hasEmbeddedImages }.map { it.page }.toSet()
+                    }.takeIf { it.isNotEmpty() }
+                    val ocrOut = mlKitOcrExtractor.extract(uri, password, pagesToOcr = targetPages)
                     if (ocrOut is PdfExtractionOutput.Blocks && ocrOut.blocks.isNotEmpty()) {
-                        val candidate = MlKitOcrFallbackExtractor.mergeHybridPages(extracted, ocrOut)
+                        val candidate = if (autoPages.isNotEmpty() || targetPages == null) {
+                            MlKitOcrFallbackExtractor.mergeHybridPages(extracted, ocrOut)
+                        } else {
+                            // Math-failure tie-breaker: swap ONLY the targeted image pages to compare against vector.
+                            val ocrByPage = ocrOut.blocks.groupBy { it.page }
+                            val replaced = targetPages.filterTo(mutableSetOf()) { !ocrByPage[it].isNullOrEmpty() }
+                            if (replaced.isEmpty()) extracted else {
+                                val mergedBlocks = PdfBoxCoordinateExtractor.deduplicateOverlappingBlocks(
+                                    extracted.blocks.filterNot { it.page in replaced } +
+                                        ocrOut.blocks.filter { it.page in replaced },
+                                )
+                                val mergedRows = PdfBoxCoordinateExtractor.groupBlocksIntoRows(mergedBlocks, yTolerance = 7)
+                                val ocrGeoByPage = ocrOut.pageGeometries.associateBy { it.page }
+                                val mergedGeo = extracted.pageGeometries.map { vg ->
+                                    if (vg.page in replaced) {
+                                        val og = ocrGeoByPage[vg.page]
+                                        vg.copy(
+                                            boxes = vg.boxes.ifEmpty { og?.boxes.orEmpty() },
+                                            tables = vg.tables.ifEmpty { og?.tables.orEmpty() },
+                                        )
+                                    } else vg
+                                }
+                                PdfExtractionOutput.Blocks(
+                                    blocks = mergedBlocks,
+                                    rows = mergedRows,
+                                    rawText = mergedRows.joinToString("\n") { row -> row.joinToString(" ") { it.text } },
+                                    pageCount = maxOf(extracted.pageCount, ocrOut.pageCount),
+                                    pageGeometries = mergedGeo,
+                                )
+                            }
+                        }
                         val ocrResult = runPipeline(ExtractionEngine.MLKIT_OCR, candidate)
                         val ocrHasTxns = ocrResult.transactions.isNotEmpty()
                         val ocrHasBetterSummary = missingCoreSummary &&
@@ -155,6 +200,13 @@ class StatementParserRepositoryImpl(
             }
 
             val summary = bestResult.summary
+            val stillGarbledEmpty = bestEngine == ExtractionEngine.PDFBOX_VECTOR &&
+                summary.totalAmountDue == null &&
+                bestResult.transactions.isEmpty() &&
+                MlKitOcrFallbackExtractor.isTextGarbled(bestExtracted.rawText)
+            if (stillGarbledEmpty && initialOcrError != null) {
+                return@withContext ParseOutcome.Failure(initialOcrError)
+            }
             val hasParsedSummary = summary.totalAmountDue != null && (
                 summary.paymentDueDate != null ||
                     summary.statementDate != null ||

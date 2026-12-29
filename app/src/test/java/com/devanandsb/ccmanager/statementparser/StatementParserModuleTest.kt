@@ -396,7 +396,7 @@ class StatementParserModuleTest {
 
         val outcome = verifier.verifyMath(StatementSummary(), txns)
 
-        assertTrue(outcome.isMathVerified)
+        assertFalse(outcome.isMathVerified)
     }
 
     @Test

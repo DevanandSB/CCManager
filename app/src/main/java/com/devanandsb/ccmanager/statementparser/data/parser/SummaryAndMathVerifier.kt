@@ -470,14 +470,16 @@ class SummaryAndMathVerifier {
             return MathVerificationOutcome(
                 totalDebits = totalDebits,
                 totalCredits = totalCredits,
-                isMathVerified = true,
+                isMathVerified = false,
                 discrepancyAmount = BigDecimal.ZERO.setScale(2),
             )
         }
 
         val discrepancy = (referenceTarget - expectedFromEquation).abs().setScale(2, RoundingMode.HALF_UP)
+        // Only fall back to purchase-sum equality when totalAmountDue itself is missing;
+        // never claim math-verified when totalAmountDue disagrees with transactions.
         val verified = discrepancy <= TOLERANCE ||
-            (summary.currentPurchases != null && (summary.currentPurchases - totalDebits).abs() <= TOLERANCE)
+            (targetDue == null && summary.currentPurchases != null && (summary.currentPurchases - totalDebits).abs() <= TOLERANCE)
 
         return MathVerificationOutcome(
             totalDebits = totalDebits,
@@ -1054,7 +1056,7 @@ class SummaryAndMathVerifier {
         val normText = GlobalStatementOntology.normalizeCurrencyGlyphQuirks(text)
         for (label in labels) {
             val rx = Regex(
-                "${Regex.escape(label)}[^\\d\\n]{0,25}(?:₹|Rs\\.?|INR|`|[\uE000-\uF8FF]|\\$|€|£)?\\s*(\\d+(?:,\\d+)*(?:\\.\\d{1,2})?)",
+                "${Regex.escape(label)}[^\\d\\n]{0,25}(?:₹|Rs\\.?|INR|`|[\uE000-\uF8FF]|\\$|€|£)?\\s*(?<![_/A-Za-z0-9])(\\d+(?:,\\d+)*(?:\\.\\d{1,2})?)(?![/_\\d])",
                 RegexOption.IGNORE_CASE,
             )
             for (m in rx.findAll(normText)) {
@@ -1227,6 +1229,8 @@ class SummaryAndMathVerifier {
             "key fact statement",
             "most important terms",
             "glossary",
+            "assume no previous amount",
+            "interest will be charged according to",
         )
 
         private val PROSE_MARKERS = listOf(

@@ -435,7 +435,16 @@ open class LabelParser(
             dueCandidates.firstOrNull()
         }
 
-        val page1Numbers = lines.take(fields.illustrationStartIdx.coerceAtMost(60))
+        val txnSectionIdx = lines.indexOfFirst { l ->
+            val low = l.lowercase()
+            low.startsWith("rupay transactions") || low.startsWith("visa transactions") ||
+                low.startsWith("mastercard transactions") || low.startsWith("transaction details") ||
+                low.startsWith("your transactions") || Text.TXN.matches(l)
+        }.takeIf { it >= 0 } ?: lines.size
+        val pageBreakIdx = text.substringBefore('\u000C', missingDelimiterValue = "").takeIf { it.isNotEmpty() }
+            ?.lines()?.count { it.isNotBlank() } ?: lines.size
+        val p1Cutoff = minOf(fields.illustrationStartIdx, txnSectionIdx, pageBreakIdx, 60)
+        val page1Numbers = lines.take(p1Cutoff)
             .filterNot { lineHasBlacklistedLimit(it.lowercase()) }
             .flatMap { Text.signedHeaderAmounts(it) }
             .mapNotNull { Text.paise(it) }

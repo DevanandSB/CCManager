@@ -851,8 +851,6 @@ fun SettingsScreen(
                                 chevron = true,
                                 onClick = onBillReminders,
                             )
-                            RowDivider(inset = true)
-                            ReminderHealthRows(tick)
                         }
                     }
                 }
@@ -983,56 +981,6 @@ internal fun openSystemSettings(context: Context, intent: Intent) {
             context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:${context.packageName}".toUri()))
         }
         .onFailure { try { context.startActivity(Intent(Settings.ACTION_SETTINGS)) } catch (_: Exception) {} }
-}
-
-@Composable
-private fun ReminderHealthRows(tick: Int) {
-    val context = LocalContext.current
-    val inspection = LocalInspectionMode.current
-    val notif = remember(tick, inspection) { inspection || Notifications.enabled(context) }
-    val exact = remember(tick, inspection) { inspection || Reminders.canExact(context) }
-    if (notif && exact) {
-        ListRow(
-            icon = Icons.Filled.CheckCircle,
-            title = "Notifications & exact alarms ready",
-            subtitle = "Reminders will arrive on time",
-            iconTint = Good,
-        )
-        return
-    }
-    if (!notif) {
-        ListRow(
-            icon = Icons.Filled.Warning,
-            title = "Notifications blocked",
-            subtitle = "Tap to allow notifications so reminders appear",
-            iconTint = Amber,
-            chevron = true,
-            onClick = {
-                openSystemSettings(
-                    context,
-                    Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName),
-                )
-            },
-        )
-    }
-    if (!exact) {
-        if (!notif) RowDivider(inset = true)
-        ListRow(
-            icon = Icons.Filled.Warning,
-            title = "Exact alarms not allowed",
-            subtitle = "Tap to allow so reminders aren't delayed",
-            iconTint = Amber,
-            chevron = true,
-            onClick = {
-                if (Build.VERSION.SDK_INT >= 31) {
-                    openSystemSettings(
-                        context,
-                        Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, "package:${context.packageName}".toUri()),
-                    )
-                }
-            },
-        )
-    }
 }
 
 private val LockChoices = listOf(
@@ -1190,9 +1138,6 @@ private fun CompleteDataLockdownDialog(
 ) {
     val isDark = LocalIsDark.current
     val cs = MaterialTheme.colorScheme
-    val amber = Amber
-    val good = Good
-    val status = VaultStatus
 
     val blockedItems = remember {
         listOf(
@@ -1219,7 +1164,7 @@ private fun CompleteDataLockdownDialog(
             tonalElevation = if (isDark) 6.dp else 2.dp,
             border = androidx.compose.foundation.BorderStroke(
                 1.dp,
-                amber.copy(alpha = if (isDark) 0.32f else 0.24f),
+                cs.outlineVariant.copy(alpha = if (isDark) 0.45f else 0.6f),
             ),
             shadowElevation = 18.dp,
         ) {
@@ -1229,7 +1174,7 @@ private fun CompleteDataLockdownDialog(
                     .drawBehind {
                         drawCircle(
                             brush = Brush.radialGradient(
-                                colors = listOf(amber.copy(alpha = if (isDark) 0.18f else 0.12f), Color.Transparent),
+                                colors = listOf(cs.primary.copy(alpha = if (isDark) 0.16f else 0.10f), Color.Transparent),
                                 center = Offset(size.width * 0.5f, 0f),
                                 radius = size.width * 0.85f,
                             ),
@@ -1241,26 +1186,19 @@ private fun CompleteDataLockdownDialog(
                     .padding(horizontal = 22.dp, vertical = 22.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                // Glowing Shield Badge
+                // Shield Badge
                 Box(
                     modifier = Modifier
                         .size(60.dp)
                         .clip(CircleShape)
-                        .background(
-                            Brush.linearGradient(
-                                listOf(
-                                    amber.copy(alpha = if (isDark) 0.28f else 0.20f),
-                                    cs.primary.copy(alpha = if (isDark) 0.22f else 0.14f),
-                                ),
-                            ),
-                        )
-                        .border(1.dp, amber.copy(alpha = 0.45f), CircleShape),
+                        .background(cs.primary.copy(alpha = if (isDark) 0.18f else 0.12f))
+                        .border(1.dp, cs.primary.copy(alpha = 0.35f), CircleShape),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.Shield,
                         contentDescription = null,
-                        tint = amber,
+                        tint = cs.primary,
                         modifier = Modifier.size(30.dp),
                     )
                 }
@@ -1269,12 +1207,12 @@ private fun CompleteDataLockdownDialog(
 
                 Surface(
                     shape = CircleShape,
-                    color = status.warnContainer.copy(alpha = if (isDark) 0.55f else 0.9f),
+                    color = cs.primaryContainer.copy(alpha = if (isDark) 0.6f else 0.85f),
                 ) {
                     Text(
                         text = "MAXIMUM VAULT ISOLATION",
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                        color = status.onWarnContainer,
+                        color = cs.onPrimaryContainer,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
                     )
                 }
@@ -1322,13 +1260,13 @@ private fun CompleteDataLockdownDialog(
                                     modifier = Modifier
                                         .size(32.dp)
                                         .clip(RoundedCornerShape(10.dp))
-                                        .background(amber.copy(alpha = if (isDark) 0.16f else 0.12f)),
+                                        .background(cs.primary.copy(alpha = if (isDark) 0.16f else 0.10f)),
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Icon(
                                         imageVector = icon,
                                         contentDescription = null,
-                                        tint = amber,
+                                        tint = cs.primary,
                                         modifier = Modifier.size(16.dp),
                                     )
                                 }
@@ -1348,58 +1286,12 @@ private fun CompleteDataLockdownDialog(
                                 Text(
                                     text = "Blocked",
                                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                    color = amber,
+                                    color = cs.primary,
                                 )
                             }
                             if (idx < blockedItems.lastIndex) {
                                 RowDivider(inset = false)
                             }
-                        }
-                    }
-                }
-
-                Spacer(Modifier.height(12.dp))
-
-                // Allowed exception highlight card
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(18.dp),
-                    color = status.goodContainer.copy(alpha = if (isDark) 0.35f else 0.72f),
-                    border = androidx.compose.foundation.BorderStroke(
-                        1.dp,
-                        good.copy(alpha = if (isDark) 0.45f else 0.35f),
-                    ),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(34.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(good.copy(alpha = if (isDark) 0.22f else 0.16f)),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Description,
-                                contentDescription = null,
-                                tint = good,
-                                modifier = Modifier.size(18.dp),
-                            )
-                        }
-                        Spacer(Modifier.width(12.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                text = "Exception: Importing Statements",
-                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
-                                color = status.onGoodContainer,
-                            )
-                            Text(
-                                text = "100% offline statement PDF importing and parsing stays enabled.",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = status.onGoodContainer.copy(alpha = 0.88f),
-                            )
                         }
                     }
                 }
@@ -1410,12 +1302,12 @@ private fun CompleteDataLockdownDialog(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    TextButton(
+                    OutlinedButton(
                         onClick = onDismiss,
                         modifier = Modifier
                             .weight(1f)
                             .heightIn(min = 48.dp),
-                        shape = RoundedCornerShape(14.dp),
+                        shape = CircleShape,
                     ) {
                         Text("Cancel", style = MaterialTheme.typography.labelLarge)
                     }
@@ -1424,11 +1316,7 @@ private fun CompleteDataLockdownDialog(
                         modifier = Modifier
                             .weight(1.25f)
                             .heightIn(min = 48.dp),
-                        shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = amber,
-                            contentColor = Color(0xFF2B1600),
-                        ),
+                        shape = CircleShape,
                     ) {
                         Text(
                             "Enable Lockdown",

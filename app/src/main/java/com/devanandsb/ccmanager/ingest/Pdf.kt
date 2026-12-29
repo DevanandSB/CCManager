@@ -13,9 +13,16 @@ import com.tom_roush.pdfbox.contentstream.operator.color.SetNonStrokingColorSpac
 import com.tom_roush.pdfbox.contentstream.operator.color.SetNonStrokingDeviceCMYKColor
 import com.tom_roush.pdfbox.contentstream.operator.color.SetNonStrokingDeviceGrayColor
 import com.tom_roush.pdfbox.contentstream.operator.color.SetNonStrokingDeviceRGBColor
+import com.tom_roush.pdfbox.contentstream.operator.text.SetTextRenderingMode
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.PDPage
 import com.tom_roush.pdfbox.pdmodel.encryption.InvalidPasswordException
+import com.tom_roush.pdfbox.pdmodel.font.PDFont
+import com.tom_roush.pdfbox.pdmodel.font.PDSimpleFont
+import com.tom_roush.pdfbox.pdmodel.font.PDType1CFont
+import com.tom_roush.pdfbox.pdmodel.font.PDType1Font
+import com.tom_roush.pdfbox.pdmodel.font.PDVectorFont
+import com.tom_roush.pdfbox.pdmodel.graphics.state.RenderingMode
 import com.tom_roush.pdfbox.text.PDFTextStripper
 import com.tom_roush.pdfbox.text.TextPosition
 import java.security.MessageDigest
@@ -24,10 +31,16 @@ object Pdf {
     @Volatile private var ready = false
 
     fun init(context: Context) {
-        if (!ready) synchronized(this) {
+        if (ready) {
+            SpanRoleModel.ensureLoaded(context.applicationContext)
+            DigitGlyphDecoder.ensureLoaded(context.applicationContext)
+            return
+        }
+        synchronized(this) {
             if (!ready) {
                 PDFBoxResourceLoader.init(context.applicationContext)
                 SpanRoleModel.ensureLoaded(context.applicationContext)
+                DigitGlyphDecoder.ensureLoaded(context.applicationContext)
                 ready = true
             }
         }
@@ -45,24 +58,29 @@ object Pdf {
             try {
                 PDDocument.load(bytes, pw).use { doc ->
                     val pages = mutableListOf<PageLayout>()
+                    var droppedInvisible = false
+                    var decodedCipher = false
                     val stripper = object : PDFTextStripper() {
-                        private val pageGlyphs = mutableListOf<GlyphBox>()
+                        private val visibleGlyphs = mutableListOf<Triple<GlyphBox, PDFont?, Int>>()
+                        private val invisibleGlyphs = mutableListOf<Triple<GlyphBox, PDFont?, Int>>()
 
                         init {
                             sortByPosition = true
-                            // PDFTextStripper does not register color operators by default;
-                            // without these, graphicsState.nonStrokingColor stays black (#000000).
+                            // PDFTextStripper does not register color or text-rendering-mode operators by default;
+                            // without these, nonStrokingColor stays black and 3 Tr invisible decoy text isn't detected.
                             addOperator(SetNonStrokingColorSpace())
                             addOperator(SetNonStrokingColor())
                             addOperator(SetNonStrokingColorN())
                             addOperator(SetNonStrokingDeviceGrayColor())
                             addOperator(SetNonStrokingDeviceRGBColor())
                             addOperator(SetNonStrokingDeviceCMYKColor())
+                            addOperator(SetTextRenderingMode())
                         }
 
                         override fun startPage(page: PDPage) {
                             super.startPage(page)
-                            pageGlyphs.clear()
+                            visibleGlyphs.clear()
+                            invisibleGlyphs.clear()
                         }
 
                         override fun processTextPosition(text: TextPosition) {
@@ -87,19 +105,26 @@ object Pdf {
                                 ColorSemantics.isBoldFontName(text.font?.name) ||
                                     (text.font?.fontDescriptor?.fontWeight ?: 0f) >= 600f
                             }.getOrDefault(false)
-                            pageGlyphs.add(
-                                GlyphBox(
-                                    x = x,
-                                    endX = x + w,
-                                    y = y,
-                                    spaceWidth = sw,
-                                    text = ch,
-                                    height = h,
-                                    textColorRgb = colorRgb,
-                                    isBold = isBold,
-                                    fontSizePt = fontSizePt,
-                                ),
+                            val glyph = GlyphBox(
+                                x = x,
+                                endX = x + w,
+                                y = y,
+                                spaceWidth = sw,
+                                text = ch,
+                                height = h,
+                                textColorRgb = colorRgb,
+                                isBold = isBold,
+                                fontSizePt = fontSizePt,
                             )
+                            val code = text.characterCodes.firstOrNull() ?: -1
+                            val isInvisible = runCatching {
+                                graphicsState.textState.renderingMode == RenderingMode.NEITHER
+                            }.getOrDefault(false)
+                            if (isInvisible) {
+                                invisibleGlyphs.add(Triple(glyph, text.font, code))
+                            } else {
+                                visibleGlyphs.add(Triple(glyph, text.font, code))
+                            }
                         }
 
                         override fun endPage(page: PDPage) {
@@ -110,6 +135,15 @@ object Pdf {
                             val rawH = box?.height ?: 842f
                             val pageW = if (rotation == 90 || rotation == 270) rawH else rawW
                             val pageH = if (rotation == 90 || rotation == 270) rawW else rawH
+                            val activeEntries = if (visibleGlyphs.isNotEmpty()) {
+                                if (invisibleGlyphs.isNotEmpty()) droppedInvisible = true
+                                visibleGlyphs
+                            } else {
+                                invisibleGlyphs
+                            }
+                            val decodedPair = decodeCipherFontsOnAndroid(activeEntries)
+                            if (decodedPair.second) decodedCipher = true
+                            val pageGlyphs = decodedPair.first
                             val geo = PdfVectorGeometryExtractor.extractPageGeometry(page, currentPageNo)
                             val rawSpans = PageLayoutBuilder.buildSpans(currentPageNo, pageGlyphs)
                             val taggedSpans = TinyCvTableDetector.assignSpansToBoxes(rawSpans, geo.boxes)
@@ -129,8 +163,9 @@ object Pdf {
                             )
                         }
                     }
-                    val text = stripper.getText(doc)
-                    return Result.Text(text, pages)
+                    val strippedText = stripper.getText(doc)
+                    val finalText = if (droppedInvisible || decodedCipher) buildTextFromPages(pages) else strippedText
+                    return Result.Text(finalText, pages)
                 }
             } catch (_: InvalidPasswordException) {
                 continue
@@ -321,6 +356,100 @@ object Pdf {
             ocrPages = ocrPages,
             hybridImagePages = pagesToOcr,
         )
+    }
+
+    internal fun decodeCipherFontsOnAndroid(
+        entries: List<Triple<GlyphBox, PDFont?, Int>>,
+    ): Pair<List<GlyphBox>, Boolean> {
+        if (entries.isEmpty() || !DigitGlyphDecoder.isLoaded()) return entries.map { it.first } to false
+        val byFont = entries
+            .filter { (it.second is PDVectorFont || it.second is PDSimpleFont) && it.third >= 0 }
+            .groupBy { it.second!! }
+        val fontMaps = HashMap<PDFont, Map<Char, Char>>()
+        for ((font, fontEntries) in byFont) {
+            val uniqueChars = fontEntries.flatMap { it.first.text.toList() }.toSet()
+            // Reconstruct contiguous runs on same baseline Y for token-shape check.
+            val sampleTokens = buildFontTokens(fontEntries)
+            if (!DigitGlyphDecoder.isCandidateSubstitutionFont(font.name, uniqueChars, sampleTokens)) continue
+            val charCodes = HashMap<Char, Int>()
+            for ((g, _, code) in fontEntries) {
+                if (g.text.length == 1 && g.text[0].isLetter() && code >= 0) {
+                    charCodes.putIfAbsent(g.text[0], code)
+                }
+            }
+            if (charCodes.isEmpty() || charCodes.size > 10) continue
+            val paths = HashMap<Char, android.graphics.Path>(charCodes.size)
+            var ok = true
+            for ((ch, code) in charCodes) {
+                val p = extractFontGlyphPath(font, ch, code)
+                if (p == null) { ok = false; break }
+                paths[ch] = p
+            }
+            if (!ok) continue
+            val decoded = DigitGlyphDecoder.decodeAndroidPaths(paths) ?: continue
+            fontMaps[font] = decoded
+        }
+        if (fontMaps.isEmpty()) return entries.map { it.first } to false
+        val out = entries.map { (g, f, _) ->
+            val map = if (f != null) fontMaps[f] else null
+            if (map != null && g.text.length == 1) {
+                val d = map[g.text[0]]
+                if (d != null) g.copy(text = d.toString()) else g
+            } else g
+        }
+        return out to true
+    }
+
+    /**
+     * Extracts a non-empty glyph outline [android.graphics.Path] across BOTH vector fonts
+     * (`PDType0Font`, `PDTrueTypeFont`, `PDCIDFont`) AND simple/CFF Type1 fonts
+     * (`PDType1CFont` such as `VartaSet*`, `PDType1Font`), which do not implement `PDVectorFont`
+     * in PdfBox-Android 2.0.27.
+     */
+    private fun extractFontGlyphPath(font: PDFont, ch: Char, code: Int): android.graphics.Path? {
+        if (font is PDVectorFont) {
+            return runCatching { font.getPath(code) }.getOrNull()?.takeUnless { it.isEmpty }
+        }
+        if (font is PDSimpleFont) {
+            val candidates = buildList {
+                when (font) {
+                    is PDType1CFont -> runCatching { font.codeToName(code) }.getOrNull()?.let(::add)
+                    is PDType1Font -> runCatching { font.codeToName(code) }.getOrNull()?.let(::add)
+                }
+                runCatching { font.encoding?.getName(code) }.getOrNull()?.let(::add)
+                add(ch.toString())
+            }.distinct().filter { it.isNotBlank() && it != ".notdef" }
+            for (name in candidates) {
+                val p = runCatching { font.getPath(name) }.getOrNull()
+                if (p != null && !p.isEmpty) return p
+            }
+        }
+        return null
+    }
+
+    private fun buildFontTokens(fontEntries: List<Triple<GlyphBox, PDFont?, Int>>): List<String> {
+        val sorted = fontEntries.map { it.first }.sortedWith(compareBy<GlyphBox> { it.y }.thenBy { it.x })
+        val tokens = mutableListOf<String>()
+        val sb = StringBuilder()
+        var prev: GlyphBox? = null
+        for (g in sorted) {
+            if (prev == null) {
+                sb.append(g.text)
+            } else {
+                val sameLine = kotlin.math.abs(g.y - prev.y) <= 2.5f
+                val gap = g.x - prev.endX
+                if (sameLine && gap <= maxOf(prev.spaceWidth * 1.1f, 3.5f)) {
+                    sb.append(g.text)
+                } else {
+                    if (sb.isNotEmpty()) tokens += sb.toString()
+                    sb.setLength(0)
+                    sb.append(g.text)
+                }
+            }
+            prev = g
+        }
+        if (sb.isNotEmpty()) tokens += sb.toString()
+        return tokens
     }
 
     fun sha256(bytes: ByteArray): String =
