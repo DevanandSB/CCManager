@@ -28,7 +28,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.outlined.AddCircleOutline
 import androidx.compose.material.icons.outlined.Archive
@@ -38,7 +37,6 @@ import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.CreditCard
 import androidx.compose.material.icons.outlined.DeleteOutline
-import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Fingerprint
 import androidx.compose.material.icons.outlined.Key
@@ -138,7 +136,6 @@ fun SettingsScreen(
     onMail: () -> Unit,
     onPasswords: () -> Unit = {},
     onBillReminders: () -> Unit = {},
-    onStatementParser: () -> Unit = {},
     onBack: () -> Unit,
     onArchived: () -> Unit = {},
     archivedCount: Int = 0,
@@ -399,19 +396,6 @@ fun SettingsScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text("VAULT PROTECTION", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            if (deviceSecure) {
-                                Row(
-                                    modifier = Modifier
-                                        .clip(CircleShape)
-                                        .background(Good.copy(alpha = 0.2f))
-                                        .padding(horizontal = 10.dp, vertical = 2.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    Icon(Icons.Filled.VerifiedUser, null, tint = Good, modifier = Modifier.size(12.dp))
-                                    Text("Device verified", style = MaterialTheme.typography.labelSmall, color = Good)
-                                }
-                            }
                         }
                         Panel(padded = false) {
                             val toggleFingerprint: (Boolean) -> Unit = { checked ->
@@ -588,15 +572,6 @@ fun SettingsScreen(
                                 iconTint = MaterialTheme.colorScheme.primary,
                                 chevron = true,
                                 onClick = onPasswords,
-                            )
-                            RowDivider(inset = true)
-                            ListRow(
-                                icon = Icons.Outlined.Description,
-                                title = "PDF statement reader",
-                                subtitle = "Parse and verify any bank PDF on your phone",
-                                iconTint = MaterialTheme.colorScheme.primary,
-                                chevron = true,
-                                onClick = onStatementParser,
                             )
                             RowDivider(inset = true)
                             AutofillRow()

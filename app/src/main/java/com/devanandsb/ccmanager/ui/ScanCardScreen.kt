@@ -5,12 +5,16 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.provider.Settings
+import android.util.Size
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview as CameraPreview
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.animation.fadeIn
@@ -24,6 +28,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,6 +36,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -53,6 +59,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -68,11 +75,13 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
@@ -84,6 +93,7 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.devanandsb.ccmanager.capture.CardText
 import com.devanandsb.ccmanager.capture.ScannedCard
+import com.devanandsb.ccmanager.capture.SpatialLine
 import com.devanandsb.ccmanager.domain.BinLookup
 import com.devanandsb.ccmanager.domain.Issuers
 import com.google.mlkit.vision.common.InputImage
@@ -93,6 +103,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.math.roundToInt
 import kotlin.time.Duration.Companion.milliseconds
 
 @Composable
@@ -221,83 +235,283 @@ private fun CameraReader(
 ) {
     val context = LocalContext.current
     val owner = LocalLifecycleOwner.current
+    val currentOnCaptured by rememberUpdatedState(onCaptured)
     var hint by remember { mutableStateOf("Fit the card inside the frame") }
     var locking by remember { mutableStateOf(false) }
     var hasFlash by remember { mutableStateOf(false) }
     var torchOn by remember { mutableStateOf(false) }
     var boundCamera by remember { mutableStateOf<Camera?>(null) }
-    val preview = remember { PreviewView(context).apply { scaleType = PreviewView.ScaleType.FILL_CENTER } }
-
-    DisposableEffect(owner) {
-        val executor = Executors.newSingleThreadExecutor()
-        val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
-        val main = ContextCompat.getMainExecutor(context)
-        var lastNumber: String? = null
-        var expiry: String? = null
-        var issuer: String? = null
-        var done = false
-        var providerRef: ProcessCameraProvider? = null
-        var disposed = false
-
-        val analysis = ImageAnalysis.Builder().setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST).build()
-        analysis.setAnalyzer(executor) { proxy ->
-            val media = proxy.image
-            if (media == null || done) { proxy.close(); return@setAnalyzer }
-            recognizer.process(InputImage.fromMediaImage(media, proxy.imageInfo.rotationDegrees))
-                .addOnSuccessListener(main) { text ->
-                    if (done) return@addOnSuccessListener
-                    val seen = CardText.parse(text.text)
-                    if (seen.expiry != null) expiry = seen.expiry
-                    if (seen.issuer != null) issuer = seen.issuer
-                    val n = seen.number
-                    when {
-                        n != null && n == lastNumber -> {
-                            done = true
-                            locking = true
-                            hint = "Opening Add card…"
-                            onCaptured(ScannedCard(n, expiry, issuer))
-                        }
-                        n != null -> {
-                            lastNumber = n
-                            locking = true
-                            hint = "Locking card digits…"
-                        }
-                        else -> {
-                            locking = false
-                            hint = "Fit the card inside the frame"
-                        }
-                    }
-                }
-                .addOnCompleteListener { proxy.close() }
-        }
-
-        val future = ProcessCameraProvider.getInstance(context)
-        future.addListener({
-            if (disposed) return@addListener
-            val provider = runCatching { future.get() }.getOrElse { hint = "Couldn't open the camera"; return@addListener }
-            providerRef = provider
-            val p = CameraPreview.Builder().build().also { it.surfaceProvider = preview.surfaceProvider }
-            runCatching {
-                provider.unbindAll()
-                val cam = provider.bindToLifecycle(owner, CameraSelector.DEFAULT_BACK_CAMERA, p, analysis)
-                boundCamera = cam
-                hasFlash = cam.cameraInfo.hasFlashUnit()
-            }.onFailure { hint = "Couldn't open the camera" }
-        }, main)
-
-        onDispose {
-            disposed = true
-            done = true
-            try { boundCamera?.cameraControl?.enableTorch(false) } catch (_: Exception) {}
-            try { providerRef?.unbindAll() } catch (_: Exception) {}
-            analysis.clearAnalyzer()
-            recognizer.close()
-            executor.shutdown()
+    var focusTap by remember { mutableStateOf<Offset?>(null) }
+    // Keep CameraX's default PERFORMANCE mode (auto-selects SurfaceView or TextureView safely).
+    // Forcing TextureView (COMPATIBLE) inside a Compose Dialog can crash on some GPU/driver stacks.
+    val preview = remember(context) {
+        PreviewView(context).apply {
+            scaleType = PreviewView.ScaleType.FILL_CENTER
         }
     }
 
-    Box(Modifier.fillMaxSize()) {
+    LaunchedEffect(focusTap) {
+        if (focusTap != null) {
+            delay(650.milliseconds)
+            focusTap = null
+        }
+    }
+
+    DisposableEffect(owner, preview) {
+        val appContext = context.applicationContext
+        val main = ContextCompat.getMainExecutor(context)
+        val disposed = AtomicBoolean(false)
+        val inFlight = AtomicInteger(0)
+        val recognizerClosed = AtomicBoolean(false)
+        var executor: java.util.concurrent.ExecutorService? = null
+        var recognizer: com.google.mlkit.vision.text.TextRecognizer? = null
+        var providerRef: ProcessCameraProvider? = null
+        var analysisRef: ImageAnalysis? = null
+        var previewUseCaseRef: CameraPreview? = null
+
+        fun maybeCloseRecognizer() {
+            if (disposed.get() && inFlight.get() == 0 && recognizerClosed.compareAndSet(false, true)) {
+                try { recognizer?.close() } catch (_: Throwable) {}
+                try { executor?.shutdown() } catch (_: Throwable) {}
+            }
+        }
+
+        val initError = try {
+            executor = Executors.newSingleThreadExecutor()
+            recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+            null
+        } catch (t: Throwable) {
+            t
+        }
+
+        if (initError != null) {
+            hint = "Scanner unavailable (${initError.javaClass.simpleName})"
+            onDispose {
+                disposed.set(true)
+                maybeCloseRecognizer()
+            }
+        } else {
+            val activeExecutor = executor!!
+            val activeRecognizer = recognizer!!
+            var lastNumber: String? = null
+            var missCount = 0
+            var expiry: String? = null
+            var issuer: String? = null
+            var done = false
+
+            val resolutionSelector = try {
+                ResolutionSelector.Builder()
+                    .setResolutionStrategy(
+                        ResolutionStrategy(
+                            Size(1280, 720),
+                            ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER,
+                        ),
+                    )
+                    .build()
+            } catch (_: Throwable) {
+                null
+            }
+
+            fun makeAnalysis(selector: ResolutionSelector?): ImageAnalysis {
+                val builder = ImageAnalysis.Builder()
+                    .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                if (selector != null) builder.setResolutionSelector(selector)
+                val useCase = builder.build()
+                useCase.setAnalyzer(activeExecutor) { proxy ->
+                    var delegated = false
+                    try {
+                        val media = proxy.image
+                        if (media == null || done || disposed.get()) {
+                            return@setAnalyzer
+                        }
+                        val rotation = proxy.imageInfo.rotationDegrees
+                        val frameH = if (rotation == 90 || rotation == 270) proxy.width else proxy.height
+                        val inputImage = InputImage.fromMediaImage(media, rotation)
+                        inFlight.incrementAndGet()
+                        delegated = true
+                        activeRecognizer.process(inputImage)
+                            .addOnSuccessListener(main) { text ->
+                                if (done || disposed.get()) return@addOnSuccessListener
+                                try {
+                                    val allLines = text.textBlocks.flatMap { block ->
+                                        block.lines.mapNotNull { line ->
+                                            val b = line.boundingBox ?: return@mapNotNull null
+                                            SpatialLine(line.text, b.left, b.top, b.right, b.bottom)
+                                        }
+                                    }
+                                    val centerTop = frameH * 0.16f
+                                    val centerBottom = frameH * 0.84f
+                                    val centerLines = allLines.filter { it.centerY in centerTop..centerBottom }
+                                    val centerParsed = if (centerLines.isNotEmpty()) CardText.parseSpatial(centerLines) else null
+                                    val fullParsed = CardText.parseSpatial(allLines)
+                                    val seen = when {
+                                        centerParsed?.number != null -> ScannedCard(
+                                            number = centerParsed.number,
+                                            expiry = centerParsed.expiry ?: fullParsed.expiry,
+                                            issuer = centerParsed.issuer ?: fullParsed.issuer,
+                                        )
+                                        fullParsed.number != null -> fullParsed
+                                        else -> CardText.parse(text.text)
+                                    }
+
+                                    if (seen.expiry != null) expiry = seen.expiry
+                                    if (seen.issuer != null) issuer = seen.issuer
+                                    val n = seen.number
+                                    when {
+                                        n != null && n == lastNumber -> {
+                                            done = true
+                                            locking = true
+                                            hint = "Opening Add card…"
+                                            currentOnCaptured(ScannedCard(n, expiry, issuer))
+                                        }
+                                        n != null -> {
+                                            lastNumber = n
+                                            missCount = 0
+                                            locking = true
+                                            hint = "Hold steady — locking digits…"
+                                        }
+                                        lastNumber != null && missCount < 4 -> {
+                                            missCount++
+                                            locking = true
+                                        }
+                                        else -> {
+                                            lastNumber = null
+                                            missCount = 0
+                                            locking = false
+                                            hint = "Fit the card inside the frame"
+                                        }
+                                    }
+                                } catch (_: Throwable) {
+                                    if (!done && !disposed.get()) hint = "Hold steady or tap to focus"
+                                }
+                            }
+                            .addOnFailureListener(main) {
+                                if (!done && !disposed.get()) {
+                                    hint = "Hold steady or tap to focus"
+                                }
+                            }
+                            .addOnCompleteListener {
+                                try { proxy.close() } catch (_: Throwable) {}
+                                inFlight.decrementAndGet()
+                                maybeCloseRecognizer()
+                            }
+                    } catch (_: Throwable) {
+                        // Never let an unexpected camera/ML Kit error kill the analyzer thread.
+                    } finally {
+                        if (!delegated) {
+                            try { proxy.close() } catch (_: Throwable) {}
+                        }
+                    }
+                }
+                return useCase
+            }
+
+            fun bindCamera(provider: ProcessCameraProvider, selector: CameraSelector, resSelector: ResolutionSelector?): Camera {
+                val pBuilder = CameraPreview.Builder()
+                if (resSelector != null) pBuilder.setResolutionSelector(resSelector)
+                val p = pBuilder.build().also { it.surfaceProvider = preview.surfaceProvider }
+                val a = makeAnalysis(resSelector)
+                previewUseCaseRef = p
+                analysisRef = a
+                provider.unbindAll()
+                return provider.bindToLifecycle(owner, selector, p, a)
+            }
+
+            try {
+                val future = ProcessCameraProvider.getInstance(appContext)
+                future.addListener({
+                    if (disposed.get() || owner.lifecycle.currentState == Lifecycle.State.DESTROYED) return@addListener
+                    val provider = try {
+                        future.get()
+                    } catch (t: Throwable) {
+                        hint = "Couldn't open the camera (${t.javaClass.simpleName})"
+                        return@addListener
+                    }
+                    providerRef = provider
+                    val selector = when {
+                        runCatching { provider.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA) }.getOrDefault(true) ->
+                            CameraSelector.DEFAULT_BACK_CAMERA
+                        runCatching { provider.hasCamera(CameraSelector.DEFAULT_FRONT_CAMERA) }.getOrDefault(false) ->
+                            CameraSelector.DEFAULT_FRONT_CAMERA
+                        else -> {
+                            hint = "No camera available on this device"
+                            return@addListener
+                        }
+                    }
+                    val cam = try {
+                        bindCamera(provider, selector, resolutionSelector)
+                    } catch (_: Throwable) {
+                        // Retry with CameraX's default resolution if the HAL rejected 1280×720.
+                        try {
+                            analysisRef?.clearAnalyzer()
+                            bindCamera(provider, selector, null)
+                        } catch (t2: Throwable) {
+                            hint = "Couldn't open the camera (${t2.javaClass.simpleName})"
+                            return@addListener
+                        }
+                    }
+                    boundCamera = cam
+                    hasFlash = try { cam.cameraInfo.hasFlashUnit() } catch (_: Throwable) { false }
+                    preview.post {
+                        try {
+                            if (!disposed.get() && preview.isAttachedToWindow && preview.width > 0 && preview.height > 0) {
+                                val pt = preview.meteringPointFactory.createPoint(preview.width / 2f, preview.height / 2f)
+                                val action = FocusMeteringAction.Builder(pt, FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE)
+                                    .setAutoCancelDuration(3, TimeUnit.SECONDS)
+                                    .build()
+                                cam.cameraControl.startFocusAndMetering(action)
+                            }
+                        } catch (_: Throwable) {}
+                    }
+                }, main)
+            } catch (t: Throwable) {
+                hint = "Couldn't start camera (${t.javaClass.simpleName})"
+            }
+
+            onDispose {
+                disposed.set(true)
+                done = true
+                try { boundCamera?.cameraControl?.enableTorch(false) } catch (_: Throwable) {}
+                try {
+                    val p = previewUseCaseRef
+                    val a = analysisRef
+                    if (p != null && a != null) providerRef?.unbind(p, a) else providerRef?.unbindAll()
+                } catch (_: Throwable) {}
+                try { analysisRef?.clearAnalyzer() } catch (_: Throwable) {}
+                maybeCloseRecognizer()
+            }
+        }
+    }
+
+    Box(
+        Modifier
+            .fillMaxSize()
+            .pointerInput(boundCamera, preview) {
+                detectTapGestures { offset ->
+                    val cam = boundCamera ?: return@detectTapGestures
+                    focusTap = offset
+                    try {
+                        if (preview.isAttachedToWindow && preview.width > 0 && preview.height > 0) {
+                            val pt = preview.meteringPointFactory.createPoint(offset.x, offset.y)
+                            val action = FocusMeteringAction.Builder(pt, FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE)
+                                .setAutoCancelDuration(3, TimeUnit.SECONDS)
+                                .build()
+                            cam.cameraControl.startFocusAndMetering(action)
+                        }
+                    } catch (_: Throwable) {}
+                }
+            },
+    ) {
         AndroidView({ preview }, Modifier.fillMaxSize())
+
+        focusTap?.let { pos ->
+            Box(
+                Modifier
+                    .offset { IntOffset((pos.x - 28.dp.toPx()).roundToInt(), (pos.y - 28.dp.toPx()).roundToInt()) }
+                    .size(56.dp)
+                    .border(1.5.dp, Color.White.copy(alpha = 0.88f), CircleShape),
+            )
+        }
 
         ScanOverlayContent(
             captured = captured,
@@ -309,7 +523,7 @@ private fun CameraReader(
             onToggleTorch = {
                 val next = !torchOn
                 torchOn = next
-                try { boundCamera?.cameraControl?.enableTorch(next) } catch (_: Exception) {}
+                try { boundCamera?.cameraControl?.enableTorch(next) } catch (_: Throwable) {}
             },
         )
     }

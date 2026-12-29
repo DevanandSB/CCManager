@@ -154,6 +154,8 @@ data class InfoItem(
     val subtitle: String,
     val iconTint: Color,
     val isDismissible: Boolean = true,
+    val permanentDisableLabel: String = "Permanently disable",
+    val onPermanentDisable: (() -> Unit)? = null,
     val onClick: (() -> Unit)? = null,
 )
 
@@ -173,6 +175,8 @@ fun HomeScreen(
     onSettings: () -> Unit,
     onReorder: suspend (List<Long>) -> Unit = {},
     onAssignCardTag: (CardEntity, Long?) -> Unit = { _, _ -> },
+    onFixLockedStatement: (String) -> Unit = {},
+    onOpenDiscoveredCard: (String, String) -> Unit = { _, _ -> },
 ) {
     var sheetFor by remember { mutableStateOf<CardWithDue?>(null) }
     var showRearrangeSheet by remember { mutableStateOf(false) }
@@ -224,6 +228,8 @@ fun HomeScreen(
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { permTick++ }
     val notificationsEnabled = remember(permTick, isPreview) { isPreview || Notifications.enabled(context) }
     val exactAlarmsAllowed = remember(permTick, isPreview) { isPreview || Reminders.canExact(context) }
+    val importLog by (app?.repo?.ledger?.importLog ?: kotlinx.coroutines.flow.flowOf(emptyList())).collectAsStateWithLifecycle(initialValue = emptyList())
+    var ignoredDiscoveredCards by remember { mutableStateOf(app?.prefs?.ignoredDiscoveredCards ?: emptySet()) }
     var permanentlyDisabledIds by remember { mutableStateOf(app?.prefs?.permanentlyDisabledInfoIds ?: emptySet()) }
     var dismissedInfoIds by rememberSaveable { mutableStateOf(setOf<String>()) }
     var showInfoSheet by rememberSaveable { mutableStateOf(false) }
@@ -251,8 +257,101 @@ fun HomeScreen(
     }
 
     val primaryColor = MaterialTheme.colorScheme.primary
-    val allInfoItems = remember(completeDataLockdown, deviceSecure, developerOptionsEnabled, notificationsEnabled, exactAlarmsAllowed, primaryColor, permanentlyDisabledIds) {
+    val allInfoItems = remember(
+        completeDataLockdown,
+        deviceSecure,
+        developerOptionsEnabled,
+        notificationsEnabled,
+        exactAlarmsAllowed,
+        primaryColor,
+        permanentlyDisabledIds,
+        importLog,
+        ignoredDiscoveredCards,
+    ) {
         buildList {
+            // 1. Statements fetched from Gmail that need a PDF password
+            importLog.asSequence()
+                .filter { it.outcome == "locked" }
+                .take(5)
+                .forEach { entry ->
+                    val itemId = "locked_${entry.key}"
+                    if (itemId !in permanentlyDisabledIds) {
+                        add(
+                            InfoItem(
+                                id = itemId,
+                                icon = Icons.Outlined.Lock,
+                                title = "PDF password needed",
+                                subtitle = "${entry.subject.ifBlank { entry.sender }} — tap to enter password",
+                                iconTint = primaryColor,
+                                permanentDisableLabel = "Skip statement",
+                                onPermanentDisable = {
+                                    scope.launch {
+                                        app?.repo?.ledger?.dismiss(entry.key)
+                                    }
+                                },
+                                onClick = { onFixLockedStatement(entry.key) },
+                            ),
+                        )
+                    }
+                }
+
+            // 2. Newly discovered cards from Gmail (deduplicated by card signature; decline persists forever)
+            val seenCardSigs = HashSet<String>()
+            importLog.asSequence()
+                .filter { it.outcome == "card_not_in_app" }
+                .forEach { entry ->
+                    val label = entry.detail.substringBefore("||").ifBlank { entry.subject.ifBlank { "New credit card" } }
+                    val sig = entry.detail.substringAfter("||", "").trim()
+                    val effectiveSig = sig.ifBlank { label.lowercase() }
+                    if (!seenCardSigs.add(effectiveSig)) return@forEach
+                    if (sig.isNotBlank() && sig in ignoredDiscoveredCards) return@forEach
+                    val parts = sig.split('|')
+                    if (parts.size >= 2 && com.devanandsb.ccmanager.ingest.StatementSync.isDiscoveredCardIgnored(
+                            ignoredDiscoveredCards,
+                            parts.getOrNull(0),
+                            parts.getOrNull(1),
+                            parts.getOrNull(2),
+                        )
+                    ) {
+                        return@forEach
+                    }
+                    // Auto-hide if the user already added a matching card to their wallet.
+                    val alreadyInWallet = parts.size >= 2 && cards.orEmpty().any { cw ->
+                        com.devanandsb.ccmanager.domain.Issuers.sameIssuer(cw.card.issuer, parts[0]) &&
+                            cw.card.last4 == parts[1] &&
+                            (parts.getOrNull(2).isNullOrBlank() || cw.card.nickname.contains(parts[2], ignoreCase = true))
+                    }
+                    if (alreadyInWallet) return@forEach
+                    val itemId = "discovered_$effectiveSig"
+                    if (itemId !in permanentlyDisabledIds) {
+                        add(
+                            InfoItem(
+                                id = itemId,
+                                icon = Icons.Outlined.AddCard,
+                                title = "New card found",
+                                subtitle = "$label — tap to add this card",
+                                iconTint = primaryColor,
+                                permanentDisableLabel = "Don't ask again",
+                                onPermanentDisable = {
+                                    if (sig.isNotBlank()) {
+                                        val updated = (app?.prefs?.ignoredDiscoveredCards ?: emptySet()) + sig
+                                        app?.prefs?.ignoredDiscoveredCards = updated
+                                        ignoredDiscoveredCards = updated
+                                    }
+                                    scope.launch {
+                                        importLog.filter {
+                                            it.outcome == "card_not_in_app" &&
+                                                (it.detail.substringAfter("||", "").trim() == sig || it.key == entry.key)
+                                        }.forEach { match ->
+                                            app?.repo?.ledger?.dismiss(match.key)
+                                        }
+                                    }
+                                },
+                                onClick = { onOpenDiscoveredCard(entry.key, label) },
+                            ),
+                        )
+                    }
+                }
             if (completeDataLockdown && "lockdown" !in permanentlyDisabledIds) {
                 add(
                     InfoItem(
@@ -597,9 +696,14 @@ fun HomeScreen(
             dismissedIds = dismissedInfoIds,
             onDismissItem = { id -> dismissedInfoIds = dismissedInfoIds + id },
             onPermanentlyDisableItem = { id ->
-                val updated = (app?.prefs?.permanentlyDisabledInfoIds ?: emptySet()) + id
-                app?.prefs?.permanentlyDisabledInfoIds = updated
-                permanentlyDisabledIds = updated
+                val custom = allInfoItems.firstOrNull { it.id == id }?.onPermanentDisable
+                if (custom != null) {
+                    custom.invoke()
+                } else {
+                    val updated = (app?.prefs?.permanentlyDisabledInfoIds ?: emptySet()) + id
+                    app?.prefs?.permanentlyDisabledInfoIds = updated
+                    permanentlyDisabledIds = updated
+                }
             },
             onDismiss = { showInfoSheet = false },
         )
@@ -1326,7 +1430,7 @@ fun InfoBoxSheet(
                                     Spacer(Modifier.width(4.dp))
                                     TextButton(onClick = { onPermanentlyDisableItem(item.id) }) {
                                         Text(
-                                            "Permanently disable",
+                                            item.permanentDisableLabel,
                                             style = MaterialTheme.typography.labelMedium,
                                             color = MaterialTheme.colorScheme.error
                                         )

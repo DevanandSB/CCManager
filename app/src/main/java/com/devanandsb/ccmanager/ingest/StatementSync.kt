@@ -188,7 +188,7 @@ object StatementSync {
                         "imported" -> acctImported++
                         "needs_review" -> acctReview++
                         "locked" -> acctLocked++
-                        "not_in_wallet" -> acctSkipped++
+                        "not_in_wallet", "card_not_in_app" -> acctSkipped++
                         "duplicate" -> {}
                         else -> acctProblems++
                     }
@@ -373,7 +373,12 @@ object StatementSync {
             val acceptedForCard = r.card != null && r.outcome.code in setOf("imported", "needs_review", "duplicate", "confirm_old_statement")
             if (pw != null && remember && r.outcome.code == "locked" && savedImmediately && !existedBefore) {
                 // Roll back wrong password so future imports aren't slowed by typos.
-                runCatching { ledger.forgetRememberedPassword(pw, cardId = preferredCard?.id) }
+                try {
+                    ledger.forgetRememberedPassword(pw, cardId = preferredCard?.id)
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Exception) {
+                }
                 sessionPasswords.remove(key)
                 sessionSavePassword.remove(key)
             } else if (pw != null && remember && acceptedForCard) {
@@ -401,7 +406,12 @@ object StatementSync {
                 }
             } else if (r.outcome.code in setOf("statement_mismatch", "not_statement_bank_doc", "not_valid_statement")) {
                 if (savedImmediately && !existedBefore && pw != null) {
-                    runCatching { ledger.forgetRememberedPassword(pw, cardId = preferredCard?.id) }
+                    try {
+                        ledger.forgetRememberedPassword(pw, cardId = preferredCard?.id)
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (_: Exception) {
+                    }
                 }
                 sessionPasswords.remove(key)
                 sessionSavePassword.remove(key)
@@ -770,7 +780,18 @@ object StatementSync {
                 hasParsedSummaryFields = probeHasSummary,
                 parsedTransactionCount = probeTxnCount,
             )
-            if (docType !is StatementDocumentType.Statement && pages.any { it.page == 1 && it.hasEmbeddedImages }) {
+            val p1VecText = pages.firstOrNull { it.page == 1 }?.spans?.joinToString(" ") { it.text }.orEmpty()
+            val p1HasData = p1VecText.any(Char::isDigit) && (
+                Text.signedHeaderAmounts(p1VecText).isNotEmpty() || Text.dateTokens(p1VecText).isNotEmpty()
+                )
+            val p1MissingLabels = com.devanandsb.ccmanager.statementparser.data.extractor.MlKitOcrFallbackExtractor
+                .hasMissingBillingLabels(p1VecText, p1HasData)
+            val shouldRunP1Ocr = docType !is StatementDocumentType.Statement && (
+                pages.any { it.page == 1 && it.hasEmbeddedImages } ||
+                    p1MissingLabels ||
+                    (docType is StatementDocumentType.NotValidStatement && p1HasData)
+                )
+            if (shouldRunP1Ocr) {
                 didPage1Ocr = true
                 val recoveredP1 = Pdf.recoverImagePagesWithOcr(
                     context = context,
@@ -1017,6 +1038,7 @@ object StatementSync {
             }
         }
 
+        var reassignedFromName: String? = null
         val card: Card? = if (forceCard != null) {
             forceCard
         } else if (interactive && preferredCard != null) {
@@ -1024,6 +1046,7 @@ object StatementSync {
                 ?.let { Issuers.canonical(it) ?: it }
                 ?: preferredCard.issuer
             val expLast4 = normalizeCardLast4(expectedLast4) ?: preferredCard.last4
+            val checkingSameCard = Issuers.sameIssuer(expIssuer, preferredCard.issuer) && expLast4 == preferredCard.last4
             val matchesPreferred = verifyStatementMatchesExpected(
                 expectedIssuer = expIssuer,
                 expectedLast4 = expLast4,
@@ -1031,28 +1054,27 @@ object StatementSync {
                 senderIssuer = senderIssuer,
                 candidateLast4s = candidateLast4s,
                 text = text,
+                expectedNickname = if (checkingSameCard) preferredCard.nickname else null,
             )
-            if (!matchesPreferred) {
-                val detectedDesc = listOfNotNull(
-                    effIssuer?.takeIf { it.isNotBlank() && it != "Other" },
-                    candidateLast4s.firstOrNull()?.let { "•• $it" },
-                ).joinToString(" ").ifBlank { "unknown card" }
-                val expectedDesc = if (Issuers.sameIssuer(expIssuer, preferredCard.issuer) && expLast4 == preferredCard.last4) {
-                    "${preferredCard.nickname} (•• ${preferredCard.last4})"
-                } else {
-                    "$expIssuer (•• $expLast4)"
-                }
-                return done(
-                    outcome = "statement_mismatch",
-                    detail = "Statement ($detectedDesc) doesn't match $expectedDesc.",
-                    message = "This statement doesn't belong to this card. Statement shows $detectedDesc, expected $expectedDesc.",
-                    keep = false,
-                    detectedIssuer = effIssuer,
-                    detectedLast4 = candidateLast4s.firstOrNull(),
-                    sourceCardName = preferredCard.nickname,
+            if (matchesPreferred) {
+                preferredCard
+            } else {
+                // Belongs to a different card in the wallet? Assign it directly to that card.
+                val otherMatch = matchWalletCardStrict(
+                    walletCards = cards.filter { it.id != preferredCard.id },
+                    pdfIssuer = pdfIssuer,
+                    senderIssuer = senderIssuer,
+                    candidateLast4s = candidateLast4s,
+                    text = text,
+                    rememberedCard = safeRemembered?.takeIf { it.id != preferredCard.id },
                 )
+                if (otherMatch != null) {
+                    reassignedFromName = preferredCard.nickname
+                    otherMatch
+                } else {
+                    null
+                }
             }
-            preferredCard
         } else {
             matchWalletCardStrict(cards, pdfIssuer, senderIssuer, candidateLast4s, text, safeRemembered)
         }
@@ -1060,6 +1082,7 @@ object StatementSync {
         if (card == null) {
             val hintBank = effIssuer?.let { "$it " } ?: ""
             val hintLast4 = candidateLast4s.firstOrNull()
+            val detectedVariant = effIssuer?.let { detectProductVariant(it, text) }
             if (interactive) {
                 val aliases = runCatching {
                     LocalLayoutHintStore(context).getHints(effIssuer.orEmpty()).toAliasMap()
@@ -1101,6 +1124,10 @@ object StatementSync {
                 }
                 val cardDescriptor = buildString {
                     if (prefill.issuer != "Other") append(prefill.issuer)
+                    if (!detectedVariant.isNullOrBlank()) {
+                        if (isNotEmpty()) append(' ')
+                        append(detectedVariant)
+                    }
                     prefill.last4?.let {
                         if (isNotEmpty()) append(' ')
                         append("•• ").append(it)
@@ -1127,6 +1154,26 @@ object StatementSync {
                     detectedLast4 = candidateLast4s.firstOrNull(),
                 )
             } else {
+                val hasVerifiedIdentity = effIssuer != null && hintLast4 != null
+                if (hasVerifiedIdentity) {
+                    val sig = discoveredCardKey(effIssuer, hintLast4, detectedVariant)
+                    val ignored = runCatching { CardsApp.from(context).prefs.ignoredDiscoveredCards }.getOrDefault(emptySet())
+                    if (!isDiscoveredCardIgnored(ignored, effIssuer, hintLast4, detectedVariant)) {
+                        val label = listOfNotNull(
+                            effIssuer.takeIf { it != "Other" },
+                            detectedVariant,
+                            "•• $hintLast4",
+                        ).joinToString(" ")
+                        return done(
+                            outcome = "card_not_in_app",
+                            detail = "$label||$sig",
+                            message = "New card found: $label",
+                            keep = true,
+                            detectedIssuer = effIssuer,
+                            detectedLast4 = hintLast4,
+                        )
+                    }
+                }
                 return done(
                     "not_in_wallet",
                     "Card $hintBank${hintLast4?.let { "•• $it " } ?: ""}not in wallet — skipped without parsing.",
@@ -1252,9 +1299,17 @@ object StatementSync {
             }
         }
         val detailMsg = if (ok) "${parsed.lines.size} lines" else saved.note
+        val targetMsg = when {
+            reassignedFromName != null && ok ->
+                "Matched ${card.nickname} (•• ${card.last4}) instead of $reassignedFromName — assigned automatically."
+            reassignedFromName != null ->
+                "Assigned to ${card.nickname} (•• ${card.last4}), check details."
+            ok -> "Imported to ${card.nickname} (•• ${card.last4})."
+            else -> "Imported to ${card.nickname} (•• ${card.last4}), check details."
+        }
         val outcome = Outcome(
             code = if (ok) "imported" else "needs_review",
-            message = if (ok) "Imported to ${card.nickname} (•• ${card.last4})." else "Imported to ${card.nickname} (•• ${card.last4}), check details.",
+            message = targetMsg,
             statementId = saved.id,
             key = mail.key,
             matchedCardId = card.id,
@@ -1301,9 +1356,9 @@ object StatementSync {
     }
 
     /**
-     * Strictly verifies that BOTH the bank name and the last 4 digits of the unlocked statement PDF
-     * match [expectedIssuer] and [expectedLast4]. If [expectedLast4] is a full card number (e.g. 16 digits),
-     * only its last 4 digits are compared. Fails closed when either cannot be verified.
+     * Strictly verifies that the bank name, last 4 digits, AND card variant (when both the PDF
+     * and the card nickname identify a specific variant) match [expectedIssuer] and [expectedLast4].
+     * Fails closed when bank or last 4 cannot be verified.
      */
     internal fun verifyStatementMatchesExpected(
         expectedIssuer: String,
@@ -1312,6 +1367,7 @@ object StatementSync {
         senderIssuer: String?,
         candidateLast4s: List<String>,
         text: String,
+        expectedNickname: String? = null,
     ): Boolean {
         val normExpectedIssuer = Issuers.canonical(expectedIssuer) ?: return false
         val cleanExpectedLast4 = normalizeCardLast4(expectedLast4) ?: return false
@@ -1320,11 +1376,21 @@ object StatementSync {
         if (!Issuers.matchesWithCobrand(normExpectedIssuer, effIssuer, text)) {
             return false
         }
-        if (candidateLast4s.isNotEmpty()) {
-            return cleanExpectedLast4 in candidateLast4s
+        val last4Ok = if (candidateLast4s.isNotEmpty()) {
+            cleanExpectedLast4 in candidateLast4s
+        } else {
+            val headerText = text.lines().take(35).joinToString("\n")
+            Regex("(?<!\\d)${Regex.escape(cleanExpectedLast4)}(?!\\d)").containsMatchIn(headerText)
         }
-        val headerText = text.lines().take(35).joinToString("\n")
-        return Regex("(?<!\\d)${Regex.escape(cleanExpectedLast4)}(?!\\d)").containsMatchIn(headerText)
+        if (!last4Ok) return false
+        if (!expectedNickname.isNullOrBlank()) {
+            val pdfVariant = detectProductVariant(effIssuer, text)
+            val cardVariant = detectVariantFromNickname(normExpectedIssuer, expectedNickname)
+            if (pdfVariant != null && cardVariant != null && !variantMatchesName(pdfVariant, cardVariant)) {
+                return false
+            }
+        }
+        return true
     }
 
     /** Verifies whether the parsed PDF issuer & last-4 BOTH strictly belong to [card]. */
@@ -1629,66 +1695,51 @@ object StatementSync {
         }
     }
 
+    private fun variantPoolForIssuer(issuer: String): List<Pair<String, List<String>>> {
+        val can = Issuers.canonical(issuer) ?: issuer
+        return PRODUCT_VARIANTS_BY_ISSUER[can] ?: GENERIC_PRODUCT_VARIANTS
+    }
+
     private fun detectProductVariant(issuer: String, text: String): String? {
         val header = text.lines().take(30).joinToString(" ").lowercase()
-        val variants = PRODUCT_VARIANTS_BY_ISSUER[issuer].orEmpty() + GENERIC_PRODUCT_VARIANTS
+        val variants = variantPoolForIssuer(issuer)
         return variants.firstOrNull { (_, keywords) ->
             keywords.any { kw -> Regex("\\b${Regex.escape(kw)}\\b").containsMatchIn(header) }
         }?.first
     }
 
+    /**
+     * Globally unique cobrand/fintech product names ONLY used as a fallback when an issuer
+     * doesn't have its own scoped list in [PRODUCT_VARIANTS_BY_ISSUER].
+     * Never include single common words like "ace", "cashback", "coral", "prime", "select",
+     * or "freedom" here — they cause cross-bank false positives (e.g. ICICI Amazon Pay -> ACE).
+     */
     private val GENERIC_PRODUCT_VARIANTS = listOf(
-        "Millennia" to listOf("millennia"),
-        "Regalia Gold" to listOf("regalia gold"),
-        "Regalia" to listOf("regalia"),
-        "Infinia" to listOf("infinia"),
-        "Diners Club Black" to listOf("diners club black", "diners black"),
-        "Diners Club Privilege" to listOf("diners club privilege", "diners privilege"),
-        "Tata Neu Infinity" to listOf("tata neu infinity", "neu infinity"),
-        "Tata Neu Plus" to listOf("tata neu plus", "neu plus"),
-        "Swiggy" to listOf("swiggy"),
-        "Amazon Pay" to listOf("amazon pay", "apay"),
-        "Sapphiro" to listOf("sapphiro"),
-        "Rubyx" to listOf("rubyx"),
-        "Coral" to listOf("coral"),
-        "Emeralde" to listOf("emeralde"),
-        "SimplyCLICK" to listOf("simplyclick", "simply click"),
-        "SimplySAVE" to listOf("simplysave", "simply save"),
-        "Cashback" to listOf("cashback"),
-        "Magnus" to listOf("magnus"),
-        "Atlas" to listOf("atlas"),
-        "ACE" to listOf("ace"),
-        "Flipkart" to listOf("flipkart"),
-        "Airtel" to listOf("airtel"),
         "Scapia" to listOf("scapia"),
         "superCard Pro" to listOf("supercard pro", "supercard", "super.money"),
-        "Pixel Times" to listOf("pixel times"),
-        "Pixel Play" to listOf("pixel play"),
-        "Pixel Go" to listOf("pixel go"),
         "Kiwi Klick" to listOf("kiwi klick", "klick"),
         "KOSMO" to listOf("kosmo"),
-        "Kiwi" to listOf("kiwi"),
         "Jupiter Edge+" to listOf("jupiter edge", "edge+"),
         "ixigo" to listOf("ixigo"),
-        "Zenith+" to listOf("zenith+", "zenith plus"),
-        "Zenith" to listOf("zenith"),
         "Kotak811" to listOf("kotak811", "kotak 811"),
         "Roarbank" to listOf("roarbank", "roar bank"),
-        "Slice" to listOf("slice"),
-        "OneCard Unbound" to listOf("onecard unbound", "unbound"),
+        "OneCard Unbound" to listOf("onecard unbound"),
         "OneCard" to listOf("onecard", "one card"),
     )
 
     private val PRODUCT_VARIANTS_BY_ISSUER = mapOf(
         "HDFC Bank" to listOf(
             "Regalia Gold" to listOf("regalia gold"),
+            "Regalia" to listOf("regalia"),
             "Infinia" to listOf("infinia"),
             "Millennia" to listOf("millennia"),
+            "Diners Club Black" to listOf("diners club black", "diners black"),
+            "Diners Club Privilege" to listOf("diners club privilege", "diners privilege"),
             "Pixel Times" to listOf("pixel times"),
             "Pixel Play" to listOf("pixel play"),
             "Pixel Go" to listOf("pixel go"),
-            "Tata Neu Infinity" to listOf("tata neu infinity"),
-            "Tata Neu Plus" to listOf("tata neu plus"),
+            "Tata Neu Infinity" to listOf("tata neu infinity", "neu infinity"),
+            "Tata Neu Plus" to listOf("tata neu plus", "neu plus"),
             "Swiggy" to listOf("swiggy"),
             "MoneyBack+" to listOf("moneyback+", "moneyback"),
             "IndianOil" to listOf("indianoil", "indian oil"),
@@ -1737,11 +1788,76 @@ object StatementSync {
             "Gold Charge" to listOf("gold card", "gold charge"),
             "SmartEarn" to listOf("smartearn", "smart earn"),
         ),
+        "AU Bank" to listOf(
+            "ixigo" to listOf("ixigo"),
+            "Zenith+" to listOf("zenith+", "zenith plus"),
+            "Zenith" to listOf("zenith"),
+            "LIT" to listOf("lit credit card"),
+            "Altura" to listOf("altura"),
+        ),
+        "Federal Bank" to listOf(
+            "Scapia" to listOf("scapia"),
+        ),
+        "CSB Bank" to listOf(
+            "Jupiter Edge+" to listOf("jupiter edge", "edge+"),
+        ),
+        "Kotak" to listOf(
+            "Kotak811" to listOf("kotak811", "kotak 811"),
+            "Zenith+" to listOf("zenith+", "zenith plus"),
+            "Zenith" to listOf("zenith"),
+        ),
+        "Unity Bank (Roar)" to listOf(
+            "Roarbank" to listOf("roarbank", "roar bank"),
+        ),
+        "Slice" to listOf(
+            "Slice" to listOf("slice"),
+        ),
+        "OneCard" to listOf(
+            "OneCard Unbound" to listOf("onecard unbound"),
+            "OneCard" to listOf("onecard", "one card"),
+        ),
     )
 
+    /** Normalized signature for suppressing declined new-card discoveries across future months. */
+    internal fun discoveredCardKey(issuer: String?, last4: String?, variant: String?): String {
+        val can = (issuer?.let { Issuers.canonical(it) } ?: issuer.orEmpty()).trim().lowercase()
+        val l4 = last4.orEmpty().filter(Char::isDigit).takeLast(4)
+        val v = variant.orEmpty().trim().lowercase()
+        return "$can|$l4|$v"
+    }
+
+    internal fun isDiscoveredCardIgnored(
+        ignored: Set<String>,
+        issuer: String?,
+        last4: String?,
+        variant: String?,
+    ): Boolean {
+        if (ignored.isEmpty()) return false
+        val exact = discoveredCardKey(issuer, last4, variant)
+        val base = discoveredCardKey(issuer, last4, null)
+        return exact in ignored || base in ignored
+    }
+
+    private fun detectVariantFromNickname(issuer: String, nickname: String): String? {
+        val low = nickname.lowercase()
+        val variants = variantPoolForIssuer(issuer)
+        return variants.firstOrNull { (_, keywords) ->
+            keywords.any { kw -> Regex("\\b${Regex.escape(kw)}\\b").containsMatchIn(low) }
+        }?.first
+    }
+
+    private fun variantMatchesName(a: String, b: String): Boolean {
+        val na = a.lowercase().replace(Regex("[^a-z0-9+]"), "")
+        val nb = b.lowercase().replace(Regex("[^a-z0-9+]"), "")
+        return na == nb
+    }
+
     /**
-     * Strictly matches a PDF statement to an active credit card in the wallet without ever falling back
-     * to another bank or another card variant of the same bank when last-4 digits disagree.
+     * Strictly matches a PDF statement to an active credit card in the wallet by:
+     * 1. Bank name (including cobrand rules),
+     * 2. Last 4 digits, AND
+     * 3. Card variant (disambiguates multiple cards from the same bank sharing identical last 4 digits,
+     *    and rejects allocation when the PDF explicitly names a different variant than the card).
      */
     internal fun matchWalletCardStrict(
         walletCards: List<Card>,
@@ -1768,22 +1884,59 @@ object StatementSync {
         // If bank name is unknown or no wallet card matches that bank, reject immediately.
         if (detectedIssuer == null || pool.isEmpty()) return null
 
-        if (candidateLast4s.isNotEmpty()) {
-            val matched = candidateLast4s.mapNotNull { l4 -> pool.singleOrNull { it.last4 == l4 } }.distinctBy { it.id }
-            if (matched.size == 1) return matched[0]
-            if (matched.size > 1) {
-                val headerLast4s = Text.allLast4s(text.lines().take(35).joinToString("\n"))
-                val headerMatched = headerLast4s.mapNotNull { l4 -> matched.singleOrNull { it.last4 == l4 } }.distinctBy { it.id }
-                if (headerMatched.size == 1) return headerMatched[0]
-                if (rememberedCard != null && matched.any { it.id == rememberedCard.id }) return rememberedCard
+        val headerText = text.lines().take(35).joinToString("\n")
+        val pdfVariant = detectProductVariant(Issuers.canonical(detectedIssuer) ?: detectedIssuer, text)
+
+        fun disambiguateByVariant(candidates: List<Card>): Card? {
+            if (candidates.isEmpty()) return null
+            if (candidates.size == 1) {
+                val only = candidates[0]
+                val cardVariant = detectVariantFromNickname(Issuers.canonical(only.issuer) ?: only.issuer, only.nickname)
+                if (pdfVariant != null && cardVariant != null && !variantMatchesName(pdfVariant, cardVariant)) {
+                    return null
+                }
+                return only
             }
+            // Multiple cards share the same bank + last4 -> match card variant!
+            if (pdfVariant != null) {
+                val byVariant = candidates.filter { c ->
+                    val cv = detectVariantFromNickname(Issuers.canonical(c.issuer) ?: c.issuer, c.nickname)
+                    cv != null && variantMatchesName(pdfVariant, cv)
+                }
+                if (byVariant.size == 1) return byVariant[0]
+                if (byVariant.size > 1) {
+                    if (rememberedCard != null && byVariant.any { it.id == rememberedCard.id }) return rememberedCard
+                }
+            }
+            // Secondary tie-breaker: check distinctive nickname words against header text.
+            val lowHeader = headerText.lowercase()
+            val byNick = candidates.filter { c ->
+                val issuerTokens = c.issuer.lowercase().split(' ').toSet()
+                val distinctWords = c.nickname.lowercase()
+                    .split(Regex("[^a-z0-9+]+"))
+                    .filter { it.length >= 3 && it !in issuerTokens && it !in setOf("card", "credit", "bank", "metal", "plus") }
+                distinctWords.isNotEmpty() && distinctWords.all { w ->
+                    Regex("\\b${Regex.escape(w)}\\b").containsMatchIn(lowHeader)
+                }
+            }
+            if (byNick.size == 1) return byNick[0]
+            if (rememberedCard != null && candidates.any { it.id == rememberedCard.id }) return rememberedCard
             return null
         }
 
+        if (candidateLast4s.isNotEmpty()) {
+            val allMatching = pool.filter { it.last4 in candidateLast4s }.distinctBy { it.id }
+            if (allMatching.isEmpty()) return null
+            if (allMatching.size == 1) return disambiguateByVariant(allMatching)
+            // Group by last4 first when multiple distinct last4s appear on the statement (e.g. primary vs add-on)
+            val headerLast4s = Text.allLast4s(headerText)
+            val headerMatching = allMatching.filter { it.last4 in headerLast4s }
+            val activeSet = if (headerMatching.isNotEmpty()) headerMatching else allMatching
+            return disambiguateByVariant(activeSet)
+        }
+
         // Only when the PDF exposes zero masked last-4 patterns do we inspect standalone digits in the header.
-        val headerText = text.lines().take(35).joinToString("\n")
         val headerMentions = pool.filter { c -> Regex("(?<!\\d)${c.last4}(?!\\d)").containsMatchIn(headerText) }
-        if (headerMentions.size == 1) return headerMentions[0]
-        return null
+        return disambiguateByVariant(headerMentions)
     }
 }

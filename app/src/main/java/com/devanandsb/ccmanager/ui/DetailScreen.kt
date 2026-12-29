@@ -47,14 +47,18 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -109,13 +113,10 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.LocalDate
-import java.time.format.DateTimeFormatter
-import java.util.Locale
 import kotlin.math.abs
 import kotlin.time.Duration.Companion.seconds
 
 private const val REVEAL_SECONDS = 15
-private val DetailStatementMonthFmt: DateTimeFormatter = DateTimeFormatter.ofPattern("MMMM yyyy", Locale.ENGLISH)
 
 @Composable
 fun DetailScreen(
@@ -141,6 +142,7 @@ fun DetailScreen(
     var menu by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
     var payDialog by remember { mutableStateOf(false) }
+    var showStatementsSheet by remember { mutableStateOf(false) }
     var balanceDialog by remember { mutableStateOf(false) }
     var confirmDeletePayment by remember { mutableStateOf<Payment?>(null) }
     var tiltPromptDir by remember { mutableStateOf<String?>(null) }
@@ -427,27 +429,21 @@ fun DetailScreen(
                     ) { if (revealed == null) reveal() else revealed = null }
 
                     if (c.isCredit) {
-                        val settled = d.lastCyclePaid && c.outstandingPaise <= 0L
-                        if (!archived) ActionDockTile(
-                            icon = Icons.Outlined.CheckCircle,
-                            label = if (settled) "Paid" else "Mark paid",
-                            sub = when {
-                                settled -> "All settled"
-                                c.billingSet -> Dates.short(d.dueDate)
-                                c.outstandingPaise > 0L -> "Pending due"
-                                else -> "No due date"
-                            },
-                            enabled = (!settled && c.billingSet) || c.outstandingPaise > 0L,
+                        if (!archived && onImport != null) ActionDockTile(
+                            icon = Icons.Outlined.UploadFile,
+                            label = "Import",
+                            sub = "Upload PDF",
+                            enabled = true,
                             modifier = Modifier.weight(1f).fillMaxHeight(),
-                        ) { payDialog = true }
+                        ) { onImport() }
 
                         ActionDockTile(
                             icon = Icons.AutoMirrored.Outlined.ReceiptLong,
                             label = "Statements",
                             sub = if (stmts.isEmpty()) "None yet" else "${stmts.size} saved",
-                            enabled = latest != null,
+                            enabled = true,
                             modifier = Modifier.weight(1f).fillMaxHeight(),
-                        ) { latest?.let { onOpenStatement(it.id) } }
+                        ) { showStatementsSheet = true }
                     }
                 }
                 Spacer(Modifier.height(14.dp))
@@ -543,66 +539,20 @@ fun DetailScreen(
                     }
                 }
 
-                // 4. Import Statement Action Card
-                if (!archived && c.isCredit && onImport != null) {
-                    Spacer(Modifier.height(12.dp))
-                    VaultCardContainer(
-                        containerColor = if (isDark) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
-                        borderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.28f),
-                        onClick = onImport,
-                    ) {
-                        Row(
-                            Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            Box(
-                                Modifier
-                                    .size(40.dp)
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.primary),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    Icons.Outlined.UploadFile,
-                                    null,
-                                    tint = MaterialTheme.colorScheme.onPrimary,
-                                    modifier = Modifier.size(20.dp),
-                                )
-                            }
-                            Column(Modifier.weight(1f)) {
-                                Text("Import statement", style = MaterialTheme.typography.titleSmall)
-                                Text(
-                                    "Upload PDF or fetch from Gmail",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            Button(
-                                onClick = onImport,
-                                shape = CircleShape,
-                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                                modifier = Modifier.height(36.dp),
-                            ) {
-                                Text("Import", style = MaterialTheme.typography.labelMedium)
-                            }
-                        }
-                    }
-                }
-
-                // 5. Statements List (Email & Manual)
+                // 4. Statements List (Email & Manual — all uploaded, billing date title)
                 if (c.isCredit && stmts.isNotEmpty()) {
                     SectionHeader("Statements", trailing = "Tap to inspect spend")
                     Panel(padded = false) {
-                        stmts.take(12).forEachIndexed { i, st ->
+                        stmts.forEachIndexed { i, st ->
                             if (i > 0) RowDivider(inset = false)
                             val ok = st.status == Ledger.STATUS_OK || (st.openingPaise == null && st.totalDuePaise != null && st.dueEpochDay != null)
                             val fromEmail = st.sourceMsgId.isNotBlank()
                             val stmtDate = LocalDate.ofEpochDay(st.statementEpochDay)
-                            val monthTitle = stmtDate.format(DetailStatementMonthFmt)
-                            val paidForStmt = st.dueEpochDay?.let { dueDay ->
-                                payments.any { it.cardId == c.id && abs(it.dueEpochDay - dueDay) <= 10L }
-                            } ?: (d.lastCyclePaid && i == 0)
+                            val billingTitle = Dates.long(stmtDate)
+                            val paidForStmt = (st.totalDuePaise != null && st.totalDuePaise <= 0L) ||
+                                (st.dueEpochDay?.let { dueDay ->
+                                    payments.any { it.cardId == c.id && abs(it.dueEpochDay - dueDay) <= 10L }
+                                } ?: (d.lastCyclePaid && i == 0))
 
                             Row(
                                 Modifier
@@ -614,7 +564,7 @@ fun DetailScreen(
                             ) {
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     Text(
-                                        monthTitle,
+                                        billingTitle,
                                         style = MaterialTheme.typography.titleSmall,
                                         color = MaterialTheme.colorScheme.onSurface,
                                     )
@@ -674,7 +624,7 @@ fun DetailScreen(
                             ListRow(
                                 icon = Icons.Outlined.CheckCircle,
                                 iconTint = Good,
-                                title = if (p.amountPaise > 0) Money.inr(p.amountPaise, true) else "Settled, nothing due",
+                                title = if (p.amountPaise > 0) Money.inr(p.amountPaise, true) else "Paid (₹0 due)",
                                 subtitle = "Paid ${Dates.short(LocalDate.ofEpochDay(p.paidOnEpochDay))} · for due ${Dates.short(LocalDate.ofEpochDay(p.dueEpochDay))}",
                                 trailing = null,
                                 action = {
@@ -740,6 +690,28 @@ fun DetailScreen(
         )
     }
 
+    if (showStatementsSheet) {
+        StatementsListSheet(
+            cardNickname = c.nickname,
+            statements = stmts,
+            payments = payments,
+            cardId = c.id,
+            lastCyclePaid = d.lastCyclePaid,
+            overdue = d.overdue,
+            onDismiss = { showStatementsSheet = false },
+            onSelect = { id ->
+                showStatementsSheet = false
+                onOpenStatement(id)
+            },
+            onImport = if (!archived && onImport != null) {
+                {
+                    showStatementsSheet = false
+                    onImport()
+                }
+            } else null,
+        )
+    }
+
     if (balanceDialog) {
         AmountSheet(
             title = "Outstanding balance",
@@ -774,6 +746,133 @@ fun DetailScreen(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun StatementsListSheet(
+    cardNickname: String,
+    statements: List<Statement>,
+    payments: List<Payment>,
+    cardId: Long,
+    lastCyclePaid: Boolean,
+    overdue: Boolean,
+    onDismiss: () -> Unit,
+    onSelect: (Long) -> Unit,
+    onImport: (() -> Unit)?,
+) {
+    if (LocalLocked.current) return
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberBottomSheetState(
+            initialValue = SheetValue.Hidden,
+            enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
+        ),
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+    ) {
+        SecureDialogWindow()
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text("Statements", style = MaterialTheme.typography.headlineMedium)
+            Text(
+                if (statements.isEmpty()) "No statements uploaded for $cardNickname yet."
+                else "${statements.size} ${if (statements.size == 1) "statement" else "statements"} for $cardNickname · sorted by billing date",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (statements.isEmpty()) {
+                if (onImport != null) {
+                    Button(
+                        onClick = onImport,
+                        shape = CircleShape,
+                        modifier = Modifier.fillMaxWidth().padding(top = 6.dp).height(52.dp),
+                    ) {
+                        Icon(Icons.Outlined.UploadFile, null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Import statement PDF", style = MaterialTheme.typography.labelLarge)
+                    }
+                }
+            } else {
+                Panel(padded = false) {
+                    statements.forEachIndexed { i, st ->
+                        if (i > 0) RowDivider(inset = false)
+                        val ok = st.status == Ledger.STATUS_OK || (st.openingPaise == null && st.totalDuePaise != null && st.dueEpochDay != null)
+                        val fromEmail = st.sourceMsgId.isNotBlank()
+                        val stmtDate = LocalDate.ofEpochDay(st.statementEpochDay)
+                        val billingTitle = Dates.long(stmtDate)
+                        val paidForStmt = (st.totalDuePaise != null && st.totalDuePaise <= 0L) ||
+                            (st.dueEpochDay?.let { dueDay ->
+                                payments.any { it.cardId == cardId && abs(it.dueEpochDay - dueDay) <= 10L }
+                            } ?: (lastCyclePaid && i == 0))
+
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clickable { onSelect(st.id) }
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(
+                                    billingTitle,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    Icon(
+                                        if (fromEmail) Icons.Outlined.MailOutline else Icons.Outlined.UploadFile,
+                                        null,
+                                        tint = if (!ok) Amber else if (fromEmail) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                    Text(
+                                        when {
+                                            !ok -> "Needs review"
+                                            fromEmail -> "Fetched from email"
+                                            else -> "Manually uploaded"
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (!ok) Amber else if (fromEmail) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    st.totalDuePaise?.let { Money.inr(it, true) } ?: "—",
+                                    style = MaterialTheme.typography.titleSmall.tabular,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                Text(
+                                    when {
+                                        paidForStmt -> "Paid"
+                                        st.dueEpochDay != null -> "Due ${Dates.short(LocalDate.ofEpochDay(st.dueEpochDay))}"
+                                        else -> Dates.short(stmtDate)
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = when {
+                                        paidForStmt -> Good
+                                        i == 0 && overdue -> Danger
+                                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun DueAndLimitBentoGrid(
     cw: CardWithDue,
@@ -784,11 +883,11 @@ private fun DueAndLimitBentoGrid(
 ) {
     val c = cw.card
     val d = cw.due
-    val settled = d.lastCyclePaid && c.outstandingPaise <= 0L
+    val paid = c.outstandingPaise <= 0L
     val accent = when {
-        d.overdue || (!settled && c.hasDues && d.daysLeft <= 2) -> Danger
-        !settled && c.hasDues && d.daysLeft <= 5 -> Amber
-        settled -> Good
+        !paid && (d.overdue || (c.hasDues && d.daysLeft <= 2)) -> Danger
+        !paid && c.hasDues && d.daysLeft <= 5 -> Amber
+        paid -> Good
         else -> MaterialTheme.colorScheme.primary
     }
 
@@ -800,8 +899,8 @@ private fun DueAndLimitBentoGrid(
         val dueEyebrow = when {
             !c.hasDues && c.outstandingPaise > 0L -> "PENDING DUE"
             !c.hasDues -> "BILLING DUE"
-            d.overdue -> "OVERDUE"
-            settled -> "ALL PAID"
+            !paid && d.overdue -> "OVERDUE"
+            paid -> "PAID"
             else -> "DUE ${Dates.short(d.dueDate).uppercase()}"
         }
         val dueValue = when {
@@ -811,7 +910,7 @@ private fun DueAndLimitBentoGrid(
         val dueSub = when {
             !c.hasDues && c.outstandingPaise > 0L -> "Add due date for alerts"
             !c.hasDues -> "Set cycle or import PDF"
-            settled -> "Next ${Dates.short(d.dueDate)}"
+            paid -> "Next ${Dates.short(d.dueDate)}"
             else -> buildString {
                 append(Dates.relative(d.daysLeft).replaceFirstChar { it.uppercase() })
                 if (minDue != null && c.outstandingPaise > 0L && minDue <= c.outstandingPaise) {
@@ -827,7 +926,7 @@ private fun DueAndLimitBentoGrid(
             modifier = Modifier.weight(1f).fillMaxHeight(),
         ) {
             if (!archived && (c.hasDues || c.outstandingPaise > 0L)) {
-                if (settled) {
+                if (paid) {
                     VaultTonalButton(
                         text = "Paid",
                         icon = Icons.Outlined.CheckCircle,
@@ -853,7 +952,7 @@ private fun DueAndLimitBentoGrid(
                         Icon(Icons.Outlined.CheckCircle, null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
                         Text(
-                            if (c.outstandingPaise <= 0L) "Mark settled" else "Mark as paid",
+                            "Mark as paid",
                             style = MaterialTheme.typography.labelMedium,
                             maxLines = 1,
                         )

@@ -304,6 +304,13 @@ fun EditScreen(
         }
     }
 
+    // Display all Add/Edit card errors clearly in a Toast instead of pinning a banner at the top.
+    LaunchedEffect(error) {
+        val msg = error ?: return@LaunchedEffect
+        android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_LONG).show()
+        error = null
+    }
+
     fun applyStatementPrefillData(p: StatementSync.CardPrefillData, forceOverwrite: Boolean) {
         error = null
         val filledParts = mutableListOf<String>()
@@ -782,6 +789,10 @@ fun EditScreen(
             }
         }
         if (errors.isNotEmpty()) {
+            val firstMsg = errors.values.firstOrNull()
+            if (!firstMsg.isNullOrBlank()) {
+                android.widget.Toast.makeText(context, firstMsg, android.widget.Toast.LENGTH_LONG).show()
+            }
             val top = errors.keys.any { it in TOP_FIELDS }
             val bottom = errors.keys.any { it == "pendingAmount" || it == "reminderTime" }
             if ("reminderTime" in errors) currentStep = 3
@@ -1142,26 +1153,7 @@ fun EditScreen(
                     .padding(top = 14.dp, bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                error?.let {
-                    Surface(
-                        color = MaterialTheme.colorScheme.errorContainer,
-                        shape = MaterialTheme.shapes.medium,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(
-                            Modifier.padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Text(
-                                it,
-                                color = MaterialTheme.colorScheme.onErrorContainer,
-                                style = MaterialTheme.typography.bodyMedium,
-                            )
-                        }
-                    }
-                }
-
-                autoFillNote?.takeIf { error == null }?.let { note ->
+                autoFillNote?.let { note ->
                     Surface(
                         color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
                         shape = MaterialTheme.shapes.medium,
@@ -2124,89 +2116,59 @@ private fun LiveCardPreviewHero(
             Column(
                 Modifier
                     .fillMaxSize()
-                    .padding(horizontal = 20.dp, vertical = 17.dp),
+                    .padding(horizontal = 22.dp, vertical = 19.dp),
             ) {
-                // Zone 1: Identity & Contactless Cue (matches Wallet CardFace rhythm)
+                // Zone 1: Identity (matches redesigned minimalist CardFace)
                 Row(
                     Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(11.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    BankBadge(issuer, size = 32.dp)
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                    BankBadge(issuer, size = 34.dp)
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
-                            nickname.ifBlank { if (issuer == "Other") "New Credit Card" else "$issuer Card" },
+                            nickname.ifBlank { if (issuer == "Other") "New Card" else "$issuer Card" },
                             color = previewInk,
                             style = TextStyle(
                                 fontFamily = Mulish,
-                                fontSize = 15.5.sp,
+                                fontSize = 16.5.sp,
                                 fontWeight = FontWeight.Bold,
-                                letterSpacing = (-0.2).sp,
+                                letterSpacing = (-0.25).sp,
                             ),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        Text(
-                            if (issuer == "Other") "Credit Card" else "$issuer · Credit",
-                            color = dim,
-                            style = TextStyle(
-                                fontFamily = InstrumentSans,
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.Medium,
-                            ),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    Icon(
-                        imageVector = Icons.Outlined.Contactless,
-                        contentDescription = null,
-                        tint = previewInk.copy(alpha = if (isLightSurface) 0.45f else 0.56f),
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
-
-                Spacer(Modifier.weight(1f))
-
-                // Zone 2: EMV Chip & Clean PAN / Quiet Last-4 Anchor
-                Row(
-                    Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    if (!hasFullPan) {
-                        Chip(platinum = isLightSurface)
-                        Spacer(Modifier.width(12.dp))
-                        Text(
-                            panShown,
-                            color = previewInk.copy(alpha = 0.92f),
-                            style = TextStyle(
-                                fontFamily = SourceCodePro,
-                                fontSize = 14.5.sp,
-                                letterSpacing = 1.6.sp,
-                                fontWeight = FontWeight.Medium,
-                            ).tabular,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    } else {
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Chip(platinum = isLightSurface)
+                        if (issuer != "Other") {
                             Text(
-                                panShown,
-                                color = previewInk.copy(alpha = 0.95f),
+                                issuer,
+                                color = dim,
                                 style = TextStyle(
-                                    fontFamily = SourceCodePro,
-                                    fontSize = 15.sp,
-                                    letterSpacing = 1.4.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                ).tabular,
+                                    fontFamily = InstrumentSans,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                ),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
                 }
+
+                Spacer(Modifier.weight(1f))
+
+                // Zone 2: Minimalist card number anchor
+                Text(
+                    panShown,
+                    color = previewInk.copy(alpha = 0.92f),
+                    style = TextStyle(
+                        fontFamily = SourceCodePro,
+                        fontSize = if (hasFullPan) 15.5.sp else 15.sp,
+                        letterSpacing = if (hasFullPan) 1.5.sp else 2.0.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    ).tabular,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
 
                 Spacer(Modifier.weight(1f))
 

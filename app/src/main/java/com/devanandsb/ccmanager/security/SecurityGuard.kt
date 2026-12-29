@@ -132,9 +132,10 @@ object SecurityGuard {
             // Gracefully degrade only if a custom ROM strips HIDE_OVERLAY_WINDOWS.
         }
         // Reject touch events that pass through another app's obscured window.
-        runCatching {
+        try {
             window.decorView.filterTouchesWhenObscured = true
             window.decorView.findViewById<android.view.View>(android.R.id.content)?.filterTouchesWhenObscured = true
+        } catch (_: Exception) {
         }
     }
 

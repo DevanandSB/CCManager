@@ -18,7 +18,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Contactless
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -32,12 +32,9 @@ import androidx.compose.ui.draw.DrawResult
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
@@ -51,7 +48,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.ColorUtils
 import com.devanandsb.ccmanager.data.Card
-import com.devanandsb.ccmanager.data.CardKind
 import com.devanandsb.ccmanager.data.CardPriority
 import com.devanandsb.ccmanager.data.hasDues
 import com.devanandsb.ccmanager.data.isCredit
@@ -132,15 +128,14 @@ private data class CardBackground(val color: Long, val seed: Long) : (CacheDrawS
     }
 }
 
-private val CardBadgeTextStyle = TextStyle(fontFamily = InstrumentSans, fontSize = 11.sp, fontWeight = FontWeight.SemiBold).tabular
-private val CardTitleTextStyle = TextStyle(fontFamily = Mulish, fontSize = 15.5.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.2).sp)
-private val CardSubtitleTextStyle = TextStyle(fontFamily = InstrumentSans, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
-private val CardRoleTextStyle = TextStyle(fontFamily = InstrumentSans, fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.3.sp)
-private val CardNumberTextStyle = TextStyle(fontFamily = SourceCodePro, fontSize = 13.5.sp, letterSpacing = 1.6.sp, fontWeight = FontWeight.SemiBold).tabular
-private val CardLabelTextStyle = TextStyle(fontFamily = InstrumentSans, fontSize = 9.sp, letterSpacing = 1.1.sp, fontWeight = FontWeight.SemiBold)
-private val CardAmountTextStyle = TextStyle(fontFamily = Mulish, fontSize = 19.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = (-0.3).sp).tabular
-private val CardDueDateTextStyle = TextStyle(fontFamily = Mulish, fontSize = 14.sp, fontWeight = FontWeight.Bold).tabular
-private val CardKindTextStyle = TextStyle(fontFamily = InstrumentSans, fontSize = 10.sp, letterSpacing = 1.6.sp, fontWeight = FontWeight.SemiBold)
+private val CardBadgeTextStyle = TextStyle(fontFamily = InstrumentSans, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.1.sp).tabular
+private val CardTitleTextStyle = TextStyle(fontFamily = Mulish, fontSize = 16.5.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.25).sp)
+private val CardSubtitleTextStyle = TextStyle(fontFamily = InstrumentSans, fontSize = 11.5.sp, fontWeight = FontWeight.Medium, letterSpacing = 0.1.sp)
+private val CardRoleTextStyle = TextStyle(fontFamily = InstrumentSans, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.25.sp)
+private val CardNumberTextStyle = TextStyle(fontFamily = SourceCodePro, fontSize = 15.sp, letterSpacing = 2.0.sp, fontWeight = FontWeight.SemiBold).tabular
+private val CardLabelTextStyle = TextStyle(fontFamily = InstrumentSans, fontSize = 9.5.sp, letterSpacing = 1.15.sp, fontWeight = FontWeight.SemiBold)
+private val CardAmountTextStyle = TextStyle(fontFamily = Mulish, fontSize = 20.5.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = (-0.4).sp).tabular
+private val CardDueDateTextStyle = TextStyle(fontFamily = Mulish, fontSize = 14.5.sp, fontWeight = FontWeight.Bold).tabular
 
 private val CardDarkFinishBrush = Brush.verticalGradient(
     0f to Color.White.copy(alpha = 0.08f),
@@ -152,38 +147,35 @@ private val CardLightFinishBrush = Brush.verticalGradient(
     0.40f to Color.Transparent,
     1f to Color.Black.copy(alpha = 0.06f),
 )
-private val CardChipGoldBrush = Brush.linearGradient(
-    listOf(Color(0xFFF3E2AF), Color(0xFFCDA856), Color(0xFFEDD68E), Color(0xFFB38B3A)),
-)
-private val CardChipPlatinumBrush = Brush.linearGradient(
-    listOf(Color(0xFFE9ECF2), Color(0xFFB8C0CC), Color(0xFFDDE2EA), Color(0xFF969FAD)),
-)
 
 data class BadgeStyle(val text: String, val bg: Color, val fg: Color)
 
 private val CardRed = Color(0xFFFF453A)
 private val CardAmber = Color(0xFFFFB340)
-private val CardGreen = Color(0xFF34D399)
+private val CardPaidDarkSurfaceBg = Color(0xFFF4F6F8)
+private val CardPaidDarkSurfaceFg = Color(0xFF0F172A)
+private val CardPaidDarkSurfaceCheck = Color(0xFF059669)
+private val CardPaidLightSurfaceBg = Color(0xFF111827)
+private val CardPaidLightSurfaceFg = Color.White
+private val CardPaidLightSurfaceCheck = Color(0xFF34D399)
 
 fun dueBadge(cw: CardWithDue): BadgeStyle {
     val d = cw.due
-    val reallyPaid = d.lastCyclePaid && cw.card.outstandingPaise <= 0L
+    val reallyPaid = cw.card.outstandingPaise <= 0L
     return when {
-        d.overdue -> BadgeStyle(if (d.daysLeft == -1L) "Overdue 1d" else "Overdue ${-d.daysLeft}d", CardRed, Color.White)
-        reallyPaid -> BadgeStyle("Paid", CardGreen.copy(alpha = 0.20f), Color.White)
+        !reallyPaid && d.overdue -> BadgeStyle(if (d.daysLeft == -1L) "Overdue 1d" else "Overdue ${-d.daysLeft}d", CardRed, Color.White)
+        reallyPaid -> BadgeStyle("Paid", CardPaidDarkSurfaceBg, CardPaidDarkSurfaceFg)
         d.daysLeft == 0L -> BadgeStyle("Due today", CardRed, Color.White)
         d.daysLeft <= 2 -> BadgeStyle("Due in ${d.daysLeft}d", CardRed, Color.White)
         d.daysLeft <= 5 -> BadgeStyle("Due in ${d.daysLeft}d", CardAmber, Color(0xFF231600))
-        else -> BadgeStyle("Due in ${d.daysLeft}d", Color.White.copy(alpha = 0.18f), Color.White)
+        else -> BadgeStyle("Due in ${d.daysLeft}d", Color.White.copy(alpha = 0.20f), Color.White)
     }
 }
 
 private fun dueDotColor(cw: CardWithDue): Color {
     val d = cw.due
-    val reallyPaid = d.lastCyclePaid && cw.card.outstandingPaise <= 0L
     return when {
         d.overdue || d.daysLeft <= 2 -> Color.White
-        reallyPaid -> CardGreen
         d.daysLeft <= 5 -> Color(0xFF6B3B00)
         else -> Color.White.copy(alpha = 0.85f)
     }
@@ -192,37 +184,50 @@ private fun dueDotColor(cw: CardWithDue): Color {
 @Composable
 fun DueBadge(cw: CardWithDue, ink: Color = Color.White) {
     val d = cw.due
-    val reallyPaid = d.lastCyclePaid && cw.card.outstandingPaise <= 0L
-    val isUrgent = d.overdue || d.daysLeft <= 2
+    val reallyPaid = cw.card.outstandingPaise <= 0L
+    val isUrgent = !reallyPaid && (d.overdue || d.daysLeft <= 2)
     val isWarn = !isUrgent && !reallyPaid && d.daysLeft <= 5
     var s = dueBadge(cw)
     if (ink != Color.White && !isUrgent && !isWarn) {
         s = if (reallyPaid) {
-            s.copy(bg = Color(0xFF0E7C47).copy(alpha = 0.14f), fg = Color(0xFF064E2B))
+            s.copy(bg = CardPaidLightSurfaceBg, fg = CardPaidLightSurfaceFg)
         } else {
-            s.copy(bg = ink.copy(alpha = 0.11f), fg = ink)
+            s.copy(bg = ink.copy(alpha = 0.12f), fg = ink)
         }
     }
-    val dot = when {
-        ink != Color.White && reallyPaid -> Color(0xFF0E7C47)
-        ink != Color.White && !isUrgent && !isWarn -> ink.copy(alpha = 0.70f)
-        else -> dueDotColor(cw)
-    }
+    val dot = if (ink != Color.White && !isUrgent && !isWarn) ink.copy(alpha = 0.72f) else dueDotColor(cw)
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
         modifier = Modifier
             .clip(CircleShape)
             .background(s.bg)
-            .border(0.6.dp, s.fg.copy(alpha = if (isUrgent || isWarn) 0.18f else 0.16f), CircleShape)
-            .padding(horizontal = 9.dp, vertical = 4.dp),
+            .border(
+                width = 0.6.dp,
+                color = when {
+                    reallyPaid -> Color.Black.copy(alpha = if (ink == Color.White) 0.12f else 0.0f)
+                    isUrgent || isWarn -> s.fg.copy(alpha = 0.18f)
+                    else -> s.fg.copy(alpha = 0.18f)
+                },
+                shape = CircleShape,
+            )
+            .padding(horizontal = if (reallyPaid) 8.dp else 9.dp, vertical = 4.dp),
     ) {
-        Box(
-            Modifier
-                .size(5.dp)
-                .clip(CircleShape)
-                .background(dot),
-        )
+        if (reallyPaid) {
+            Icon(
+                imageVector = Icons.Filled.CheckCircle,
+                contentDescription = null,
+                tint = if (ink == Color.White) CardPaidDarkSurfaceCheck else CardPaidLightSurfaceCheck,
+                modifier = Modifier.size(12.dp),
+            )
+        } else {
+            Box(
+                Modifier
+                    .size(5.dp)
+                    .clip(CircleShape)
+                    .background(dot),
+            )
+        }
         Text(
             s.text,
             color = s.fg,
@@ -283,8 +288,7 @@ fun CardFace(cw: CardWithDue, modifier: Modifier = Modifier, ownShadow: Boolean 
             .semantics {
                 contentDescription = "${c.issuer} ${c.nickname}, ending ${c.last4}, " +
                     if (c.hasDues) "due ${Dates.long(cw.due.dueDate)}, outstanding ${Money.inr(cw.totalUsedPaise)}"
-                    else if (c.isCredit) "due date not set, outstanding ${Money.inr(cw.totalUsedPaise)}"
-                    else "${CardKind.label(c.kind)} card"
+                    else "due date not set, outstanding ${Money.inr(cw.totalUsedPaise)}"
             },
     ) {
         CardSurface(c, Modifier.matchParentSize())
@@ -297,16 +301,16 @@ fun CardFace(cw: CardWithDue, modifier: Modifier = Modifier, ownShadow: Boolean 
             Column(
                 Modifier
                     .fillMaxSize()
-                    .padding(horizontal = 20.dp, vertical = 17.dp),
+                    .padding(horizontal = 22.dp, vertical = 19.dp),
             ) {
-                // Zone 1: Identity & Status (Wallet-style clean header, zero duplicate last4)
+                // Zone 1: Identity & Status
                 Row(
                     Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(11.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    BankBadge(c.issuer, size = 32.dp)
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                    BankBadge(c.issuer, size = 34.dp)
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
                             c.nickname,
                             color = onCard,
@@ -344,45 +348,18 @@ fun CardFace(cw: CardWithDue, modifier: Modifier = Modifier, ownShadow: Boolean 
                     }
                     if (c.hasDues) {
                         DueBadge(cw, onCard)
-                    } else {
-                        Icon(
-                            imageVector = Icons.Outlined.Contactless,
-                            contentDescription = null,
-                            tint = onCard.copy(alpha = 0.55f),
-                            modifier = Modifier.size(20.dp),
-                        )
                     }
                 }
 
                 Spacer(Modifier.weight(1f))
 
-                // Zone 2: Hardware Anchor (EMV Chip + Contactless) & Quiet Masked Suffix
-                Row(
-                    Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Chip(platinum = isLightSurface)
-                        if (c.hasDues) {
-                            Icon(
-                                imageVector = Icons.Outlined.Contactless,
-                                contentDescription = null,
-                                tint = onCard.copy(alpha = 0.48f),
-                                modifier = Modifier.size(18.dp),
-                            )
-                        }
-                    }
-                    Text(
-                        "••••  ${c.last4}",
-                        color = onCard.copy(alpha = 0.92f),
-                        style = CardNumberTextStyle,
-                        maxLines = 1,
-                    )
-                }
+                // Zone 2: Minimalist masked card suffix
+                Text(
+                    "••••  ${c.last4}",
+                    color = onCard.copy(alpha = 0.90f),
+                    style = CardNumberTextStyle,
+                    maxLines = 1,
+                )
 
                 Spacer(Modifier.weight(1f))
 
@@ -393,18 +370,11 @@ fun CardFace(cw: CardWithDue, modifier: Modifier = Modifier, ownShadow: Boolean 
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     when {
-                        c.isCredit && !c.billingSet -> {
-                            if (cw.totalUsedPaise > 0L) {
-                                MetricBlock("OUTSTANDING", Money.inr(cw.totalUsedPaise), onCard, dim, primary = true)
-                            } else {
-                                Text(CardKind.label(c.kind).uppercase(), color = dim, style = CardKindTextStyle)
-                            }
-                        }
-                        c.isCredit -> {
-                            val isPaid = cw.due.lastCyclePaid && cw.card.outstandingPaise <= 0L
+                        c.isCredit && c.billingSet -> {
+                            val isPaid = cw.card.outstandingPaise <= 0L
                             Row(
                                 verticalAlignment = Alignment.Bottom,
-                                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                horizontalArrangement = Arrangement.spacedBy(16.dp),
                                 modifier = Modifier.weight(1f, fill = false),
                             ) {
                                 if (cw.totalUsedPaise > 0L) {
@@ -413,7 +383,7 @@ fun CardFace(cw: CardWithDue, modifier: Modifier = Modifier, ownShadow: Boolean 
                                         Box(
                                             Modifier
                                                 .width(0.8.dp)
-                                                .height(26.dp)
+                                                .height(28.dp)
                                                 .padding(bottom = 2.dp)
                                                 .background(dividerColor),
                                         )
@@ -422,16 +392,16 @@ fun CardFace(cw: CardWithDue, modifier: Modifier = Modifier, ownShadow: Boolean 
                                 } else if (!isPaid) {
                                     MetricBlock("PAY BY", Dates.short(cw.due.dueDate), onCard, dim, primary = false)
                                 } else {
-                                    Text(CardKind.label(c.kind).uppercase(), color = dim, style = CardKindTextStyle)
+                                    MetricBlock("CURRENT DUE", Money.inr(0L), onCard, dim, primary = true)
                                 }
                             }
                         }
                         else -> {
-                            Text(CardKind.label(c.kind).uppercase(), color = dim, style = CardKindTextStyle)
+                            MetricBlock("OUTSTANDING", Money.inr(cw.totalUsedPaise), onCard, dim, primary = true)
                         }
                     }
 
-                    Spacer(Modifier.width(10.dp))
+                    Spacer(Modifier.width(12.dp))
                     if (!(c.issuer == "Amex" && c.network == "Amex")) {
                         NetworkMark(c.network, onDark = true, cardInk = onCard)
                     }
@@ -469,44 +439,6 @@ fun CappedFontScale(content: @Composable () -> Unit) {
 }
 
 private const val MAX_CARD_FONT_SCALE = 1.15f
-
-@Composable
-internal fun Chip(platinum: Boolean = false) {
-    val brush = if (platinum) CardChipPlatinumBrush else CardChipGoldBrush
-    val borderColor = if (platinum) Color(0x38000000) else Color(0x40000000)
-    val lineColor = if (platinum) Color(0x36000000) else Color(0x42000000)
-    Box(
-        Modifier
-            .size(width = 34.dp, height = 25.dp)
-            .clip(RoundedCornerShape(5.dp))
-            .background(brush)
-            .border(0.5.dp, borderColor, RoundedCornerShape(5.dp))
-            .drawWithCache {
-                val w = size.width
-                val h = size.height
-                val strokeWidth = 0.85.dp.toPx()
-                val stroke = Stroke(strokeWidth)
-                val cr = CornerRadius(2.5.dp.toPx())
-                val innerTopLeft = Offset(w * 0.28f, h * 0.20f)
-                val innerSize = Size(w * 0.44f, h * 0.60f)
-                val l1s = Offset(0f, h * 0.38f); val l1e = Offset(w * 0.28f, h * 0.38f)
-                val l2s = Offset(0f, h * 0.62f); val l2e = Offset(w * 0.28f, h * 0.62f)
-                val r1s = Offset(w * 0.72f, h * 0.38f); val r1e = Offset(w, h * 0.38f)
-                val r2s = Offset(w * 0.72f, h * 0.62f); val r2e = Offset(w, h * 0.62f)
-                val t1s = Offset(w * 0.50f, 0f); val t1e = Offset(w * 0.50f, h * 0.20f)
-                val b1s = Offset(w * 0.50f, h * 0.80f); val b1e = Offset(w * 0.50f, h)
-                onDrawBehind {
-                    drawRoundRect(lineColor, innerTopLeft, innerSize, cr, style = stroke)
-                    drawLine(lineColor, l1s, l1e, strokeWidth)
-                    drawLine(lineColor, l2s, l2e, strokeWidth)
-                    drawLine(lineColor, r1s, r1e, strokeWidth)
-                    drawLine(lineColor, r2s, r2e, strokeWidth)
-                    drawLine(lineColor, t1s, t1e, strokeWidth)
-                    drawLine(lineColor, b1s, b1e, strokeWidth)
-                }
-            },
-    )
-}
 
 val STRIP_HEIGHT = 64.dp
 

@@ -88,13 +88,8 @@ import com.devanandsb.ccmanager.domain.Money
 import com.devanandsb.ccmanager.ingest.TxnKind
 import kotlinx.coroutines.launch
 import java.time.LocalDate
-import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
-import java.util.Locale
 import kotlin.math.abs
-
-private val StatementMonthYearFmt: DateTimeFormatter = DateTimeFormatter.ofPattern("MMM yyyy", Locale.ENGLISH)
-private val StatementMonthYyFmt: DateTimeFormatter = DateTimeFormatter.ofPattern("MMM yy", Locale.ENGLISH)
 
 internal enum class StatementTxnFilter(val label: String) {
     ALL("All"),
@@ -234,9 +229,9 @@ fun StatementScreen(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             val fromEmail = current.sourceMsgId.isNotBlank()
-            val stmtMonth = LocalDate.ofEpochDay(current.statementEpochDay).format(StatementMonthYearFmt)
+            val stmtDateTitle = Dates.long(LocalDate.ofEpochDay(current.statementEpochDay))
             VaultTopAppBar(
-                title = "$stmtMonth Statement",
+                title = stmtDateTitle,
                 subtitle = cw?.let { "${it.card.nickname} · •• ${it.card.last4}" },
                 onBack = onBack,
                 actions = {
@@ -502,11 +497,11 @@ private fun StatementPage(
                 ) {
                     itemsIndexed(allPages, key = { _, item -> item.id }, contentType = { _, _ -> "cycle_chip" }) { idx, page ->
                         val active = idx == pageIndex
-                        val monthLabel = remember(page.statementEpochDay) {
-                            LocalDate.ofEpochDay(page.statementEpochDay).format(StatementMonthYyFmt)
+                        val billingDateLabel = remember(page.statementEpochDay) {
+                            Dates.long(LocalDate.ofEpochDay(page.statementEpochDay))
                         }
                         VaultFilterChip(
-                            label = monthLabel,
+                            label = billingDateLabel,
                             selected = active,
                             onClick = { onSelectPage(idx) },
                         )
@@ -569,7 +564,7 @@ private fun StatementPage(
                     Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text("${Money.inr(breakdown.paidAfterBillPaise, true)} paid", style = MaterialTheme.typography.labelSmall, color = Good)
                         Text(
-                            if (remainingDue == 0L) "Settled" else "${Money.inr(remainingDue, true)} left",
+                            if (remainingDue == 0L) "Paid" else "${Money.inr(remainingDue, true)} left",
                             style = MaterialTheme.typography.labelSmall.tabular,
                             color = if (remainingDue == 0L) Good else MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -595,15 +590,11 @@ private fun StatementPage(
                     )
                 }
 
-                val canPay = st.dueEpochDay != null && (if (totalDue > 0) breakdown.paidAfterBillPaise < totalDue else paid.isEmpty())
+                val canPay = st.dueEpochDay != null && totalDue > 0 && breakdown.paidAfterBillPaise < totalDue
                 if (canPay) {
                     Spacer(Modifier.height(18.dp))
                     VaultPrimaryButton(
-                        text = when {
-                            breakdown.paidAfterBillPaise > 0 -> "Add payment"
-                            totalDue <= 0 -> "Mark as settled"
-                            else -> "Mark as paid"
-                        },
+                        text = if (breakdown.paidAfterBillPaise > 0) "Add payment" else "Mark as paid",
                         icon = Icons.Filled.Check,
                         onClick = { paying = true },
                         modifier = Modifier.fillMaxWidth(),
@@ -1590,7 +1581,7 @@ private fun StatusChip(st: Statement, paidSum: Long, cardLimitPaise: Long = 0L) 
     val days = due?.let { ChronoUnit.DAYS.between(LocalDate.now(), it) }
     val (text, level) = when {
         st.status == Ledger.STATUS_REVIEW && st.openingPaise != null -> "Check totals" to UrgencyLevel.Warning
-        total <= 0 -> "Nothing due" to UrgencyLevel.Good
+        total <= 0 -> "Paid" to UrgencyLevel.Good
         paidSum >= total -> "Paid" to UrgencyLevel.Good
         paidSum > 0 -> "Part paid" to UrgencyLevel.Warning
         days == null -> "Due date missing" to UrgencyLevel.Warning

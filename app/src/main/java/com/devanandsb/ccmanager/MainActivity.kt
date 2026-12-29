@@ -356,11 +356,6 @@ class MainActivity : FragmentActivity() {
                         }
                         o.code == "confirm_card_match" || o.code == "card_not_in_app" || o.code == "confirm_old_statement" -> {
                             if (fromUnlockScreen) nav.popBackStack()
-                            if (o.prefill != null && o.code == "card_not_in_app") {
-                                pendingCardPrefill = o.prefill
-                                pendingCardPrefillVersion++
-                                pendingImportKeyAfterAdd = o.key.takeIf { it.isNotBlank() }
-                            }
                             importPrompt = o
                         }
                         o.code in FIXABLE -> {
@@ -501,6 +496,13 @@ class MainActivity : FragmentActivity() {
                                     onEdit = { nav.navigate("edit/$it") },
                                     onSettings = { nav.navigate("settings") },
                                     onReorder = { order -> app.repo.updateCardOrder(order) },
+                                    onFixLockedStatement = { key ->
+                                        fixKey = key
+                                        nav.navigate("mail")
+                                    },
+                                    onOpenDiscoveredCard = { key, _ ->
+                                        navigateToUnlock(key, null, false, true, null, null)
+                                    },
                                 )
                             }
                         }
@@ -737,7 +739,6 @@ class MainActivity : FragmentActivity() {
                                 onMail = { nav.navigate("mail") },
                                 onPasswords = { nav.navigate("passwords") },
                                 onBillReminders = { nav.navigate("bill_reminders") },
-                                onStatementParser = { nav.navigate("statement_parser") },
                                 onBack = popBack,
                                 onArchived = { nav.navigate("archived") },
                                 archivedCount = archived.size,

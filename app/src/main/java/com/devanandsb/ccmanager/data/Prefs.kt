@@ -107,4 +107,12 @@ class Prefs(context: Context) {
     var permanentlyDisabledInfoIds: Set<String>
         get() = sp.getStringSet("disabled_info_ids", emptySet())
         set(v) = sp.edit { putStringSet("disabled_info_ids", v) }
+
+    /**
+     * Normalized signatures (`issuer|last4|variant`) of newly discovered cards from Gmail/statements
+     * that the user explicitly declined to add, so they are never prompted again in future months.
+     */
+    var ignoredDiscoveredCards: Set<String>
+        get() = sp.getStringSet("ignored_discovered_cards", emptySet()).toSet()
+        set(v) = sp.edit { putStringSet("ignored_discovered_cards", v.toSet()) }
 }

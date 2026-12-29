@@ -128,7 +128,7 @@ object Billing {
             nextStmt = statementDate(nextYm, cycleStmtDay)
             nextDue = nextStmt.plusDays(cycleDueOffset.toLong())
         }
-        val cyclePaid = duePaid || (card.outstandingPaise <= 0L)
+        val cyclePaid = duePaid || nothingDue || (card.outstandingPaise <= 0L)
         return DueInfo(nextStmt, nextDue, ChronoUnit.DAYS.between(today, nextDue), overdue = false, lastCyclePaid = cyclePaid)
     }
 

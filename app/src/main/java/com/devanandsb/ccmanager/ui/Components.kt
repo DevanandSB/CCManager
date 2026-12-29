@@ -543,9 +543,9 @@ fun PhoneCallScamWarningDialog(onAcknowledge: () -> Unit) {
 fun MarkPaidSheet(dueLabel: String, total: Long, minimum: Long?, onDismiss: () -> Unit, onConfirm: (Long) -> Unit) {
     if (total <= 0) {
         EditSheet(
-            title = "No payment needed",
-            note = "Nothing is due for the payment due $dueLabel. Mark it settled to stop its reminders.",
-            onDismiss = onDismiss, confirmLabel = "Mark as settled", onConfirm = { onConfirm(0) },
+            title = "Paid",
+            note = "Nothing is due for the payment due $dueLabel. This bill is automatically marked as paid.",
+            onDismiss = onDismiss, confirmLabel = "Done", onConfirm = { onConfirm(0) },
         ) {}
         return
     }

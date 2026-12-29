@@ -65,7 +65,7 @@ android {
             localeFilters += "en"
             noCompress += listOf("tflite", "binarypb")
         }
-        buildConfigField("boolean", "OFFLINE_BUILD", "true")
+        buildConfigField("boolean", "OFFLINE_BUILD", "false")
     }
 
     signingConfigs {
@@ -203,7 +203,9 @@ dependencies {
     implementation("net.zetetic:sqlcipher-android:4.22.0@aar")
     implementation("androidx.sqlite:sqlite-ktx:2.7.1")
 
-    // Statement ingestion (offline PDF-only; network/IMAP & Play Integrity dependencies removed).
+    // Statement ingestion (offline PDF parsing + TLS-only Gmail/IMAP statement fetch).
+    implementation("com.sun.mail:android-mail:1.6.8")
+    implementation("com.sun.mail:android-activation:1.6.8")
     implementation("com.tom-roush:pdfbox-android:2.0.27.0")
 
     // On-device camera & bundled 100% offline ML Kit OCR (model ships inside the APK; zero Play Services IPC).
