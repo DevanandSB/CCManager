@@ -222,11 +222,18 @@ class MlKitOcrFallbackExtractor(
                                                 geo.boxes,
                                             )
                                         }
-                                        // Fallback: if colored top summary banner dropped Credit Limit/Due/Bill Date, run polarity-normalized pass on top 40%.
-                                        val topLimitY = (pageHPts * 0.42f).roundToInt()
+                                        // Fallback: if colored top summary banner dropped bank header, Credit Limit, Due, Minimum, or Bill Date,
+                                        // run polarity-normalized pass on top 55% of Page 1.
+                                        val topLimitY = (pageHPts * 0.56f).roundToInt()
                                         val topText = taggedBlocks.filter { it.y <= topLimitY }.joinToString(" ") { it.text }.lowercase()
-                                        val missingTopSummary = (!topText.contains("limit") && !topText.contains("total")) ||
-                                            taggedBlocks.none { it.y <= topLimitY && AMOUNT_OR_DATE_HINT_RX.containsMatchIn(it.text) }
+                                        val hasBrandOrDoc = topText.contains("bank") || topText.contains("card") ||
+                                            topText.contains("statement") || topText.contains("bill")
+                                        val hasTopAmount = taggedBlocks.any { it.y <= topLimitY && AMOUNT_OR_DATE_HINT_RX.containsMatchIn(it.text) }
+                                        val missingTopSummary = !topText.contains("limit") ||
+                                            !topText.contains("total") ||
+                                            (!topText.contains("minimum") && !topText.contains("min.")) ||
+                                            !hasBrandOrDoc ||
+                                            !hasTopAmount
                                         if (missingTopSummary) {
                                             val bannerHits = reOcrTopSummaryBanner(
                                                 recognizer = recognizer,
@@ -241,10 +248,12 @@ class MlKitOcrFallbackExtractor(
                                                     geo.boxes,
                                                 )
                                             }
-                                            // If still missing summary values AND the banner contains a dark hero card
-                                            // sitting inside a white page margin, run one inverted pass to recover white-on-dark digits.
+                                            // If still missing summary values AND the banner contains dark hero cards/pills
+                                            // sitting inside a white page margin, run one inverted pass to recover white-on-dark text.
                                             val postTopText = taggedBlocks.filter { it.y <= topLimitY }.joinToString(" ") { it.text }.lowercase()
-                                            val stillMissing = (!postTopText.contains("limit") && !postTopText.contains("total")) ||
+                                            val stillMissing = !postTopText.contains("limit") ||
+                                                !postTopText.contains("total") ||
+                                                (!postTopText.contains("minimum") && !postTopText.contains("min.")) ||
                                                 taggedBlocks.none { it.y <= topLimitY && Regex("\\d+(?:,\\d+)*\\.\\d{2}").containsMatchIn(it.text) }
                                             if (stillMissing) {
                                                 val invHits = reOcrTopSummaryBanner(
@@ -396,7 +405,7 @@ class MlKitOcrFallbackExtractor(
         upscaleFactor: Float,
         forceInvert: Boolean = false,
     ): List<TextBlock> {
-        val cropH = (bitmap.height * 0.40f).roundToInt().coerceIn(2, bitmap.height)
+        val cropH = (bitmap.height * 0.55f).roundToInt().coerceIn(2, bitmap.height)
         val cropW = bitmap.width.coerceAtLeast(2)
         var rawCrop: Bitmap? = null
         var upscaled: Bitmap? = null
@@ -648,12 +657,23 @@ class MlKitOcrFallbackExtractor(
                     }
                 }
             val mergedGeoByPage = mergedGeometry.associateBy { it.page }
-            val retaggedOcrBlocks = ocr.blocks
-                .filter { it.page in successfullyReplacedPages }
-                .let { blks ->
-                    val boxes = mergedGeoByPage.values.flatMap { it.boxes }
-                    if (boxes.isNotEmpty()) TinyCvTableDetector.assignBlocksToBoxes(blks, boxes) else blks
+            val retaggedOcrBlocks = successfullyReplacedPages.flatMap { pageNo ->
+                val oPage = ocrTextByPage[pageNo].orEmpty()
+                val vPage = vectorTextByPage[pageNo].orEmpty()
+                val vText = vPage.joinToString(" ") { it.text }
+                val isOutlinedLabelP1 = pageNo == 1 &&
+                    vPage.any { it.text.any(Char::isDigit) } &&
+                    !isTextGarbled(vText) &&
+                    hasMissingBillingLabels(vText, true)
+                if (isOutlinedLabelP1) {
+                    fuseVectorBlocksWithOcrBlocks(vPage, oPage)
+                } else {
+                    oPage
                 }
+            }.let { blks ->
+                val boxes = mergedGeoByPage.values.flatMap { it.boxes }
+                if (boxes.isNotEmpty()) TinyCvTableDetector.assignBlocksToBoxes(blks, boxes) else blks
+            }
             val mergedBlocks = PdfBoxCoordinateExtractor.deduplicateOverlappingBlocks(
                 vector.blocks.filterNot { it.page in successfullyReplacedPages } + retaggedOcrBlocks,
             )
@@ -779,8 +799,21 @@ class MlKitOcrFallbackExtractor(
             } catch (_: Exception) {}
         }
 
+        private fun fuseVectorBlocksWithOcrBlocks(
+            vectorBlocks: List<TextBlock>,
+            ocrBlocks: List<TextBlock>,
+        ): List<TextBlock> {
+            if (vectorBlocks.isEmpty()) return ocrBlocks
+            if (ocrBlocks.isEmpty()) return vectorBlocks
+            val keptOcr = ocrBlocks.filterNot { o ->
+                vectorBlocks.any { v -> v.text.any(Char::isDigit) && blocksSignificantlyOverlap(v, o) }
+            }
+            return vectorBlocks + keptOcr
+        }
+
         private val SUMMARY_BOX_KEYWORDS = listOf(
-            "total", "minimum", "min.", "due", "limit", "opening", "previous", "statement", "bill",
+            "total", "minimum", "min.", "due", "limit", "available", "credit", "opening", "previous",
+            "statement", "bill", "summary", "ending",
         )
 
         /**
@@ -922,6 +955,8 @@ class MlKitOcrFallbackExtractor(
             }
             // Fix common OCR misreads for '₹' before digits (e.g., "?1,250.50", "{ 1,599.26", "Limit:{1,40,000.00" -> "₹...")
             s = s.replace(Regex("(^|[\\s:(\\[])[?{}|~§¿¬¢](?=\\s*\\d)"), "$1₹")
+            // Insert space when currency symbol is glued directly after a word (e.g. "Due₹1,234.00" -> "Due ₹1,234.00")
+            s = s.replace(Regex("([A-Za-z])([₹$€£])(?=\\s*\\d)"), "$1 $2")
             // Collapse spaces between currency symbol and digits (e.g., "₹ 950.00" -> "₹950.00")
             s = s.replace(Regex("([₹$€£])\\s+(?=\\d)"), "$1")
             // Normalize Unicode minus dashes in numeric contexts

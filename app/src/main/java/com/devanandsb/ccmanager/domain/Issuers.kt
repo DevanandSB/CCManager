@@ -137,10 +137,10 @@ object Issuers {
         }
         if (!partnerMatch) return false
         val cardMentioned = ALIASES[cCard].orEmpty().any { alias ->
-            Regex("\\b${Regex.escape(alias.lowercase())}\\b").containsMatchIn(low)
+            Regex("(?<![a-z0-9])${Regex.escape(alias.lowercase())}(?![a-z0-9+])").containsMatchIn(low)
         }
         val pdfMentioned = ALIASES[cPdf].orEmpty().any { alias ->
-            Regex("\\b${Regex.escape(alias.lowercase())}\\b").containsMatchIn(low)
+            Regex("(?<![a-z0-9])${Regex.escape(alias.lowercase())}(?![a-z0-9+])").containsMatchIn(low)
         }
         val pair = setOf(cCard, cPdf)
         // Only bridge Federal <-> CSB when "jupiter" appears in the header.
@@ -361,7 +361,10 @@ object Issuers {
         "DCB Bank" to listOf("DCB BANK"),
         "Barclays" to listOf("BARCLAYS"),
         "Deutsche Bank" to listOf("DEUTSCHE BANK"),
-        "CSB Bank" to listOf("CSB BANK", "CSB EDGE", "EDGE CSB", "JUPITER EDGE+", "JUPITER EDGE PLUS", "EDGE+", "CSB"),
+        "CSB Bank" to listOf(
+            "CSB BANK CREDIT CARD", "CSB BANK", "CSB EDGE+", "CSB EDGE", "EDGE+ CSB", "EDGE CSB",
+            "JUPITER EDGE+", "JUPITER EDGE PLUS", "JUPITER EDGE", "JUPITER RUPAY", "EDGE+", "CSB RUPAY", "CSB",
+        ),
         "SBM Bank" to listOf("SBM BANK INDIA", "SBM BANK", "SBM"),
         "City Union Bank" to listOf("CITY UNION BANK"),
         "Dhanlaxmi Bank" to listOf("DHANLAXMI BANK", "DHANLAXMI"),

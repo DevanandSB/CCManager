@@ -720,7 +720,7 @@ object StatementSync {
         }.distinct()
         val candidates = (extraPasswords + Passwords.candidates(profile, orderedLast4s)).distinct()
 
-        val (text, pages) = when (
+        var (text, pages) = when (
             val r = Pdf.extractWithOcrFallback(
                 context = context,
                 bytes = mail.bytes,
@@ -745,11 +745,11 @@ object StatementSync {
         val emailSummary = if (mail.bodyText.isNotBlank()) EmailSummaryParser.parse(mail.bodyText, received) else null
 
         // Extract bank name and masked last-4 digits before full parsing.
-        val pdfIssuer = Issuers.detect(text)
+        var pdfIssuer = Issuers.detect(text)
         val senderIssuer = Issuers.bySender(mail.from)?.name
-        val pdfLast4s = Text.allLast4s(text)
-        val candidateLast4s = pdfLast4s.ifEmpty { listOfNotNull(emailSummary?.last4) }
-        val effIssuer = Issuers.canonical(pdfIssuer ?: senderIssuer)
+        var pdfLast4s = Text.allLast4s(text)
+        var candidateLast4s = pdfLast4s.ifEmpty { listOfNotNull(emailSummary?.last4) }
+        var effIssuer = Issuers.canonical(pdfIssuer ?: senderIssuer)
 
         // Distinguish bank non-statement PDFs and unrelated PDFs before card matching / parsing.
         // Re-check with parsed structure (and page-1 OCR if header is an image) so real statements
@@ -805,7 +805,15 @@ object StatementSync {
                 if (recoveredP1 != null && recoveredP1.text.isNotBlank()) {
                     classifyText = recoveredP1.text
                     classifyPages = recoveredP1.pages
+                    // Carry Page 1 OCR forward into card matching, prefill, and parsing so outlined
+                    // headers / logos (e.g. CSB Bank Jupiter Edge+) are never discarded after classification.
+                    text = recoveredP1.text
+                    pages = recoveredP1.pages
                     val ocrIssuer = Issuers.detect(classifyText) ?: pdfIssuer
+                    pdfIssuer = ocrIssuer
+                    pdfLast4s = Text.allLast4s(classifyText).ifEmpty { pdfLast4s }
+                    candidateLast4s = pdfLast4s.ifEmpty { listOfNotNull(emailSummary?.last4) }
+                    effIssuer = Issuers.canonical(pdfIssuer ?: senderIssuer)
                     val ocrProbe = runCatching {
                         Parsers.resolve(ocrIssuer ?: "Other", classifyText).parse(classifyText, received, classifyPages)
                     }.getOrNull()
@@ -1080,16 +1088,18 @@ object StatementSync {
         }
 
         if (card == null) {
-            val hintBank = effIssuer?.let { "$it " } ?: ""
-            val hintLast4 = candidateLast4s.firstOrNull()
-            val detectedVariant = effIssuer?.let { detectProductVariant(it, text) }
+            var resolvedIssuer = effIssuer
+            var resolvedLast4s = candidateLast4s
+            var resolvedVariant = resolvedIssuer?.let { detectProductVariant(it, text) }
             if (interactive) {
                 val aliases = runCatching {
-                    LocalLayoutHintStore(context).getHints(effIssuer.orEmpty()).toAliasMap()
+                    LocalLayoutHintStore(context).getHints(resolvedIssuer.orEmpty()).toAliasMap()
                 }.getOrDefault(emptyMap())
-                var prefill = extractCardPrefill(text, pages, effIssuer, candidateLast4s, received, emailSummary, aliases)
+                var prefill = extractCardPrefill(text, pages, resolvedIssuer, resolvedLast4s, received, emailSummary, aliases)
                 val p1HasImage = pages.any { it.page == 1 && it.hasEmbeddedImages }
-                val prefillNeedsOcr = prefill.limitPaise == null ||
+                val prefillNeedsOcr = resolvedIssuer == null ||
+                    resolvedLast4s.isEmpty() ||
+                    prefill.limitPaise == null ||
                     prefill.totalDuePaise == null ||
                     prefill.dueEpochDay == null ||
                     prefill.statementEpochDay == null
@@ -1103,17 +1113,24 @@ object StatementSync {
                         pagesToOcr = setOf(1),
                         hasExplicitAttempt = extraPasswords.isNotEmpty(),
                     )
-                    if (recovered != null) {
+                    if (recovered != null && recovered.text.isNotBlank()) {
+                        val ocrIssuer = Issuers.detect(recovered.text) ?: resolvedIssuer
+                        val ocrLast4s = Text.allLast4s(recovered.text).ifEmpty { resolvedLast4s }
+                        resolvedIssuer = Issuers.canonical(ocrIssuer ?: senderIssuer)
+                        resolvedLast4s = ocrLast4s
+                        resolvedVariant = resolvedIssuer?.let { detectProductVariant(it, recovered.text) } ?: resolvedVariant
                         val ocrPrefill = extractCardPrefill(
                             recovered.text,
                             recovered.pages,
-                            Issuers.detect(recovered.text) ?: effIssuer,
-                            Text.allLast4s(recovered.text).ifEmpty { candidateLast4s },
+                            resolvedIssuer,
+                            resolvedLast4s,
                             received,
                             emailSummary,
                             aliases,
                         )
                         prefill = prefill.copy(
+                            issuer = if (prefill.issuer == "Other") ocrPrefill.issuer else prefill.issuer,
+                            last4 = prefill.last4 ?: ocrPrefill.last4,
                             limitPaise = prefill.limitPaise ?: ocrPrefill.limitPaise,
                             totalDuePaise = prefill.totalDuePaise ?: ocrPrefill.totalDuePaise,
                             statementEpochDay = prefill.statementEpochDay ?: ocrPrefill.statementEpochDay,
@@ -1124,16 +1141,16 @@ object StatementSync {
                 }
                 val cardDescriptor = buildString {
                     if (prefill.issuer != "Other") append(prefill.issuer)
-                    if (!detectedVariant.isNullOrBlank()) {
+                    if (!resolvedVariant.isNullOrBlank()) {
                         if (isNotEmpty()) append(' ')
-                        append(detectedVariant)
+                        append(resolvedVariant)
                     }
                     prefill.last4?.let {
                         if (isNotEmpty()) append(' ')
                         append("•• ").append(it)
                     }
                 }.ifBlank { "this card" }
-                val hasVerifiedIdentity = effIssuer != null && candidateLast4s.isNotEmpty()
+                val hasVerifiedIdentity = resolvedIssuer != null && resolvedLast4s.isNotEmpty()
                 if (hasVerifiedIdentity) {
                     return done(
                         outcome = "card_not_in_app",
@@ -1150,18 +1167,20 @@ object StatementSync {
                     detail = "Couldn't verify both bank name and last 4 digits from this statement.",
                     message = "This statement doesn't belong to any card in your wallet — couldn't verify both bank name and last 4 digits.",
                     keep = false,
-                    detectedIssuer = effIssuer,
-                    detectedLast4 = candidateLast4s.firstOrNull(),
+                    detectedIssuer = resolvedIssuer,
+                    detectedLast4 = resolvedLast4s.firstOrNull(),
                 )
             } else {
-                val hasVerifiedIdentity = effIssuer != null && hintLast4 != null
+                val hintBank = resolvedIssuer?.let { "$it " } ?: ""
+                val hintLast4 = resolvedLast4s.firstOrNull()
+                val hasVerifiedIdentity = resolvedIssuer != null && hintLast4 != null
                 if (hasVerifiedIdentity) {
-                    val sig = discoveredCardKey(effIssuer, hintLast4, detectedVariant)
+                    val sig = discoveredCardKey(resolvedIssuer, hintLast4, resolvedVariant)
                     val ignored = runCatching { CardsApp.from(context).prefs.ignoredDiscoveredCards }.getOrDefault(emptySet())
-                    if (!isDiscoveredCardIgnored(ignored, effIssuer, hintLast4, detectedVariant)) {
+                    if (!isDiscoveredCardIgnored(ignored, resolvedIssuer, hintLast4, resolvedVariant)) {
                         val label = listOfNotNull(
-                            effIssuer.takeIf { it != "Other" },
-                            detectedVariant,
+                            resolvedIssuer.takeIf { it != "Other" },
+                            resolvedVariant,
                             "•• $hintLast4",
                         ).joinToString(" ")
                         return done(
@@ -1700,11 +1719,14 @@ object StatementSync {
         return PRODUCT_VARIANTS_BY_ISSUER[can] ?: GENERIC_PRODUCT_VARIANTS
     }
 
+    private fun variantKeywordMatches(src: String, kw: String): Boolean =
+        Regex("(?<![a-z0-9])${Regex.escape(kw)}(?![a-z0-9+])").containsMatchIn(src)
+
     private fun detectProductVariant(issuer: String, text: String): String? {
         val header = text.lines().take(30).joinToString(" ").lowercase()
         val variants = variantPoolForIssuer(issuer)
         return variants.firstOrNull { (_, keywords) ->
-            keywords.any { kw -> Regex("\\b${Regex.escape(kw)}\\b").containsMatchIn(header) }
+            keywords.any { kw -> variantKeywordMatches(header, kw) }
         }?.first
     }
 
@@ -1799,7 +1821,7 @@ object StatementSync {
             "Scapia" to listOf("scapia"),
         ),
         "CSB Bank" to listOf(
-            "Jupiter Edge+" to listOf("jupiter edge", "edge+"),
+            "Jupiter Edge+" to listOf("jupiter edge+", "jupiter edge plus", "jupiter edge", "edge+", "edge plus", "csb edge"),
         ),
         "Kotak" to listOf(
             "Kotak811" to listOf("kotak811", "kotak 811"),
@@ -1842,7 +1864,7 @@ object StatementSync {
         val low = nickname.lowercase()
         val variants = variantPoolForIssuer(issuer)
         return variants.firstOrNull { (_, keywords) ->
-            keywords.any { kw -> Regex("\\b${Regex.escape(kw)}\\b").containsMatchIn(low) }
+            keywords.any { kw -> variantKeywordMatches(low, kw) }
         }?.first
     }
 

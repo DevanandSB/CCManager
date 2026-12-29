@@ -30,6 +30,15 @@
     *** Companion;
 }
 
+# ML Kit / Firebase Components instantiate ComponentRegistrar subclasses reflectively via
+# Class.forName().getDeclaredConstructor().newInstance(). firebase-components:16.1.0 only ships
+# `-keep class * implements ComponentRegistrar` without `{ <init>(); }`, so R8 full mode strips
+# the no-arg constructors — causing NullPointerException in BOTH Card Scanner and PDF OCR.
+-keep class * implements com.google.firebase.components.ComponentRegistrar {
+    <init>();
+    java.util.List getComponents();
+}
+
 # Strip verbose/debug/info/warning logs in release builds.
 -assumenosideeffects class android.util.Log {
     public static int v(...);

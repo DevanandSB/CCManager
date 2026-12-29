@@ -1614,7 +1614,7 @@ object Text {
         } ?: rawLines.size
 
         val cardLabelRx = Regex(
-            "\\b(?:primary\\s+card|credit\\s*card|card\\s*(?:no\\.?|number|#|ending|num)|add[- ]?on\\s+card|account\\s+ending)\\b",
+            "\\b(?:primary\\s+card|credit\\s*card|card\\s*(?:no\\.?|number|#|ending|num)|add[- ]?on\\s+card|account\\s+ending|last\\s*4\\s*(?:digits)?)\\b",
             RegexOption.IGNORE_CASE,
         )
         val nonCardLineRx = Regex(
@@ -1624,22 +1624,23 @@ object Text {
 
         val maskPatterns = listOf(
             // Standard 8-12+ mask chars followed by 4 digits
-            Regex("(?:[Xx*•●]{4}[ -]?){2,3}(\\d{4})(?!\\d)"),
+            Regex("(?:[Xx*•●·×]{4}[ -]?){2,3}(\\d{4})(?!\\d)"),
             // BIN + masked middle + 4 digits (e.g. 4375 82XX XXXX 5678, 4514 57 XX XXXX 1234, 4315 XXXX XXXX 1234)
-            Regex("\\b\\d{4}[ -]?(?:\\d{2}[ -]?[Xx*•●]{2}|[Xx*•●]{2,4})[ -]?[Xx*•●]{4}[ -]?(\\d{4})(?!\\d)"),
+            Regex("\\b\\d{4}[ -]?(?:\\d{2}[ -]?[Xx*•●·×]{2}|[Xx*•●·×]{2,4})[ -]?[Xx*•●·×]{4}[ -]?(\\d{4})(?!\\d)"),
             // Amex 15-digit masked (e.g. XXXX-XXXXXX-81001, 3769 81XXXX X1001)
-            Regex("(?:[Xx*•●]{4}|\\d{4})[ -]?(?:\\d{2}[Xx*•●]{4}|[Xx*•●]{5,6})[ -]?[Xx*•●]?(\\d{4,5})(?!\\d)"),
+            Regex("(?:[Xx*•●·×]{4}|\\d{4})[ -]?(?:\\d{2}[Xx*•●·×]{4}|[Xx*•●·×]{5,6})[ -]?[Xx*•●·×]?(\\d{4,5})(?!\\d)"),
             // Unspaced BIN + mask + 4 digits (e.g. 4315XXXXXXXX4321, 451457******1234)
-            Regex("\\b\\d{4,8}[Xx*•●]{4,10}(\\d{4,5})(?!\\d)"),
+            Regex("\\b\\d{4,8}[Xx*•●·×]{4,10}(\\d{4,5})(?!\\d)"),
             // Spaced single-char masks & digits (e.g. Slice "X X X X  X X X X  X X X X  4 0 4 7")
-            Regex("(?:[Xx*•●]\\s+){4,14}(\\d\\s+\\d\\s+\\d\\s+\\d)(?!\\d)"),
+            Regex("(?:[Xx*•●·×]\\s+){4,14}(\\d\\s+\\d\\s+\\d\\s+\\d)(?!\\d)"),
             // Short mask with 4-5 digits when clearly labeled (handled with label check below)
-            Regex("(?:card\\s*(?:no\\.?|number|#)?\\s*[:\\-]?\\s*|ending(?:\\s*with|\\s*in)?\\s*|account\\s+ending\\s*[:\\-]?\\s*)(?:\\d{4}[ -]?)?(?:[Xx*•●]{2,}\\s*[- ]?\\s*)+(\\d{4,5})(?!\\d)", RegexOption.IGNORE_CASE),
+            Regex("(?:card\\s*(?:no\\.?|number|#)?\\s*[:\\-]?\\s*|ending(?:\\s*with|\\s*in)?\\s*|account\\s+ending\\s*[:\\-]?\\s*)(?:\\d{4}[ -]?)?(?:[Xx*•●·×]{2,}\\s*[- ]?\\s*)+(\\d{4,5})(?!\\d)", RegexOption.IGNORE_CASE),
             Regex("\\b(?:card|account)\\s+(?:ending(?:\\s*with|\\s*in)?|no\\.?\\s*ending)\\s*[:\\-]?\\s*(\\d{4,5})(?!\\d)", RegexOption.IGNORE_CASE),
             // 4 digits + mask + 4-5 digits (guarded against phone numbers by nonCardLineRx)
-            Regex("\\b\\d{4}[ -]?[Xx*•●]{4,8}[ -]?(\\d{4,5})(?!\\d)"),
+            Regex("\\b\\d{4}[ -]?[Xx*•●·×]{4,8}[ -]?(\\d{4,5})(?!\\d)"),
         )
-        val labeledShortMaskRx = Regex("(?:[Xx*•●]{2,}|\\.{4})[ -]?(\\d{4,5})(?!\\d)")
+        val shortUnlabeledMaskRx = Regex("(?:^|[\\s(\\[])[Xx*•●·×]{4,8}[ -]?(\\d{4})(?!\\d)")
+        val labeledShortMaskRx = Regex("(?:[Xx*•●·×]{2,}|\\.{4})[ -]?(\\d{4,5})(?!\\d)")
         val labeledFullPanRx = Regex("\\b(\\d{4}[ -]?\\d{4}[ -]?\\d{4}[ -]?\\d{2,7})\\b")
 
         data class Hit(val tier: Int, val lineIdx: Int, val pos: Int, val last4: String)
@@ -1681,6 +1682,14 @@ object Text {
                         hits += Hit(baseTier, lineIdx, m.range.first, digits.takeLast(4))
                     }
                 }
+                // 4. Explicit "last 4 digits: 6927" / "card ending: 6927" phrasing without mask chars
+                val explicitLast4Rx = Regex(
+                    "\\b(?:last\\s*4(?:\\s*digits)?|ending(?:\\s*with|\\s*in)?)\\s*[:\\-]?\\s*(\\d{4})(?!\\d)",
+                    RegexOption.IGNORE_CASE,
+                )
+                for (m in explicitLast4Rx.findAll(line)) {
+                    hits += Hit(baseTier, lineIdx, m.range.first, m.groupValues[1])
+                }
             }
         }
 
@@ -1702,10 +1711,20 @@ object Text {
                 }
             }
         }
+        // Unlabeled single-group masks (e.g. OCR reading "•••• 6927" or "XXXX 6927" on app-style headers)
+        if (hits.isEmpty()) {
+            for ((idx, line) in rawLines.withIndex()) {
+                if (idx >= illusIdx || nonCardLineRx.containsMatchIn(line)) continue
+                for (m in shortUnlabeledMaskRx.findAll(line)) {
+                    val l4 = m.groupValues[1]
+                    if (l4.length == 4) hits += Hit(2, idx, m.range.first, l4)
+                }
+            }
+        }
         // Network transaction section header (e.g. "Rupay Transactions - 6927" on CSB Jupiter Edge+)
         if (hits.isEmpty()) {
             val networkTxnRx = Regex(
-                "\\b(?:rupay|visa|mastercard|amex|diners|card)\\s+transactions?\\s*[-–:]\\s*(\\d{4})(?!\\d)",
+                "\\b(?:rupay|visa|mastercard|master\\s*card|amex|diners|card)\\s*(?:transactions?|txns?)\\s*[-–—:•·|]?\\s*(\\d{4})(?!\\d)",
                 RegexOption.IGNORE_CASE,
             )
             for ((idx, line) in rawLines.withIndex()) {

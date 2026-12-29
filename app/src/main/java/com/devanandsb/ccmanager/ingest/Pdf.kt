@@ -284,13 +284,29 @@ object Pdf {
             if (vectorPage.page in hybridImagePages && ocrPage != null && ocrPage.spans.isNotEmpty()) {
                 replacedActually += vectorPage.page
                 // Keep real PDF vector boxes/tables if bitmap OCR didn't emit richer geometry,
-                // and re-tag OCR spans against those exact vector boxes.
+                // and re-tag spans against those exact vector boxes.
                 val mergedBoxes = ocrPage.boxes.ifEmpty { vectorPage.boxes }
                 val mergedTables = ocrPage.tables.ifEmpty { vectorPage.tables }
-                val taggedSpans = if (mergedBoxes.isNotEmpty()) {
-                    TinyCvTableDetector.assignSpansToBoxes(ocrPage.spans, mergedBoxes)
+                val vecText = vectorPage.spans.joinToString(" ") { it.text }
+                val vecHasData = vectorPage.spans.any { s ->
+                    s.text.any(Char::isDigit) &&
+                        (Text.signedHeaderAmounts(s.text).isNotEmpty() || Text.dateTokens(s.text).isNotEmpty())
+                }
+                val isOutlinedLabelPage = vectorPage.page == 1 &&
+                    vecHasData &&
+                    !MlKitOcrFallbackExtractor.isTextGarbled(vecText) &&
+                    MlKitOcrFallbackExtractor.hasMissingBillingLabels(vecText, true)
+                // Smart fusion: preserve exact vector digits/dates while filling in OCR labels,
+                // bank logos, card variants, and masked card numbers around them.
+                val combinedSpans = if (isOutlinedLabelPage) {
+                    fuseVectorSpansWithOcrSpans(vectorPage.spans, ocrPage.spans)
                 } else {
                     ocrPage.spans
+                }
+                val taggedSpans = if (mergedBoxes.isNotEmpty()) {
+                    TinyCvTableDetector.assignSpansToBoxes(combinedSpans, mergedBoxes)
+                } else {
+                    combinedSpans
                 }
                 ocrPage.copy(
                     spans = taggedSpans,
@@ -308,12 +324,35 @@ object Pdf {
         return Result.Text(combinedText, mergedPages)
     }
 
+    internal fun fuseVectorSpansWithOcrSpans(
+        vectorSpans: List<TextSpan>,
+        ocrSpans: List<TextSpan>,
+    ): List<TextSpan> {
+        if (vectorSpans.isEmpty()) return ocrSpans
+        if (ocrSpans.isEmpty()) return vectorSpans
+        fun overlaps(a: TextSpan, b: TextSpan): Boolean {
+            val ah = a.height.coerceAtLeast(8f)
+            val bh = b.height.coerceAtLeast(8f)
+            val interX = (minOf(a.endX, b.endX) - maxOf(a.x, b.x)).coerceAtLeast(0f)
+            val interY = (minOf(a.y + ah, b.y + bh) - maxOf(a.y, b.y)).coerceAtLeast(0f)
+            if (interX <= 0f || interY <= 0f) return false
+            val interArea = interX * interY
+            val aArea = (a.endX - a.x).coerceAtLeast(1f) * ah
+            val bArea = (b.endX - b.x).coerceAtLeast(1f) * bh
+            return interArea / minOf(aArea, bArea) >= 0.35f
+        }
+        val keptOcr = ocrSpans.filterNot { o ->
+            vectorSpans.any { v -> v.text.any(Char::isDigit) && overlaps(v, o) }
+        }
+        return (vectorSpans + keptOcr).sortedWith(compareBy<TextSpan> { it.y }.thenBy { it.x })
+    }
+
     private fun buildTextFromPages(pages: List<PageLayout>): String = buildString {
         for (page in pages.sortedBy { it.page }) {
             val rows = page.spans.sortedWith(compareBy<TextSpan> { it.y }.thenBy { it.x })
                 .fold(mutableListOf<MutableList<TextSpan>>()) { acc, span ->
                     val last = acc.lastOrNull()
-                    if (last != null && kotlin.math.abs(last[0].y - span.y) <= 4.5f) {
+                    if (last != null && kotlin.math.abs(last[0].y - span.y) <= 6.5f) {
                         last += span
                     } else {
                         acc += mutableListOf(span)
