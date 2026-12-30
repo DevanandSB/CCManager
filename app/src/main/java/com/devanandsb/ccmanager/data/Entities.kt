@@ -191,7 +191,7 @@ class MailSource(
     val extraSenders: String = "",
     /** JSON of the PDF-password profile (name, DOB, PAN, mobile, custom templates), encrypted. */
     val profileEnc: ByteArray? = null,
-    val lookbackDays: Int = 120,
+    val lookbackDays: Int = 50,
     val lastSyncAt: Long = 0,
     val lastResult: String = "",
 )

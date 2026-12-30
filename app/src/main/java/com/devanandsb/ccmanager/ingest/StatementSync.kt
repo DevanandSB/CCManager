@@ -36,6 +36,9 @@ data class SyncState(val running: Boolean = false, val message: String = "")
  * manual "Sync now" button; a mutex keeps them from overlapping.
  */
 object StatementSync {
+    /** Never fetch email statements older than 50 days (enforced even for existing saved accounts). */
+    const val MAX_FETCH_LOOKBACK_DAYS = 50
+
     private val mutex = Mutex()
     private val _state = MutableStateFlow(SyncState())
     val state: StateFlow<SyncState> = _state
@@ -169,7 +172,8 @@ object StatementSync {
                 return@forEachIndexed
             }
 
-            val since = Date(System.currentTimeMillis() - src.lookbackDays * 86_400_000L)
+            val lookbackDays = src.lookbackDays.coerceIn(1, MAX_FETCH_LOOKBACK_DAYS)
+            val since = Date(System.currentTimeMillis() - lookbackDays * 86_400_000L)
             val prefix = if (accounts.size > 1) "${src.user} (${index + 1}/${accounts.size}): " else ""
             _state.value = SyncState(true, "${prefix}Searching mail…")
 
@@ -179,7 +183,8 @@ object StatementSync {
             var acctSkipped = 0
             var acctProblems = 0
 
-            val handleEach: suspend (Int, Int, MailPdf, String?) -> Unit = { i, total, mail, failure ->
+            val handleEach: suspend (Int, Int, MailPdf, String?) -> Unit = handleEach@{ i, total, mail, failure ->
+                if (mail.receivedAt < since.time) return@handleEach
                 _state.value = SyncState(true, "${prefix}Reading statement ${i + 1} of $total…")
                 val res = if (failure != null) {
                     logError(ledger, mail, failure) to null
@@ -817,19 +822,26 @@ object StatementSync {
         val sameBankCardIds = sameBankCards.map { it.id }.toSet()
         val hasBankPassword = sameBankCardIds.isNotEmpty() &&
             profile.cardPasswords.any { it.cardId != null && it.cardId in sameBankCardIds && it.password.isNotBlank() }
-        val orderedLast4s = buildList {
-            preferredCard?.last4?.let { add(it) }
-            issuerCards.forEach { add(it.last4) }
-            cards.forEach { add(it.last4) }
-        }.distinct()
-        val candidates = (
-            extraPasswords + Passwords.candidates(
-                profile = profile,
-                last4s = orderedLast4s,
-                targetCardId = hintCard?.id,
-                priorityCardIds = issuerCards.map { it.id },
-            )
-            ).distinct()
+        // Unencrypted PDFs (no user password) open directly without touching saved passwords.
+        // Only encrypted PDFs look up and try the card/bank password candidates to decrypt.
+        val isEncrypted = Pdf.isPasswordProtected(mail.bytes)
+        val candidates = if (!isEncrypted) {
+            emptyList()
+        } else {
+            val orderedLast4s = buildList {
+                preferredCard?.last4?.let { add(it) }
+                issuerCards.forEach { add(it.last4) }
+                cards.forEach { add(it.last4) }
+            }.distinct()
+            (
+                extraPasswords + Passwords.candidates(
+                    profile = profile,
+                    last4s = orderedLast4s,
+                    targetCardId = hintCard?.id,
+                    priorityCardIds = issuerCards.map { it.id },
+                )
+                ).distinct()
+        }
 
         var (text, pages) = when (
             val r = Pdf.extractWithOcrFallback(

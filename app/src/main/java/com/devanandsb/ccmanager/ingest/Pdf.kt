@@ -47,9 +47,25 @@ object Pdf {
     }
 
     sealed interface Result {
-        data class Text(val text: String, val pages: List<PageLayout> = emptyList()) : Result
+        data class Text(
+            val text: String,
+            val pages: List<PageLayout> = emptyList(),
+            val usedPassword: String = "",
+        ) : Result
         data object Locked : Result
         data class Failed(val reason: String) : Result
+    }
+
+    /**
+     * Returns true only when [bytes] is encrypted and cannot be opened without a user password.
+     * Unencrypted PDFs (or owner-permission-only PDFs readable with an empty password) return false.
+     */
+    fun isPasswordProtected(bytes: ByteArray): Boolean = try {
+        PDDocument.load(bytes, "").use { false }
+    } catch (_: InvalidPasswordException) {
+        true
+    } catch (_: Throwable) {
+        false
     }
 
     /** Tries no password, then each candidate, in memory. The PDF is never written to disk. */
@@ -165,7 +181,7 @@ object Pdf {
                     }
                     val strippedText = stripper.getText(doc)
                     val finalText = if (droppedInvisible || decodedCipher) buildTextFromPages(pages) else strippedText
-                    return Result.Text(finalText, pages)
+                    return Result.Text(finalText, pages, usedPassword = pw)
                 }
             } catch (_: InvalidPasswordException) {
                 continue
@@ -233,7 +249,7 @@ object Pdf {
         val ocrOut = MlKitOcrFallbackExtractor(context.applicationContext)
             .extractFromBytes(
                 bytes = bytes,
-                passwordCandidates = candidates,
+                passwordCandidates = listOf(vectorResult.usedPassword),
                 hadExplicitAttempt = hasExplicitAttempt,
                 pagesToOcr = targetedPages,
             )
@@ -246,7 +262,7 @@ object Pdf {
                     if (targetedPages != null) {
                         mergeHybridOcrPages(vectorResult, ocrPages, targetedPages)
                     } else {
-                        Result.Text(ocrOut.rawText, ocrPages)
+                        Result.Text(ocrOut.rawText, ocrPages, usedPassword = vectorResult.usedPassword)
                     }
                 } else {
                     vectorResult
@@ -321,7 +337,7 @@ object Pdf {
         if (replacedActually.isEmpty()) return vectorResult
         // Rebuild full text from merged pages so replaced garbled/label-less vector pages never linger in rawText.
         val combinedText = buildTextFromPages(mergedPages)
-        return Result.Text(combinedText, mergedPages)
+        return Result.Text(combinedText, mergedPages, usedPassword = vectorResult.usedPassword)
     }
 
     internal fun fuseVectorSpansWithOcrSpans(

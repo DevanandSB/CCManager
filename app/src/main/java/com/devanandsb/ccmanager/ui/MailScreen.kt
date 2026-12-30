@@ -380,7 +380,7 @@ private fun ConnectEmailSection(
                     host = GmailOAuthBackend.GMAIL_OAUTH_HOST,
                     port = GmailOAuthBackend.GMAIL_OAUTH_PORT,
                     extraSenders = "",
-                    lookbackDays = 120,
+                    lookbackDays = StatementSync.MAX_FETCH_LOOKBACK_DAYS,
                     profile = null,
                 )
                 SyncWorker.enable(context)
@@ -426,7 +426,7 @@ private fun ConnectEmailSection(
                                 host = GmailOAuthBackend.GMAIL_OAUTH_HOST,
                                 port = GmailOAuthBackend.GMAIL_OAUTH_PORT,
                                 extraSenders = "",
-                                lookbackDays = 120,
+                                lookbackDays = StatementSync.MAX_FETCH_LOOKBACK_DAYS,
                                 profile = null,
                             )
                             SyncWorker.enable(context)
@@ -756,7 +756,7 @@ private fun ConnectEmailSection(
                     val pw = passwordState.text.toString()
                     val r = StatementSync.test(context, providerHost, providerPort, user, pw)
                     if (r.startsWith("Connected")) {
-                        ledger.saveMailAccount(0, user, pw, providerHost, providerPort, "", 120, null)
+                        ledger.saveMailAccount(0, user, pw, providerHost, providerPort, "", StatementSync.MAX_FETCH_LOOKBACK_DAYS, null)
                         SyncWorker.enable(context)
                         passwordState.clearText()
                         user = ""
