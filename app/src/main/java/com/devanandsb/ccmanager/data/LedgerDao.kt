@@ -147,6 +147,12 @@ interface LedgerDao {
     @Query("SELECT * FROM import_log WHERE `key` = :key")
     suspend fun logEntry(key: String): ImportLog?
 
+    @Query("SELECT * FROM import_log WHERE outcome = 'locked' ORDER BY receivedAt DESC")
+    suspend fun lockedLogs(): List<ImportLog>
+
+    @Query("SELECT * FROM import_log ORDER BY receivedAt DESC LIMIT 200")
+    suspend fun importLogList(): List<ImportLog>
+
     @Upsert
     suspend fun upsertLog(l: ImportLog)
 

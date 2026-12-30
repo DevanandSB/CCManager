@@ -30,6 +30,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.Lock
@@ -75,11 +76,14 @@ import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.devanandsb.ccmanager.data.Card
 import com.devanandsb.ccmanager.data.Ledger
 import com.devanandsb.ccmanager.data.LedgerDao
+import com.devanandsb.ccmanager.domain.Issuers
 import com.devanandsb.ccmanager.ingest.PdfProfile
 import com.devanandsb.ccmanager.ingest.RememberedPdfPassword
+import com.devanandsb.ccmanager.ingest.StatementSync
 import com.devanandsb.ccmanager.security.Auth
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -121,7 +125,16 @@ fun PasswordsScreen(
     }
     var revealedKeys by remember { mutableStateOf(setOf<String>()) }
     var assignTargetIndex by remember { mutableStateOf<Int?>(null) }
+    var editingIndex by remember { mutableStateOf<Int?>(null) }
     var showAddSheet by remember { mutableStateOf(false) }
+    var prefillCardIdForAdd by remember { mutableStateOf<Long?>(null) }
+
+    val importLog by remember(ledger, inspection) {
+        if (inspection) flowOf(emptyList()) else ledger.importLog
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
+    val lockedMailItems = remember(importLog) {
+        importLog.filter { it.outcome == "locked" }
+    }
 
     val activeCards = remember(cards) {
         cards.filter { it.archivedAt == null }.sortedBy { it.nickname.lowercase() }
@@ -148,7 +161,9 @@ fun PasswordsScreen(
         entries = emptyList()
         revealedKeys = emptySet()
         assignTargetIndex = null
+        editingIndex = null
         showAddSheet = false
+        prefillCardIdForAdd = null
         loaded = false
         if (deviceSecure) unlocked = false
     }
@@ -241,7 +256,7 @@ fun PasswordsScreen(
         }
     }
 
-    fun persistEntries(next: List<RememberedPdfPassword>, toastText: String) = scope.launch {
+    fun persistEntries(next: List<RememberedPdfPassword>, toastText: String, retryLocked: Boolean = false) = scope.launch {
         if (inspection) {
             entries = next
             return@launch
@@ -262,7 +277,15 @@ fun PasswordsScreen(
         }
         if (ok) {
             entries = next
-            android.widget.Toast.makeText(context, toastText, android.widget.Toast.LENGTH_SHORT).show()
+            val retryResult = if (retryLocked && lockedMailItems.isNotEmpty()) {
+                runCatching { StatementSync.retryLockedStatements(context) }.getOrNull()
+            } else null
+            val finalToast = when {
+                retryResult != null && retryResult.unlocked == 1 -> "$toastText · 1 statement unlocked"
+                retryResult != null && retryResult.unlocked > 1 -> "$toastText · ${retryResult.unlocked} statements unlocked"
+                else -> toastText
+            }
+            android.widget.Toast.makeText(context, finalToast, android.widget.Toast.LENGTH_SHORT).show()
         } else {
             android.widget.Toast.makeText(context, "Authorization needed to update", android.widget.Toast.LENGTH_SHORT).show()
         }
@@ -299,7 +322,10 @@ fun PasswordsScreen(
                             text = if (allSelectable.isEmpty()) "Add a card first" else "Add password",
                             icon = Icons.Filled.Add,
                             enabled = allSelectable.isNotEmpty(),
-                            onClick = { showAddSheet = true },
+                            onClick = {
+                                prefillCardIdForAdd = null
+                                showAddSheet = true
+                            },
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = Gutter, vertical = 12.dp),
@@ -521,6 +547,117 @@ fun PasswordsScreen(
                 }
             }
 
+            // Waiting locked mail statements missing/failing a bank PDF password
+            if (lockedMailItems.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        if (lockedMailItems.size == 1) "1 STATEMENT NEEDS PASSWORD" else "${lockedMailItems.size} STATEMENTS NEED PASSWORD",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.8.sp,
+                        ),
+                        color = cs.primary,
+                        modifier = Modifier.padding(horizontal = 4.dp),
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        lockedMailItems.forEach { item ->
+                            val detectedIssuer = remember(item.sender, item.subject, item.detail) {
+                                Issuers.bySender(item.sender)
+                                    ?: Issuers.detect("${item.subject} ${item.detail}")?.let { Issuers.byName(it) }
+                            }
+                            val existingBankEntryIdx = remember(detectedIssuer, entries, cardsById) {
+                                if (detectedIssuer == null) -1
+                                else entries.indexOfFirst { e ->
+                                    val c = e.cardId?.let { cardsById[it] }
+                                    c != null && Issuers.sameIssuer(c.issuer, detectedIssuer.name)
+                                }
+                            }
+                            val matchingCard = remember(detectedIssuer, allSelectable) {
+                                if (detectedIssuer == null) null
+                                else allSelectable.firstOrNull { Issuers.sameIssuer(it.issuer, detectedIssuer.name) }
+                            }
+                            val hasSavedForBank = existingBankEntryIdx >= 0
+                            val subtitleText = when {
+                                detectedIssuer != null && !hasSavedForBank -> "No password saved for ${detectedIssuer.name}"
+                                detectedIssuer != null && hasSavedForBank -> "Saved ${detectedIssuer.name} password didn't unlock"
+                                else -> "Enter its card password to unlock"
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(18.dp),
+                                color = cs.primary.copy(alpha = if (isDark) 0.12f else 0.08f),
+                                border = BorderStroke(1.dp, cs.primary.copy(alpha = 0.30f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .then(
+                                        if (allSelectable.isNotEmpty()) {
+                                            Modifier.clickable {
+                                                if (hasSavedForBank) {
+                                                    editingIndex = existingBankEntryIdx
+                                                } else {
+                                                    prefillCardIdForAdd = matchingCard?.id
+                                                    showAddSheet = true
+                                                }
+                                            }
+                                        } else Modifier,
+                                    ),
+                            ) {
+                                Row(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    Box(
+                                        Modifier
+                                            .size(38.dp)
+                                            .clip(RoundedCornerShape(11.dp))
+                                            .background(cs.primary.copy(alpha = if (isDark) 0.22f else 0.14f)),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            Icons.Outlined.Lock,
+                                            contentDescription = null,
+                                            tint = cs.primary,
+                                            modifier = Modifier.size(19.dp),
+                                        )
+                                    }
+                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(
+                                            item.subject.ifBlank { item.sender.ifBlank { "Locked statement" } },
+                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                            color = cs.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            subtitleText,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = cs.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    if (allSelectable.isNotEmpty()) {
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = cs.primary,
+                                        ) {
+                                            Text(
+                                                if (hasSavedForBank) "Edit" else "Add",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                color = cs.onPrimary,
+                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             // Remembered passwords section
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
@@ -730,6 +867,7 @@ fun PasswordsScreen(
                                             modifier = Modifier.weight(1f),
                                         )
                                         IconButton(
+                                            modifier = Modifier.size(38.dp),
                                             onClick = {
                                                 revealedKeys = if (shown) revealedKeys - key else revealedKeys + key
                                             },
@@ -742,6 +880,18 @@ fun PasswordsScreen(
                                             )
                                         }
                                         IconButton(
+                                            modifier = Modifier.size(38.dp),
+                                            onClick = { editingIndex = index },
+                                        ) {
+                                            Icon(
+                                                Icons.Outlined.Edit,
+                                                contentDescription = "Edit password",
+                                                tint = cs.onSurfaceVariant,
+                                                modifier = Modifier.size(19.dp),
+                                            )
+                                        }
+                                        IconButton(
+                                            modifier = Modifier.size(38.dp),
                                             onClick = {
                                                 val next = entries.toMutableList().apply { removeAt(index) }
                                                 revealedKeys -= key
@@ -796,12 +946,15 @@ fun PasswordsScreen(
                                     .fillMaxWidth()
                                     .clickable {
                                         assignTargetIndex = null
-                                        val next = entries.toMutableList()
-                                        next[idx] = current.copy(
+                                        val updated = current.copy(
                                             cardId = c.id,
                                             cardLabel = "${c.nickname} · •• ${c.last4}",
                                         )
-                                        persistEntries(next.distinctBy { it.password to it.cardId }, "Linked to ${c.nickname}")
+                                        // One statement password per card: replace any older password previously linked to this card.
+                                        val next = listOf(updated) + entries.filterIndexed { i, it ->
+                                            i != idx && it.cardId != c.id && !(it.cardId == null && it.password == current.password)
+                                        }
+                                        persistEntries(next, "Linked to ${c.nickname}", retryLocked = true)
                                     },
                             ) {
                                 Row(
@@ -851,8 +1004,152 @@ fun PasswordsScreen(
         }
     }
 
+    editingIndex?.let { idx ->
+        val current = entries.getOrNull(idx)
+        if (current != null) {
+            val oldKey = "${current.cardId ?: "none"}:${current.password}:$idx"
+            androidx.compose.runtime.key(idx, current.password, current.cardId) {
+                var selectedCardId by remember {
+                    mutableStateOf(current.cardId?.takeIf { id -> allSelectable.any { it.id == id } } ?: allSelectable.firstOrNull()?.id)
+                }
+                val passwordState = rememberTextFieldState(initialText = current.password)
+                var showEditPw by remember { mutableStateOf(false) }
+
+                EditSheet(
+                    title = "Edit statement password",
+                    note = "Update the PDF password or linked card. Waiting mail statements are retried automatically.",
+                    onDismiss = {
+                        passwordState.clearText()
+                        editingIndex = null
+                    },
+                    confirmLabel = "Save changes",
+                    confirmEnabled = passwordState.text.isNotBlank() && selectedCardId != null && allSelectable.isNotEmpty(),
+                    onConfirm = {
+                        val chosen = selectedCardId?.let { cardsById[it] } ?: return@EditSheet
+                        val pw = passwordState.text.toString().trim()
+                        passwordState.clearText()
+                        if (pw.isBlank()) return@EditSheet
+                        editingIndex = null
+                        val updatedEntry = RememberedPdfPassword(
+                            password = pw,
+                            cardId = chosen.id,
+                            cardLabel = "${chosen.nickname} · •• ${chosen.last4}",
+                        )
+                        val next = buildList {
+                            entries.forEachIndexed { i, it ->
+                                if (i == idx) {
+                                    add(updatedEntry)
+                                } else if (it.cardId != chosen.id && !(it.cardId == null && (it.password == pw || it.password == current.password))) {
+                                    add(it)
+                                }
+                            }
+                        }
+                        revealedKeys -= oldKey
+                        persistEntries(next, "Updated for ${chosen.nickname}", retryLocked = true)
+                    },
+                ) {
+                    if (allSelectable.isNotEmpty()) {
+                        Text(
+                            "LINKED CARD",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 0.8.sp,
+                            ),
+                            color = cs.onSurfaceVariant,
+                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            allSelectable.forEach { c ->
+                                val sel = c.id == selectedCardId
+                                Surface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = if (sel) cs.primaryContainer.copy(alpha = if (isDark) 0.45f else 0.7f) else cs.surfaceContainer,
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (sel) cs.primary.copy(alpha = 0.55f) else cs.outlineVariant.copy(alpha = 0.4f),
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { selectedCardId = c.id },
+                                ) {
+                                    Row(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 56.dp)
+                                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        BankBadge(c.issuer, size = 34.dp)
+                                        Spacer(Modifier.width(12.dp))
+                                        Column(Modifier.weight(1f)) {
+                                            Text(
+                                                "${c.nickname} · •• ${c.last4}",
+                                                style = MaterialTheme.typography.titleSmall.copy(
+                                                    fontWeight = if (sel) FontWeight.Bold else FontWeight.SemiBold,
+                                                ),
+                                                color = cs.onSurface,
+                                            )
+                                            Text(
+                                                c.issuer,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = cs.onSurfaceVariant,
+                                            )
+                                        }
+                                        if (sel) {
+                                            Box(
+                                                Modifier
+                                                    .size(24.dp)
+                                                    .clip(CircleShape)
+                                                    .background(cs.primary),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Icon(
+                                                    Icons.Filled.Check,
+                                                    contentDescription = "Selected",
+                                                    tint = cs.onPrimary,
+                                                    modifier = Modifier.size(15.dp),
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    OutlinedSecureTextField(
+                        state = passwordState,
+                        label = { Text("Statement PDF password") },
+                        shape = RoundedCornerShape(14.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            unfocusedContainerColor = cs.surfaceContainer,
+                            focusedContainerColor = cs.surfaceContainer,
+                            unfocusedBorderColor = cs.outlineVariant,
+                            focusedBorderColor = cs.primary,
+                        ),
+                        textStyle = MonoMedium,
+                        modifier = Modifier.fillMaxWidth(),
+                        textObfuscationMode = if (showEditPw) TextObfuscationMode.Visible else TextObfuscationMode.Hidden,
+                        trailingIcon = {
+                            IconButton(onClick = { showEditPw = !showEditPw }) {
+                                Icon(
+                                    if (showEditPw) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                    contentDescription = if (showEditPw) "Hide" else "Show",
+                                )
+                            }
+                        },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
+                    )
+                }
+            }
+        }
+    }
+
     if (showAddSheet) {
-        var selectedCardId by remember(allSelectable) { mutableStateOf(allSelectable.firstOrNull()?.id) }
+        var selectedCardId by remember(allSelectable, prefillCardIdForAdd) {
+            mutableStateOf(
+                prefillCardIdForAdd?.takeIf { id -> allSelectable.any { it.id == id } }
+                    ?: allSelectable.firstOrNull()?.id,
+            )
+        }
         val passwordState = rememberTextFieldState()
         var showNewPw by remember { mutableStateOf(false) }
 
@@ -861,6 +1158,7 @@ fun PasswordsScreen(
             note = "Link this password to a card so its PDF statements unlock automatically.",
             onDismiss = {
                 passwordState.clearText()
+                prefillCardIdForAdd = null
                 showAddSheet = false
             },
             confirmLabel = "Save password",
@@ -870,14 +1168,16 @@ fun PasswordsScreen(
                 val pw = passwordState.text.toString().trim()
                 passwordState.clearText()
                 if (pw.isBlank()) return@EditSheet
+                prefillCardIdForAdd = null
                 showAddSheet = false
                 val newEntry = RememberedPdfPassword(
                     password = pw,
                     cardId = chosen.id,
                     cardLabel = "${chosen.nickname} · •• ${chosen.last4}",
                 )
-                val filtered = entries.filterNot { it.password == pw && (it.cardId == chosen.id || it.cardId == null) }
-                persistEntries(listOf(newEntry) + filtered, "Saved for ${chosen.nickname}")
+                // One statement password per card: replace any older password previously saved for this card.
+                val filtered = entries.filterNot { it.cardId == chosen.id || (it.cardId == null && it.password == pw) }
+                persistEntries(listOf(newEntry) + filtered, "Saved for ${chosen.nickname}", retryLocked = true)
             },
         ) {
             if (allSelectable.isEmpty()) {

@@ -1114,14 +1114,14 @@ private fun CompleteDataLockdownDialog(
     val isDark = LocalIsDark.current
     val cs = MaterialTheme.colorScheme
 
-    val blockedItems = remember {
+    val lockdownItems = remember {
         listOf(
-            Triple(Icons.Outlined.CloudOff, "Backups & Restore", "Encrypted backup export and restore"),
-            Triple(Icons.Outlined.ContentCopy, "Clipboard Copy", "Copying card numbers, CVVs & details"),
-            Triple(Icons.Outlined.CreditCard, "Card Autofill", "Filling saved cards at checkout"),
-            Triple(Icons.Outlined.PhotoCamera, "Camera Scan & NFC", "Optical card scan and NFC card tap"),
-            Triple(Icons.Outlined.NotificationsOff, "Reminders & Alerts", "Scheduled payment notifications"),
-            Triple(Icons.Outlined.WifiOff, "External Sync & Checks", "Email sync, account picker & integrity"),
+            Icons.Outlined.CloudOff to "Backups & Restore",
+            Icons.Outlined.ContentCopy to "Clipboard Copy",
+            Icons.Outlined.CreditCard to "Card Autofill",
+            Icons.Outlined.PhotoCamera to "Camera Scan & NFC",
+            Icons.Outlined.NotificationsOff to "Reminders & Alerts",
+            Icons.Outlined.WifiOff to "External Sync",
         )
     }
 
@@ -1133,7 +1133,7 @@ private fun CompleteDataLockdownDialog(
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp),
+                .padding(horizontal = 24.dp),
             shape = RoundedCornerShape(28.dp),
             color = cs.surfaceContainerLow,
             tonalElevation = if (isDark) 6.dp else 2.dp,
@@ -1146,25 +1146,13 @@ private fun CompleteDataLockdownDialog(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .drawBehind {
-                        drawCircle(
-                            brush = Brush.radialGradient(
-                                colors = listOf(cs.primary.copy(alpha = if (isDark) 0.16f else 0.10f), Color.Transparent),
-                                center = Offset(size.width * 0.5f, 0f),
-                                radius = size.width * 0.85f,
-                            ),
-                            center = Offset(size.width * 0.5f, 0f),
-                            radius = size.width * 0.85f,
-                        )
-                    }
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 22.dp, vertical = 22.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                // Shield Badge
                 Box(
                     modifier = Modifier
-                        .size(60.dp)
+                        .size(52.dp)
                         .clip(CircleShape)
                         .background(cs.primary.copy(alpha = if (isDark) 0.18f else 0.12f))
                         .border(1.dp, cs.primary.copy(alpha = 0.35f), CircleShape),
@@ -1174,45 +1162,21 @@ private fun CompleteDataLockdownDialog(
                         imageVector = Icons.Outlined.Shield,
                         contentDescription = null,
                         tint = cs.primary,
-                        modifier = Modifier.size(30.dp),
+                        modifier = Modifier.size(26.dp),
                     )
                 }
 
                 Spacer(Modifier.height(14.dp))
 
-                Surface(
-                    shape = CircleShape,
-                    color = cs.primaryContainer.copy(alpha = if (isDark) 0.6f else 0.85f),
-                ) {
-                    Text(
-                        text = "MAXIMUM VAULT ISOLATION",
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                        color = cs.onPrimaryContainer,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
-                    )
-                }
-
-                Spacer(Modifier.height(10.dp))
-
                 Text(
-                    text = "Turn on Complete Data Lockdown?",
+                    text = "Complete Data Lockdown?",
                     style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
                     color = cs.onSurface,
                     textAlign = TextAlign.Center,
                 )
 
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(16.dp))
 
-                Text(
-                    text = "The following features will be blocked until you turn Lockdown off with your screen lock:",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = cs.onSurfaceVariant,
-                    textAlign = TextAlign.Center,
-                )
-
-                Spacer(Modifier.height(14.dp))
-
-                // Blocked items list
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(18.dp),
@@ -1223,48 +1187,28 @@ private fun CompleteDataLockdownDialog(
                     ),
                 ) {
                     Column(
-                        modifier = Modifier.padding(vertical = 8.dp, horizontal = 12.dp),
+                        modifier = Modifier.padding(vertical = 8.dp, horizontal = 14.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        blockedItems.forEachIndexed { idx, (icon, title, desc) ->
+                        lockdownItems.forEachIndexed { idx, (icon, title) ->
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(32.dp)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(cs.primary.copy(alpha = if (isDark) 0.16f else 0.10f)),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Icon(
-                                        imageVector = icon,
-                                        contentDescription = null,
-                                        tint = cs.primary,
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                }
+                                Icon(
+                                    imageVector = icon,
+                                    contentDescription = null,
+                                    tint = cs.primary,
+                                    modifier = Modifier.size(18.dp),
+                                )
                                 Spacer(Modifier.width(12.dp))
-                                Column(Modifier.weight(1f)) {
-                                    Text(
-                                        text = title,
-                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                                        color = cs.onSurface,
-                                    )
-                                    Text(
-                                        text = desc,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = cs.onSurfaceVariant,
-                                    )
-                                }
                                 Text(
-                                    text = "Blocked",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                    color = cs.primary,
+                                    text = title,
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                    color = cs.onSurface,
                                 )
                             }
-                            if (idx < blockedItems.lastIndex) {
+                            if (idx < lockdownItems.lastIndex) {
                                 RowDivider(inset = false)
                             }
                         }
@@ -1289,12 +1233,12 @@ private fun CompleteDataLockdownDialog(
                     Button(
                         onClick = onConfirm,
                         modifier = Modifier
-                            .weight(1.25f)
+                            .weight(1f)
                             .heightIn(min = 48.dp),
                         shape = CircleShape,
                     ) {
                         Text(
-                            "Enable Lockdown",
+                            "Enable",
                             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
                             maxLines = 1,
                         )

@@ -351,6 +351,8 @@ class Ledger(private val dao: LedgerDao, private val onCardChanged: suspend (Lon
     suspend fun latestStatementEpochDayFor(cardId: Long): Long? = dao.latestStatementEpochDay(cardId)
     suspend fun latestStatementForCard(cardId: Long): Statement? = dao.latestStatementForCard(cardId)
     suspend fun logEntry(key: String) = dao.logEntry(key)
+    suspend fun lockedLogEntries(): List<ImportLog> = dao.lockedLogs()
+    suspend fun importLogOnce(): List<ImportLog> = dao.importLogList()
     suspend fun statementSenders(): List<String> = dao.statementSenders().map { it.trim().lowercase() }.distinct()
     suspend fun dismiss(key: String) { dao.dismissLog(key); dao.dropPdf(key) }
 
@@ -381,35 +383,37 @@ class Ledger(private val dao: LedgerDao, private val onCardChanged: suspend (Lon
         )
     }
 
-    /** Remembers a password that unlocked a statement, verifying unlock state so locked profiles are never overwritten. */
+    /**
+     * Remembers a statement password strictly tagged to a specific [card] (never to an email
+     * subject or PDF filename), replacing any older password previously saved for that card so
+     * future monthly statements reuse the card's single current password.
+     */
     suspend fun rememberPassword(pw: String, card: Card? = null, requireAuth: Boolean? = null, customLabel: String = "") {
-        if (pw.isBlank()) return
+        val cleanPw = pw.trim()
+        if (cleanPw.isBlank() || card == null) return
         val m = profileSourceOnce()
-        val p = profileOrThrow(m) 
-        val label = card?.let { "${it.nickname} · •• ${it.last4}" } ?: customLabel
-        val updatedCardPws = p.cardPasswords.toMutableList()
-        val existingIdx = updatedCardPws.indexOfFirst {
-            it.password == pw && (card == null || it.cardId == null || it.cardId == card.id)
+        val p = profileOrThrow(m)
+        val label = "${card.nickname} · •• ${card.last4}"
+        val prevForCard = p.cardPasswords.firstOrNull { it.cardId == card.id }
+        val kept = p.cardPasswords.filterNot {
+            it.cardId == card.id || (it.cardId == null && it.password == cleanPw)
         }
-        var changed = false
-        if (existingIdx >= 0) {
-            val prev = updatedCardPws[existingIdx]
-            if (card != null && (prev.cardId != card.id || prev.cardLabel != label)) {
-                updatedCardPws[existingIdx] = prev.copy(cardId = card.id, cardLabel = label)
-                changed = true
-            }
-        } else {
-            updatedCardPws += com.devanandsb.ccmanager.ingest.RememberedPdfPassword(
-                password = pw,
-                cardId = card?.id,
+        val updatedCardPws = listOf(
+            com.devanandsb.ccmanager.ingest.RememberedPdfPassword(
+                password = cleanPw,
+                cardId = card.id,
                 cardLabel = label,
-            )
-            changed = true
-        }
-        val cleanedTemplates = if (card != null) p.templates.filterNot { it == pw } else p.templates
+            ),
+        ) + kept
+        val cleanedTemplates = p.templates.filterNot { it == cleanPw }
         val targetAuth = requireAuth ?: ProfileCrypt.isAuthProtected(m?.profileEnc)
         val needsAuthUpdate = m?.profileEnc != null && targetAuth != ProfileCrypt.isAuthProtected(m.profileEnc)
-        if (changed || cleanedTemplates.size != p.templates.size || needsAuthUpdate) {
+        val changed = prevForCard == null ||
+            prevForCard.password != cleanPw ||
+            prevForCard.cardLabel != label ||
+            kept.size != p.cardPasswords.size - 1 ||
+            cleanedTemplates.size != p.templates.size
+        if (changed || needsAuthUpdate) {
             saveProfile(p.copy(templates = cleanedTemplates, cardPasswords = updatedCardPws), requireAuth = targetAuth)
         }
     }

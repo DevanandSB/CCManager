@@ -132,6 +132,7 @@ object Notifications {
     }
 
     fun showStatement(context: Context, card: Card, s: Statement) {
+        cancelMissingStatement(context, card.id)
         if (isDataLockdownActive(context)) return
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -504,6 +505,10 @@ object Notifications {
             .build()
         NotificationManagerCompat.from(context).notify(notifId, n)
         return true
+    }
+
+    fun cancelMissingStatement(context: Context, cardId: Long) {
+        NotificationManagerCompat.from(context).cancel(missingStatementNotificationId(cardId))
     }
 
     fun cancel(context: Context, cardId: Long) {

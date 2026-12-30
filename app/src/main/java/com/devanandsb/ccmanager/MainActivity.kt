@@ -48,7 +48,10 @@ import com.devanandsb.ccmanager.statementparser.presentation.StatementParserScre
 import com.devanandsb.ccmanager.ui.Appearance
 import com.devanandsb.ccmanager.ui.ArchivedScreen
 import com.devanandsb.ccmanager.ui.BillRemindersScreen
+import com.devanandsb.ccmanager.ui.CardSavingController
+import com.devanandsb.ccmanager.ui.CardSavingOverlay
 import com.devanandsb.ccmanager.ui.ConfirmDialog
+import com.devanandsb.ccmanager.ui.LocalCardSaving
 import com.devanandsb.ccmanager.ui.MailScreen
 import com.devanandsb.ccmanager.ui.PasswordsScreen
 import com.devanandsb.ccmanager.ui.StatementScreen
@@ -301,7 +304,9 @@ class MainActivity : FragmentActivity() {
                 var pendingImportError by androidx.compose.runtime.remember { mutableStateOf<String?>(null) }
                 var pendingImportErrorVersion by androidx.compose.runtime.remember { androidx.compose.runtime.mutableIntStateOf(0) }
                 var unlockRetryError by androidx.compose.runtime.remember { mutableStateOf<String?>(null) }
-                val statementLoading = androidx.compose.runtime.remember { StatementLoadingController() }
+                // Use Activity scope so the completion fade-out timer survives navigating from Mail/Unlock to Statement.
+                val statementLoading = androidx.compose.runtime.remember(scope) { StatementLoadingController(scope) }
+                val cardSaving = androidx.compose.runtime.remember(scope) { CardSavingController(scope) }
 
                 val uploadUnlockBaseRoute = "upload_unlock/{key}?cardId={cardId}&unmatched={unmatched}&prefillOnly={prefillOnly}&expectedIssuer={expectedIssuer}&expectedLast4={expectedLast4}"
                 val navigateToUnlock: (String, Long?, Boolean, Boolean, String?, String?) -> Unit = { key, cid, needPick, prefillOnly, expIssuer, expLast4 ->
@@ -398,6 +403,7 @@ class MainActivity : FragmentActivity() {
                     LocalOwnerName provides ownerState.name,
                     LocalPersonalizeOwner provides { personalizeOwnerSheet = true },
                     LocalStatementLoading provides statementLoading,
+                    LocalCardSaving provides cardSaving,
                     LocalAllowScreenshots provides allowScreenshots,
                 ) {
                 val importPdfForCard = rememberPdfImporterForCard(onOutcome = onImported)
@@ -684,7 +690,22 @@ class MainActivity : FragmentActivity() {
                                         pendingImportKeyAfterAdd = null
                                         scope.launch { StatementSync.discardPending(this@MainActivity, activePendingKey) }
                                     }
-                                    nav.popBackStack()
+                                    if (nav.currentBackStackEntry?.destination?.route?.startsWith("edit") == true) {
+                                        if (nav.previousBackStackEntry != null) {
+                                            nav.popBackStack()
+                                        } else {
+                                            nav.navigate("home") { popUpTo(0) { inclusive = true } }
+                                        }
+                                    }
+                                },
+                                onSavedHome = {
+                                    if (activePendingKey != null) {
+                                        pendingCardPrefill = null
+                                        pendingImportKeyAfterAdd = null
+                                    }
+                                    if (!nav.popBackStack("home", inclusive = false)) {
+                                        nav.navigate("home") { popUpTo(0) { inclusive = true } }
+                                    }
                                 },
                                 startWith = entry.arguments?.getString("start"),
                                 prefill = activePrefill,
@@ -694,7 +715,9 @@ class MainActivity : FragmentActivity() {
                                 onCardSaved = if (activePendingKey != null) { savedId ->
                                     pendingCardPrefill = null
                                     pendingImportKeyAfterAdd = null
-                                    nav.popBackStack()
+                                    if (!nav.popBackStack("home", inclusive = false)) {
+                                        nav.navigate("home") { popUpTo(0) { inclusive = true } }
+                                    }
                                     var saveImportJob: kotlinx.coroutines.Job? = null
                                     saveImportJob = scope.launch {
                                         statementLoading.begin(scope, "statement.pdf", onCancel = { saveImportJob?.cancel() })
@@ -721,7 +744,9 @@ class MainActivity : FragmentActivity() {
                                         pendingImportKeyAfterAdd = null
                                         scope.launch { StatementSync.discardPending(this@MainActivity, activePendingKey) }
                                     }
-                                    nav.popBackStack()
+                                    if (nav.previousBackStackEntry != null) {
+                                        nav.popBackStack()
+                                    }
                                     nav.navigate("card/$id") { launchSingleTop = true }
                                 },
                                 onImportRequest = { cid, expIssuer, expLast4 ->
@@ -812,6 +837,13 @@ class MainActivity : FragmentActivity() {
                         completed = statementLoading.completed,
                         fileName = statementLoading.fileName,
                         onCancel = { statementLoading.cancel() },
+                        onAutoDismiss = { statementLoading.dismissIfCompleted() },
+                    )
+                    CardSavingOverlay(
+                        visible = cardSaving.visible,
+                        cardName = cardSaving.cardName,
+                        last4 = cardSaving.last4,
+                        securityBadgeLabel = securityProfile.badgeLabel,
                     )
                     if (locked) {
                         // Added after every other Back handler, so it wins: Back never pops the screens behind the lock.

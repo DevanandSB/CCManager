@@ -167,6 +167,7 @@ fun EditScreen(
     repo: Repo,
     defaultLeads: String,
     onDone: () -> Unit,
+    onSavedHome: () -> Unit = onDone,
     startWith: String? = null,
     prefill: StatementSync.CardPrefillData? = null,
     prefillVersion: Int = 0,
@@ -180,6 +181,7 @@ fun EditScreen(
     val context = LocalContext.current
     val appContext = context.applicationContext
     val resolvedPrefs = prefs ?: remember(appContext) { (appContext as? CardsApp)?.prefs }
+    val cardSaving = LocalCardSaving.current
     val scope = rememberCoroutineScope()
     val scroll = rememberScrollState()
     val isNew = cardId == 0L
@@ -282,7 +284,6 @@ fun EditScreen(
 
     var started by rememberSaveable { mutableStateOf(false) }
     var invalidCardError by rememberSaveable { mutableStateOf<String?>(null) }
-    var autoFillNote by rememberSaveable { mutableStateOf<String?>(null) }
     var consumedPrefillVersion by rememberSaveable {
         mutableIntStateOf(
             if (activePrefill != null && !((activePrefill.limitPaise ?: 0L) > 0L && (limit.isBlank() || (Money.parse(limit) ?: 0L) == 0L))) {
@@ -299,7 +300,6 @@ fun EditScreen(
     LaunchedEffect(importErrorVersion, importError) {
         if (importError != null && importErrorVersion != consumedImportErrorVersion) {
             consumedImportErrorVersion = importErrorVersion
-            autoFillNote = null
             error = importError
         }
     }
@@ -425,18 +425,6 @@ fun EditScreen(
             billingSet = true
         }
         errors = errors - "issuer" - "last4" - "number" - "network" - "statementDay" - "dueOffset" - "limit" - "pendingAmount"
-        val summary = when {
-            filledParts.isNotEmpty() && keptFields.isNotEmpty() ->
-                "Auto-filled: ${filledParts.joinToString(" · ")} (kept your existing entries)"
-            filledParts.isNotEmpty() ->
-                "Auto-filled: ${filledParts.joinToString(" · ")}"
-            keptFields.isNotEmpty() ->
-                "Statement matched — kept your existing entries."
-            else ->
-                "Statement read successfully."
-        }
-        autoFillNote = summary
-        android.widget.Toast.makeText(context, summary, android.widget.Toast.LENGTH_LONG).show()
     }
 
     fun handleIncomingPrefill(
@@ -483,7 +471,6 @@ fun EditScreen(
                 userIssuer,
                 userLast4?.let { "•• $it" },
             ).joinToString(" ").ifBlank { "this card" }
-            autoFillNote = null
             error = "This statement doesn't belong to this card. Statement shows $detectedDesc, expected $currentDesc."
             if (!pendingKey.isNullOrBlank()) {
                 scope.launch { StatementSync.discardPending(context, pendingKey) }
@@ -670,6 +657,39 @@ fun EditScreen(
     }
     val isAmex = network.equals("Amex", ignoreCase = true) || network.equals("American Express", ignoreCase = true)
     val reqLen = if (isAmex) 15 else 16
+    var existingCardError by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(digits, issuer, network, networkManual, manualLast4Mode, isNew, reqLen) {
+        if (!isNew || manualLast4Mode || digits.length < reqLen) {
+            existingCardError = null
+            return@LaunchedEffect
+        }
+        val probe = Card(
+            id = 0L,
+            nickname = "",
+            issuer = issuer,
+            network = network,
+            last4 = digits.takeLast(4),
+            limitPaise = 0L,
+            outstandingPaise = 0L,
+            statementDay = 1,
+            dueOffsetDays = 20,
+            color = Issuers.byName(issuer).color,
+        )
+        val networkKnown = networkManual || CardNumbers.detectNetwork(digits) != null
+        val found = withContext(Dispatchers.IO) {
+            findDuplicate(
+                repo = repo,
+                card = probe,
+                full = digits,
+                networkKnown = networkKnown,
+                secureDevice = Auth.deviceSecure(appContext),
+            )
+        }
+        existingCardError = found?.let { d ->
+            if (d.archivedAt != null) "This card already exists in Archived cards (${d.nickname})"
+            else "This card already exists (${d.nickname})"
+        }
+    }
     val numberWarning = when {
         manualLast4Mode || digits.isEmpty() -> null
         digits.length >= reqLen && !CardNumbers.luhnValid(digits) -> "Doesn't look like a valid card number"
@@ -679,13 +699,14 @@ fun EditScreen(
     var duplicate by remember { mutableStateOf<PendingSave?>(null) }
     var savedPostSpendP by remember { mutableLongStateOf(0L) }
 
+    // Runs database & vault writes on IO; returns savedId so navigation/UI callbacks always run on Main.
     suspend fun commit(
         card: Card,
         draft: SecretDraft,
         manualLast4Only: Boolean,
         requireAuth: Boolean,
         clearSecrets: Boolean = false,
-    ) {
+    ): Long {
         val savedId = repo.saveWithCardId(card, clearSecrets = clearSecrets) { resolvedId ->
             if (draft.isEmpty || manualLast4Only) null
             else Vault.encrypt(resolvedId, draft, requireAuth = requireAuth)
@@ -700,10 +721,15 @@ fun EditScreen(
             p.customReminderCardIds = current
         }
         setPostSpendPaise(appContext, savedId, savedPostSpendP)
+        return savedId
+    }
+
+    fun finishSave(savedId: Long) {
         number = ""
         expiry = ""
         cvv = ""
-        if (onCardSaved != null) onCardSaved(savedId) else onDone()
+        cardSaving?.dismissAfter(scope)
+        if (onCardSaved != null) onCardSaved(savedId) else onSavedHome()
     }
 
     fun validateExpiry(expiryStr: String, isSaveCheck: Boolean = false): String? {
@@ -848,19 +874,25 @@ fun EditScreen(
                             } else null
                         }
                         if (found == null) {
-                            withContext(Dispatchers.IO) {
+                            cardSaving?.show(card.nickname, card.last4)
+                            val savedId = withContext(Dispatchers.IO) {
                                 commit(card, draft, manualLast4Mode, requireAuth = true, clearSecrets = shouldClearSecrets)
                             }
-                            emptyList()
+                            cardSaving?.awaitMinimumDisplay()
+                            null to savedId
                         } else {
-                            listOf(found)
+                            found to null
                         }
                     }
                     if (check == null) {
+                        cardSaving?.hide()
                         error = "Verify your lock screen to save card details securely."
                         scroll.animateScrollTo(0)
-                    } else if (check.isNotEmpty()) {
-                        duplicate = PendingSave(card, draft, manualLast4Mode, requireAuth = true, shouldClearSecrets, check.first())
+                    } else if (check.first != null) {
+                        cardSaving?.hide()
+                        duplicate = PendingSave(card, draft, manualLast4Mode, requireAuth = true, shouldClearSecrets, check.first!!)
+                    } else if (check.second != null) {
+                        finishSave(check.second!!)
                     }
                 } else {
                     val dup = withContext(Dispatchers.IO) {
@@ -872,14 +904,19 @@ fun EditScreen(
                     if (dup != null) {
                         duplicate = PendingSave(card, draft, manualLast4Mode, requireAuth = secureDevice, shouldClearSecrets, dup)
                     } else {
-                        withContext(Dispatchers.IO) {
+                        cardSaving?.show(card.nickname, card.last4)
+                        val savedId = withContext(Dispatchers.IO) {
                             commit(card, draft, manualLast4Mode, requireAuth = secureDevice, clearSecrets = shouldClearSecrets)
                         }
+                        cardSaving?.awaitMinimumDisplay()
+                        finishSave(savedId)
                     }
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
+                cardSaving?.hide()
                 throw e
             } catch (e: Exception) {
+                cardSaving?.hide()
                 error = if (e is Vault.KeyLost) e.message
                 else "Couldn't save your card details right now. Nothing was saved."
                 scroll.animateScrollTo(0)
@@ -974,24 +1011,34 @@ fun EditScreen(
                             try {
                                 val needsAuth = !p.draft.isEmpty && !p.manualLast4Only && p.requireAuth && activity != null
                                 if (needsAuth) {
-                                    val committed = Auth.withVault(activity, "Save card details") {
-                                        withContext(Dispatchers.IO) {
+                                    val savedId = Auth.withVault(activity, "Save card details") {
+                                        cardSaving?.show(p.card.nickname, p.card.last4)
+                                        val id = withContext(Dispatchers.IO) {
                                             commit(p.card, p.draft, p.manualLast4Only, p.requireAuth, p.clearSecrets)
                                         }
-                                        true
+                                        cardSaving?.awaitMinimumDisplay()
+                                        id
                                     }
-                                    if (committed == null) {
+                                    if (savedId == null) {
+                                        cardSaving?.hide()
                                         error = "Verify your lock screen to save card details securely."
                                         scroll.animateScrollTo(0)
+                                    } else {
+                                        finishSave(savedId)
                                     }
                                 } else {
-                                    withContext(Dispatchers.IO) {
+                                    cardSaving?.show(p.card.nickname, p.card.last4)
+                                    val savedId = withContext(Dispatchers.IO) {
                                         commit(p.card, p.draft, p.manualLast4Only, p.requireAuth, p.clearSecrets)
                                     }
+                                    cardSaving?.awaitMinimumDisplay()
+                                    finishSave(savedId)
                                 }
                             } catch (e: kotlinx.coroutines.CancellationException) {
+                                cardSaving?.hide()
                                 throw e
                             } catch (e: Exception) {
+                                cardSaving?.hide()
                                 error = if (e is Vault.KeyLost) e.message else "Couldn't save the card. Please try again."
                                 scroll.animateScrollTo(0)
                             } finally {
@@ -1153,21 +1200,6 @@ fun EditScreen(
                     .padding(top = 14.dp, bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                autoFillNote?.let { note ->
-                    Surface(
-                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
-                        shape = MaterialTheme.shapes.medium,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(
-                            note,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.padding(12.dp),
-                        )
-                    }
-                }
-
                 // Card Preview + 3-Shortcut Dock
                 Surface(
                     shape = RoundedCornerShape(20.dp),
@@ -1331,8 +1363,8 @@ fun EditScreen(
                                         shape = MaterialTheme.shapes.small,
                                         colors = fieldColors,
                                         textStyle = MonoMedium,
-                                        isError = errors["number"] != null || numberWarning != null,
-                                        supportingText = (errors["number"] ?: numberWarning)?.let { { Text(it) } },
+                                        isError = errors["number"] != null || existingCardError != null || numberWarning != null,
+                                        supportingText = (errors["number"] ?: existingCardError ?: numberWarning)?.let { { Text(it) } },
                                         inputTransformation = remember(maxNumDigits) { digitsOnlyInputTransformation(maxNumDigits) },
                                         outputTransformation = remember(isAmex) { cardNumberOutputTransformation(isAmex) },
                                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, autoCorrectEnabled = false, imeAction = ImeAction.Next),
@@ -1517,7 +1549,6 @@ fun EditScreen(
                                     prefillOnly = isNew,
                                     onOutcome = { outcome, _, _, _ ->
                                         if (outcome.code in setOf("statement_mismatch", "not_statement_bank_doc", "not_valid_statement")) {
-                                            autoFillNote = null
                                             error = outcome.message
                                         } else if (outcome.code == "prefill_ready" && outcome.prefill != null) {
                                             handleIncomingPrefill(
@@ -1559,7 +1590,6 @@ fun EditScreen(
                                                 }
                                             }
                                             errors = newErrors
-                                            autoFillNote = null
                                             error = when {
                                                 expIssuer == null && expLast4 == null ->
                                                     "Select the bank name and enter the card number (or last 4 digits) to validate the statement PDF."
@@ -1611,21 +1641,6 @@ fun EditScreen(
                                                 modifier = Modifier.weight(1f),
                                             )
                                         }
-                                    }
-                                }
-
-                                autoFillNote?.takeIf { error == null }?.let { note ->
-                                    Surface(
-                                        color = VaultStatus.goodContainer,
-                                        shape = MaterialTheme.shapes.small,
-                                        modifier = Modifier.fillMaxWidth(),
-                                    ) {
-                                        Text(
-                                            note,
-                                            color = VaultStatus.onGoodContainer,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-                                        )
                                     }
                                 }
 

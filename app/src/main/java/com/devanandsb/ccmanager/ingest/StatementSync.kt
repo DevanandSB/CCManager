@@ -85,9 +85,24 @@ object StatementSync {
             "Connection blocked by security or offline settings."
         } catch (e: Exception) {
             if (MailSyncBackend.isAuthFailure(e)) {
-                "Sign-in failed. Gmail needs an app password, not your normal password."
+                "Sign-in failed. Check your email and app password."
             } else {
-                "Couldn't connect. Check your email, app password, and internet connection."
+                "Couldn't connect. Check your email, server, app password, and internet connection."
+            }
+        }
+    }
+
+    /** Verifies an active read-only Gmail OAuth connection. */
+    suspend fun testGmailOAuth(context: Context, user: String): String = withContext(Dispatchers.IO) {
+        try {
+            "Connected. Searching “${GmailOAuthBackend.test(context, user)}”."
+        } catch (_: SecurityException) {
+            "Connection blocked by security or offline settings."
+        } catch (e: Exception) {
+            if (GmailOAuthBackend.isAuthFailure(e)) {
+                "Permission needed. Tap Reconnect."
+            } else {
+                "Couldn't connect. Check your internet connection."
             }
         }
     }
@@ -135,9 +150,13 @@ object StatementSync {
         val batchLatestByCard = HashMap<Long, Pair<Card, Statement>>()
 
         accounts.forEachIndexed { index, src ->
-            val password = MailCrypt.dec(src.passwordEnc)
-            if (password == null || src.user.isBlank()) {
-                ledger.recordSync(src.id, "Email or app password missing.")
+            val isGmailOAuth = GmailOAuthBackend.isOAuthHost(src.host)
+            val password = if (isGmailOAuth) null else MailCrypt.dec(src.passwordEnc)
+            if (src.user.isBlank() || (!isGmailOAuth && password == null)) {
+                ledger.recordSync(
+                    src.id,
+                    if (isGmailOAuth) "Gmail address missing. Reconnect Gmail." else "Email or app password missing.",
+                )
                 authFailures++
                 return@forEachIndexed
             }
@@ -160,38 +179,53 @@ object StatementSync {
             var acctSkipped = 0
             var acctProblems = 0
 
+            val handleEach: suspend (Int, Int, MailPdf, String?) -> Unit = { i, total, mail, failure ->
+                _state.value = SyncState(true, "${prefix}Reading statement ${i + 1} of $total…")
+                val res = if (failure != null) {
+                    logError(ledger, mail, failure) to null
+                } else {
+                    processSafelyWithStatement(context, ledger, walletCards, profile, mail)
+                }
+                res.second?.let { (card, stmt) ->
+                    val prev = batchLatestByCard[card.id]?.second
+                    if (prev == null || stmt.statementEpochDay >= prev.statementEpochDay) {
+                        batchLatestByCard[card.id] = card to stmt
+                    }
+                }
+                when (res.first) {
+                    "imported" -> acctImported++
+                    "needs_review" -> acctReview++
+                    "locked" -> acctLocked++
+                    "not_in_wallet", "card_not_in_app" -> acctSkipped++
+                    "duplicate" -> {}
+                    else -> acctProblems++
+                }
+            }
+
             try {
-                val found = MailSyncBackend.fetchStatements(
-                    context = context,
-                    host = src.host,
-                    port = src.port,
-                    user = src.user,
-                    password = password,
-                    since = since,
-                    exact = exact,
-                    domains = domains,
-                    skip = { key -> ledger.alreadySeen(key) },
-                ) { i, total, mail, failure ->
-                    _state.value = SyncState(true, "${prefix}Reading statement ${i + 1} of $total…")
-                    val res = if (failure != null) {
-                        logError(ledger, mail, failure) to null
-                    } else {
-                        processSafelyWithStatement(context, ledger, walletCards, profile, mail)
-                    }
-                    res.second?.let { (card, stmt) ->
-                        val prev = batchLatestByCard[card.id]?.second
-                        if (prev == null || stmt.statementEpochDay >= prev.statementEpochDay) {
-                            batchLatestByCard[card.id] = card to stmt
-                        }
-                    }
-                    when (res.first) {
-                        "imported" -> acctImported++
-                        "needs_review" -> acctReview++
-                        "locked" -> acctLocked++
-                        "not_in_wallet", "card_not_in_app" -> acctSkipped++
-                        "duplicate" -> {}
-                        else -> acctProblems++
-                    }
+                val found = if (isGmailOAuth) {
+                    GmailOAuthBackend.fetchStatements(
+                        context = context,
+                        user = src.user,
+                        since = since,
+                        exact = exact,
+                        domains = domains,
+                        skip = { key -> ledger.alreadySeen(key) },
+                        each = handleEach,
+                    )
+                } else {
+                    MailSyncBackend.fetchStatements(
+                        context = context,
+                        host = src.host,
+                        port = src.port,
+                        user = src.user,
+                        password = password!!,
+                        since = since,
+                        exact = exact,
+                        domains = domains,
+                        skip = { key -> ledger.alreadySeen(key) },
+                        each = handleEach,
+                    )
                 }
                 foundTotal += found
                 imported += acctImported
@@ -204,7 +238,10 @@ object StatementSync {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (MailSyncBackend.isAuthFailure(e)) {
+                if (isGmailOAuth && GmailOAuthBackend.isAuthFailure(e)) {
+                    authFailures++
+                    ledger.recordSync(src.id, "Gmail permission expired. Tap Reconnect Gmail.")
+                } else if (MailSyncBackend.isAuthFailure(e)) {
                     authFailures++
                     ledger.recordSync(src.id, "Sign-in failed. Check email and app password.")
                 } else {
@@ -324,32 +361,11 @@ object StatementSync {
             val mail = MailPdf(e.key, e.msgId, e.subject, e.sender, e.receivedAt, pdf.fileName, pdf.bytes)
             val preferredCard = cardId?.let { id -> cards.firstOrNull { it.id == id } }
             val pw = password?.trim()?.takeIf { it.isNotEmpty() }
-            var savedImmediately = false
-            var existedBefore = false
+            val effectivePw = pw ?: sessionPasswords[key]
+            val shouldSavePw = if (pw != null) remember else (sessionSavePassword[key] == true)
             if (pw != null) {
                 sessionPasswords[key] = pw
                 sessionSavePassword[key] = remember
-                if (remember) {
-                    existedBefore = runCatching { ledger.hasRememberedPassword(pw) }.getOrDefault(false)
-                    try {
-                        val immediateLabel = preferredCard?.let { "${it.nickname} · •• ${it.last4}" }
-                            ?: listOfNotNull(
-                                expectedIssuer?.takeIf { it.isNotBlank() && it != "Other" },
-                                expectedLast4?.takeIf { it.length == 4 }?.let { "•• $it" },
-                            ).joinToString(" ").ifBlank { e.subject.ifBlank { pdf.fileName } }
-                        ledger.rememberPassword(
-                            pw = pw,
-                            card = preferredCard,
-                            requireAuth = false,
-                            customLabel = immediateLabel,
-                        )
-                        savedImmediately = true
-                    } catch (ce: CancellationException) {
-                        throw ce
-                    } catch (_: Throwable) {
-                        // Do not fail or prompt authentication during statement import if a legacy profile key is locked.
-                    }
-                }
             }
             val mailSrc = ledger.profileSourceOnce()
             val profBlocked = ledger.profileRequiresAuth(mailSrc) && runCatching { ledger.profileOrThrow(mailSrc) }.isFailure
@@ -360,7 +376,7 @@ object StatementSync {
                 cards = cards,
                 profile = prof,
                 mail = mail,
-                extraPasswords = listOfNotNull(pw ?: sessionPasswords[key]),
+                extraPasswords = listOfNotNull(effectivePw),
                 forceCard = null,
                 preferredCard = preferredCard,
                 allowOldStatement = allowOldStatement,
@@ -370,20 +386,15 @@ object StatementSync {
                 expectedIssuer = expectedIssuer ?: preferredCard?.issuer,
                 expectedLast4 = expectedLast4 ?: preferredCard?.last4,
             )
-            val acceptedForCard = r.card != null && r.outcome.code in setOf("imported", "needs_review", "duplicate", "confirm_old_statement")
-            if (pw != null && remember && r.outcome.code == "locked" && savedImmediately && !existedBefore) {
-                // Roll back wrong password so future imports aren't slowed by typos.
-                try {
-                    ledger.forgetRememberedPassword(pw, cardId = preferredCard?.id)
-                } catch (ce: CancellationException) {
-                    throw ce
-                } catch (_: Exception) {
-                }
+            val resolvedCard = r.card ?: r.outcome.matchedCardId?.let { id -> cards.firstOrNull { it.id == id } }
+            val acceptedForCard = resolvedCard != null && r.outcome.code in setOf("imported", "needs_review", "duplicate", "confirm_old_statement")
+            if (effectivePw != null && shouldSavePw && r.outcome.code == "locked") {
                 sessionPasswords.remove(key)
                 sessionSavePassword.remove(key)
-            } else if (pw != null && remember && acceptedForCard) {
+            } else if (effectivePw != null && shouldSavePw && acceptedForCard) {
+                // Only save the password once we know the exact card it belongs to (never tag to a statement).
                 try {
-                    ledger.rememberPassword(pw, card = r.card, requireAuth = false)
+                    ledger.rememberPassword(effectivePw, card = resolvedCard, requireAuth = false)
                 } catch (ce: CancellationException) {
                     throw ce
                 } catch (_: Throwable) {
@@ -392,27 +403,7 @@ object StatementSync {
                 if (r.outcome.code != "confirm_old_statement") {
                     sessionSavePassword.remove(key)
                 }
-            } else if (pw != null && remember && r.outcome.code == "prefill_ready" && !savedImmediately) {
-                try {
-                    val label = listOfNotNull(
-                        r.outcome.detectedIssuer?.takeIf { it.isNotBlank() && it != "Other" },
-                        r.outcome.detectedLast4?.takeIf { it.length == 4 }?.let { "•• $it" },
-                    ).joinToString(" ").ifBlank { e.subject.ifBlank { pdf.fileName } }
-                    ledger.rememberPassword(pw, card = null, requireAuth = false, customLabel = label)
-                } catch (ce: CancellationException) {
-                    throw ce
-                } catch (_: Throwable) {
-                    // Ignore legacy locked profile key.
-                }
             } else if (r.outcome.code in setOf("statement_mismatch", "not_statement_bank_doc", "not_valid_statement")) {
-                if (savedImmediately && !existedBefore && pw != null) {
-                    try {
-                        ledger.forgetRememberedPassword(pw, cardId = preferredCard?.id)
-                    } catch (ce: CancellationException) {
-                        throw ce
-                    } catch (_: Exception) {
-                    }
-                }
                 sessionPasswords.remove(key)
                 sessionSavePassword.remove(key)
             }
@@ -467,10 +458,11 @@ object StatementSync {
                 interactive = true,
                 notifyImmediately = true,
             )
-            val acceptedForCard = r.card != null && r.outcome.code in setOf("imported", "needs_review", "duplicate", "confirm_old_statement")
+            val resolvedCard = r.card ?: r.outcome.matchedCardId?.let { id -> cards.firstOrNull { it.id == id } }
+            val acceptedForCard = resolvedCard != null && r.outcome.code in setOf("imported", "needs_review", "duplicate", "confirm_old_statement")
             if (acceptedForCard && savedPw != null && shouldSavePw) {
                 try {
-                    ledger.rememberPassword(savedPw, card = r.card, requireAuth = false)
+                    ledger.rememberPassword(savedPw, card = resolvedCard, requireAuth = false)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Throwable) {
@@ -493,6 +485,97 @@ object StatementSync {
         sessionSavePassword.remove(key)
         if (key.isNotBlank()) {
             CardsApp.from(context).repo.ledger.dropPdf(key)
+        }
+    }
+
+    data class RetryLockedResult(
+        val unlocked: Int,
+        val remaining: Int,
+    )
+
+    /**
+     * Re-tries every mail/shared statement currently waiting with outcome == "locked" using the
+     * latest saved PDF password profile. Safe to call after adding, editing, or linking a password
+     * in the PDF Passwords screen.
+     */
+    suspend fun retryLockedStatements(context: Context): RetryLockedResult = mutex.withLock {
+        withContext(Dispatchers.IO) {
+            val app = CardsApp.from(context)
+            val ledger = app.repo.ledger
+            val lockedEntries = ledger.lockedLogEntries()
+            if (lockedEntries.isEmpty()) return@withContext RetryLockedResult(unlocked = 0, remaining = 0)
+            val cards = app.repo.activeCards().filter { it.isCredit }
+            if (cards.isEmpty()) return@withContext RetryLockedResult(unlocked = 0, remaining = lockedEntries.size)
+
+            Pdf.init(context)
+            ledger.ensureSeeded()
+            val profileSrc = ledger.profileSourceOnce()
+            val profBlocked = ledger.profileRequiresAuth(profileSrc) && runCatching { ledger.profileOrThrow(profileSrc) }.isFailure
+            val profile = if (profBlocked) PdfProfile() else ledger.profile(profileSrc)
+
+            var unlocked = 0
+            var remaining = 0
+            val unlockedLatest = HashMap<Long, Pair<Card, Statement>>()
+            for (entry in lockedEntries) {
+                val pdf = ledger.pendingPdf(entry.key) ?: continue
+                val mail = MailPdf(
+                    key = entry.key,
+                    msgId = entry.msgId,
+                    subject = entry.subject,
+                    from = entry.sender,
+                    receivedAt = entry.receivedAt,
+                    fileName = pdf.fileName,
+                    bytes = pdf.bytes,
+                )
+                val r = try {
+                    processOne(
+                        context = context,
+                        ledger = ledger,
+                        cards = cards,
+                        profile = profile,
+                        mail = mail,
+                        interactive = false,
+                        notifyImmediately = false,
+                    )
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    remaining++
+                    continue
+                }
+                when (r.outcome.code) {
+                    "locked" -> remaining++
+                    "imported", "needs_review" -> {
+                        unlocked++
+                        val c = r.card
+                        val s = r.statement
+                        if (c != null && s != null) {
+                            val prev = unlockedLatest[c.id]?.second
+                            if (prev == null || s.statementEpochDay >= prev.statementEpochDay) {
+                                unlockedLatest[c.id] = c to s
+                            }
+                        }
+                    }
+                    else -> {
+                        // Opened successfully (e.g. duplicate, card_not_in_app, non-statement).
+                        if (r.outcome.code == "card_not_in_app" || r.outcome.code == "duplicate" || r.outcome.code == "duplicate_reprocess") {
+                            unlocked++
+                        }
+                    }
+                }
+            }
+            val today = LocalDate.now()
+            for ((card, stmt) in unlockedLatest.values) {
+                val newestStoredDay = ledger.latestStatementEpochDayFor(card.id)
+                val dueDate = stmt.dueEpochDay?.let { LocalDate.ofEpochDay(it) }
+                val isLatest = newestStoredDay == null || stmt.statementEpochDay >= newestStoredDay
+                val isCurrentOrUpcoming = dueDate == null || !dueDate.isBefore(today.minusDays(1))
+                if (isLatest && isCurrentOrUpcoming) {
+                    Reminders.suppressTodayDuplicate(context, card, stmt.dueEpochDay)
+                    Notifications.showStatement(context, card, stmt)
+                }
+            }
+            RetryLockedResult(unlocked = unlocked, remaining = remaining)
         }
     }
 
@@ -621,6 +704,18 @@ object StatementSync {
     ): Pair<String, Pair<Card, Statement>?> =
         try {
             val r = processOne(context, ledger, cards, profile, mail, interactive = false, notifyImmediately = false)
+            if (r.card != null && r.outcome.code in setOf("imported", "needs_review", "duplicate", "duplicate_reprocess")) {
+                Notifications.cancelMissingStatement(context, r.card.id)
+            } else if (r.outcome.code in setOf("locked", "unmatched")) {
+                val detected = Issuers.bySender(mail.from) ?: Issuers.detect(mail.subject)?.let { Issuers.byName(it) }
+                if (detected != null) {
+                    val mentionedLast4s = com.devanandsb.ccmanager.reminders.MissingStatementChecker.emailLast4s(mail.subject)
+                    cards.filter {
+                        Issuers.sameIssuer(it.issuer, detected.name) &&
+                            (mentionedLast4s.isEmpty() || it.last4 in mentionedLast4s)
+                    }.forEach { Notifications.cancelMissingStatement(context, it.id) }
+                }
+            }
             val pair = if (r.card != null && r.statement != null) r.card to r.statement else null
             r.outcome.code to pair
         } catch (e: CancellationException) {
@@ -710,15 +805,31 @@ object StatementSync {
         // A card you picked for this sender before wins over guessing by bank.
         val remembered = if (forceCard == null) ledger.cardForSender(mail.from)?.let { id -> cards.firstOrNull { it.id == id } } else null
         val hintCard = forceCard ?: preferredCard ?: remembered
-        val issuer = hintCard?.let { Issuers.byName(it.issuer) } ?: Issuers.bySender(mail.from)
-        val issuerCards = forceCard?.let { listOf(it) }
-            ?: cards.filter { issuer != null && Issuers.sameIssuer(it.issuer, issuer.name) }.ifEmpty { cards }
+        val issuer = hintCard?.let { Issuers.byName(it.issuer) }
+            ?: Issuers.bySender(mail.from)
+            ?: Issuers.detect(mail.subject)?.let { Issuers.byName(it) }
+        val sameBankCards = if (issuer != null) {
+            cards.filter { Issuers.sameIssuer(it.issuer, issuer.name) }
+        } else {
+            emptyList()
+        }
+        val issuerCards = forceCard?.let { listOf(it) } ?: sameBankCards.ifEmpty { cards }
+        val sameBankCardIds = sameBankCards.map { it.id }.toSet()
+        val hasBankPassword = sameBankCardIds.isNotEmpty() &&
+            profile.cardPasswords.any { it.cardId != null && it.cardId in sameBankCardIds && it.password.isNotBlank() }
         val orderedLast4s = buildList {
             preferredCard?.last4?.let { add(it) }
             issuerCards.forEach { add(it.last4) }
             cards.forEach { add(it.last4) }
         }.distinct()
-        val candidates = (extraPasswords + Passwords.candidates(profile, orderedLast4s)).distinct()
+        val candidates = (
+            extraPasswords + Passwords.candidates(
+                profile = profile,
+                last4s = orderedLast4s,
+                targetCardId = hintCard?.id,
+                priorityCardIds = issuerCards.map { it.id },
+            )
+            ).distinct()
 
         var (text, pages) = when (
             val r = Pdf.extractWithOcrFallback(
@@ -729,12 +840,25 @@ object StatementSync {
             )
         ) {
             is Pdf.Result.Text -> r.text to r.pages
-            Pdf.Result.Locked -> return done(
-                "locked",
-                if (extraPasswords.isEmpty()) "Password-protected. Tap to enter the password." else "That password didn't work.",
-                if (extraPasswords.isEmpty()) "It's password-protected." else "That password didn't work.",
-                keep = true,
-            )
+            Pdf.Result.Locked -> {
+                val lockedDetail = when {
+                    extraPasswords.isNotEmpty() -> "That password didn't work."
+                    issuer != null && !hasBankPassword -> "No PDF password saved for ${issuer.name}. Add it in PDF Passwords."
+                    issuer != null && hasBankPassword -> "Saved password for ${issuer.name} didn't work. Edit it in PDF Passwords."
+                    else -> "Password-protected. Add it in PDF Passwords or tap to enter."
+                }
+                val lockedMessage = when {
+                    extraPasswords.isNotEmpty() -> "That password didn't work."
+                    issuer != null && !hasBankPassword -> "No PDF password saved for ${issuer.name}."
+                    else -> "It's password-protected."
+                }
+                return done(
+                    "locked",
+                    lockedDetail,
+                    lockedMessage,
+                    keep = true,
+                )
+            }
             is Pdf.Result.Failed -> return done("error", r.reason, "Couldn't open the PDF.")
         }
         if (text.isBlank()) return done("unparsed", "No text in the PDF (scanned image?)", "There's no text in this PDF.")

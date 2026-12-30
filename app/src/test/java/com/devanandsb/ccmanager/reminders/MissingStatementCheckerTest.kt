@@ -2,12 +2,14 @@ package com.devanandsb.ccmanager.reminders
 
 import com.devanandsb.ccmanager.data.Card
 import com.devanandsb.ccmanager.data.CardKind
+import com.devanandsb.ccmanager.data.ImportLog
 import com.devanandsb.ccmanager.data.Statement
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.LocalDate
+import java.time.ZoneId
 
 class MissingStatementCheckerTest {
 
@@ -179,5 +181,79 @@ class MissingStatementCheckerTest {
         )
         assertEquals(1, alerts.size)
         assertEquals(LocalDate.of(2026, 11, 25), alerts[0].statementDate)
+    }
+
+    @Test
+    fun doesNotNotifyWhenLockedEmailStatementAlreadyFetchedForBankCycle() {
+        val hdfc = sampleCard(id = 1L, statementDay = 10)
+        val axis = sampleCard(id = 2L, statementDay = 10).copy(issuer = "Axis Bank", last4 = "5678")
+        val zone = ZoneId.systemDefault()
+        val fetchedAt = LocalDate.of(2026, 11, 10).atStartOfDay(zone).toInstant().toEpochMilli()
+        val lockedEmail = ImportLog(
+            key = "msg:123",
+            msgId = "123",
+            subject = "HDFC Bank Credit Card Statement",
+            sender = "Emailstatements.cards@hdfcbank.net",
+            receivedAt = fetchedAt,
+            outcome = "locked",
+            detail = "No PDF password saved for HDFC Bank.",
+        )
+
+        val alerts = MissingStatementChecker.findDueAlerts(
+            cards = listOf(hdfc, axis),
+            statements = emptyList(),
+            gmailConnected = true,
+            alreadyNotifiedKeys = emptySet(),
+            today = LocalDate.of(2026, 11, 12),
+            importLog = listOf(lockedEmail),
+            zoneId = zone,
+        )
+        assertEquals(listOf(axis.id), alerts.map { it.card.id })
+    }
+
+    @Test
+    fun doesNotNotifyWhenFetchedEmailStatementTargetsSameLast4Only() {
+        val card1 = sampleCard(id = 1L, statementDay = 10).copy(last4 = "1111")
+        val card2 = sampleCard(id = 2L, statementDay = 10).copy(last4 = "2222")
+        val zone = ZoneId.systemDefault()
+        val fetchedAt = LocalDate.of(2026, 11, 10).atStartOfDay(zone).toInstant().toEpochMilli()
+        val lockedFor1111 = ImportLog(
+            key = "msg:456",
+            msgId = "456",
+            subject = "HDFC Credit Card Statement XX1111",
+            sender = "statements@hdfcbank.net",
+            receivedAt = fetchedAt,
+            outcome = "locked",
+            detail = "",
+        )
+
+        val alerts = MissingStatementChecker.findDueAlerts(
+            cards = listOf(card1, card2),
+            statements = emptyList(),
+            gmailConnected = true,
+            alreadyNotifiedKeys = emptySet(),
+            today = LocalDate.of(2026, 11, 12),
+            importLog = listOf(lockedFor1111),
+            zoneId = zone,
+        )
+        assertEquals(listOf(card2.id), alerts.map { it.card.id })
+    }
+
+    @Test
+    fun doesNotNotifyWhenEmailStatementDateIsShiftedWithinCycle() {
+        val card = sampleCard(statementDay = 10)
+        val shiftedEmailStmt = sampleStatement(
+            cardId = card.id,
+            stmtDate = LocalDate.of(2026, 11, 2), // 8 days before configured statementDay
+            sourceMsgId = "gmail-msg-9",
+        )
+        val alerts = MissingStatementChecker.findDueAlerts(
+            cards = listOf(card),
+            statements = listOf(shiftedEmailStmt),
+            gmailConnected = true,
+            alreadyNotifiedKeys = emptySet(),
+            today = LocalDate.of(2026, 11, 14),
+        )
+        assertTrue(alerts.isEmpty())
     }
 }

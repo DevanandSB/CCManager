@@ -154,7 +154,7 @@ data class InfoItem(
     val subtitle: String,
     val iconTint: Color,
     val isDismissible: Boolean = true,
-    val permanentDisableLabel: String = "Permanently disable",
+    val permanentDisableLabel: String = "Don't show again",
     val onPermanentDisable: (() -> Unit)? = null,
     val onClick: (() -> Unit)? = null,
 )
@@ -404,8 +404,14 @@ fun HomeScreen(
                         id = "dev_options",
                         icon = Icons.Outlined.Build,
                         title = "Developer Options Enabled",
-                        subtitle = "Exposes app memory and debug interfaces to unauthorized apps; please turn off for better protection.",
+                        subtitle = "Tap to turn off Developer Options in phone settings for better protection.",
                         iconTint = primaryColor,
+                        onClick = {
+                            openSystemSettings(
+                                context,
+                                Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS),
+                            )
+                        },
                     ),
                 )
             }
@@ -415,8 +421,14 @@ fun HomeScreen(
                         id = "no_lock",
                         icon = Icons.Outlined.Lock,
                         title = "Phone Screen Lock is Off",
-                        subtitle = "Set a PIN, pattern, or biometric lock in phone settings for security.",
+                        subtitle = "Tap to set a PIN, pattern, or biometric lock in phone settings.",
                         iconTint = primaryColor,
+                        onClick = {
+                            openSystemSettings(
+                                context,
+                                Intent(Settings.ACTION_SECURITY_SETTINGS),
+                            )
+                        },
                     ),
                 )
             }
@@ -1416,6 +1428,14 @@ fun InfoBoxSheet(
                                             item.subtitle,
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    if (item.onClick != null) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                            contentDescription = "Open settings",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(20.dp).padding(top = 2.dp),
                                         )
                                     }
                                 }

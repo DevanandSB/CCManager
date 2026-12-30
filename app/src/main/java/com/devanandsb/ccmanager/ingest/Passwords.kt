@@ -79,7 +79,16 @@ object Passwords {
         "{PAN}", "{pan}", "{name4}{MOBILE4}", "{NAME4}{MOBILE4}", "{MOBILE}",
     )
 
-    fun candidates(profile: PdfProfile, last4s: Collection<String>): List<String> {
+    /** Returns the saved statement password tagged to [cardId], if any. */
+    fun passwordForCard(profile: PdfProfile, cardId: Long): String? =
+        profile.cardPasswords.firstOrNull { it.cardId == cardId && it.password.isNotBlank() }?.password
+
+    fun candidates(
+        profile: PdfProfile,
+        last4s: Collection<String>,
+        targetCardId: Long? = null,
+        priorityCardIds: Collection<Long> = emptyList(),
+    ): List<String> {
         val words = profile.name.trim().split(Regex("\\s+")).map { it.filter(Char::isLetter) }.filter { it.isNotEmpty() }
         val firstWord = words.firstOrNull().orEmpty()
         val combinedLetters = words.joinToString("")
@@ -99,8 +108,21 @@ object Passwords {
         val out = LinkedHashSet<String>()
         val lasts = last4s.ifEmpty { listOf("") }
         val names = nameVariants.ifEmpty { listOf("") }
-        val literalCardPws = profile.cardPasswords.map { it.password }.filter { it.isNotBlank() }
-        for (pw in literalCardPws) out += pw
+        // Order card-tagged passwords strictly by relevance:
+        // 1) target card itself, 2) same-issuer cards, 3) untagged legacy entries, 4) other cards as fallback.
+        val prioritySet = priorityCardIds.toSet()
+        for (pw in profile.cardPasswords) {
+            if (targetCardId != null && pw.cardId == targetCardId && pw.password.isNotBlank()) out += pw.password
+        }
+        for (pw in profile.cardPasswords) {
+            if (pw.cardId != null && pw.cardId in prioritySet && pw.password.isNotBlank()) out += pw.password
+        }
+        for (pw in profile.cardPasswords) {
+            if (pw.cardId == null && pw.password.isNotBlank()) out += pw.password
+        }
+        for (pw in profile.cardPasswords) {
+            if (pw.password.isNotBlank()) out += pw.password
+        }
         for (t in profile.templates + BUILT_IN) {
             for (n4 in names) {
                 val base = staticTokens + mapOf(

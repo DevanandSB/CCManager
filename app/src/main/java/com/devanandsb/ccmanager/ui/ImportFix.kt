@@ -66,15 +66,16 @@ val FIXABLE = setOf("locked", "unmatched")
 @Composable
 fun NeedsYouSection(items: List<ImportLog>, onFix: (ImportLog) -> Unit) {
     if (items.isEmpty()) return
-    SectionHeader(if (items.size == 1) "1 statement needs you" else "${items.size} statements need you", color = Amber)
-    Panel(padded = false, color = Amber.copy(alpha = 0.12f)) {
+    val themeColor = MaterialTheme.colorScheme.primary
+    SectionHeader(if (items.size == 1) "1 statement needs you" else "${items.size} statements need you", color = themeColor)
+    Panel(padded = false, color = themeColor.copy(alpha = 0.10f)) {
         items.forEachIndexed { i, e ->
             if (i > 0) RowDivider()
             ListRow(
                 if (e.outcome == "locked") Icons.Outlined.Lock else Icons.Outlined.CreditCard,
                 e.subject.ifBlank { "(no subject)" },
                 if (e.outcome == "locked") "Locked. Enter its password" else "Pick which card it's for",
-                iconTint = Amber, chevron = true, onClick = { onFix(e) },
+                iconTint = themeColor, chevron = true, onClick = { onFix(e) },
             )
         }
     }
@@ -234,9 +235,9 @@ fun ImportFixDialog(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text("Remember password", style = MaterialTheme.typography.titleSmall)
+                        Text("Save password for this card", style = MaterialTheme.typography.titleSmall)
                         Text(
-                            "Save on your phone so future statements open automatically.",
+                            "Reused automatically for future monthly statements of this card.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

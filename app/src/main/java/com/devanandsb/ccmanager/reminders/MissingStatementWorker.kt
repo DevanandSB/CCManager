@@ -25,8 +25,19 @@ class MissingStatementWorker(
         val today = LocalDate.now()
         val cards = app.repo.allCards()
         val statements = app.repo.ledger.statementsOnce()
+        val importLog = app.repo.ledger.importLogOnce()
         val gmailConnected = app.repo.ledger.connectedMailSourcesOnce().isNotEmpty()
         val alreadyNotified = MissingStatementChecker.loadNotifiedKeys(applicationContext)
+
+        // Cancel any stale upload notification for cards whose cycle was fetched/saved already.
+        cards.forEach { card ->
+            if (card.archivedAt == null && card.billingSet) {
+                val stmtDate = MissingStatementChecker.latestStatementDate(card, today)
+                if (MissingStatementChecker.isCycleCovered(card, stmtDate, statements, importLog)) {
+                    Notifications.cancelMissingStatement(applicationContext, card.id)
+                }
+            }
+        }
 
         val alerts = MissingStatementChecker.findDueAlerts(
             cards = cards,
@@ -34,6 +45,7 @@ class MissingStatementWorker(
             gmailConnected = gmailConnected,
             alreadyNotifiedKeys = alreadyNotified,
             today = today,
+            importLog = importLog,
         )
 
         if (alerts.isNotEmpty()) {

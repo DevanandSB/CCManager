@@ -203,7 +203,8 @@ dependencies {
     implementation("net.zetetic:sqlcipher-android:4.22.0@aar")
     implementation("androidx.sqlite:sqlite-ktx:2.7.1")
 
-    // Statement ingestion (offline PDF parsing + TLS-only Gmail/IMAP statement fetch).
+    // Statement ingestion (offline PDF parsing + Gmail OAuth read-only API + TLS-only IMAP for other providers).
+    implementation("com.google.android.gms:play-services-auth:22.0.0")
     implementation("com.sun.mail:android-mail:1.6.8")
     implementation("com.sun.mail:android-activation:1.6.8")
     implementation("com.tom-roush:pdfbox-android:2.0.27.0")

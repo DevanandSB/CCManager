@@ -92,7 +92,9 @@ private const val LOADING_THRESHOLD_MS = 500L
 private const val COMPLETION_HOLD_MS = 380L
 
 @Stable
-class StatementLoadingController {
+class StatementLoadingController(
+    private val ownerScope: CoroutineScope? = null,
+) {
     var active by mutableStateOf(false)
         private set
     var visible by mutableStateOf(false)
@@ -108,6 +110,7 @@ class StatementLoadingController {
     private var cancelAction: (() -> Unit)? = null
 
     fun begin(scope: CoroutineScope, fileName: String? = null, onCancel: (() -> Unit)? = null) {
+        val timerScope = ownerScope ?: scope
         dismissJob?.cancel()
         dismissJob = null
         completed = false
@@ -117,7 +120,7 @@ class StatementLoadingController {
         active = true
         if (depth == 1 && !visible) {
             thresholdJob?.cancel()
-            thresholdJob = scope.launch {
+            thresholdJob = timerScope.launch {
                 delay(LOADING_THRESHOLD_MS)
                 if (active) visible = true
             }
@@ -125,6 +128,7 @@ class StatementLoadingController {
     }
 
     fun end(scope: CoroutineScope, success: Boolean = false) {
+        val timerScope = ownerScope ?: scope
         depth = (depth - 1).coerceAtLeast(0)
         if (depth > 0) return
         active = false
@@ -135,7 +139,7 @@ class StatementLoadingController {
             if (success) {
                 completed = true
                 dismissJob?.cancel()
-                dismissJob = scope.launch {
+                dismissJob = timerScope.launch {
                     delay(COMPLETION_HOLD_MS)
                     if (!active) {
                         visible = false
@@ -149,6 +153,16 @@ class StatementLoadingController {
                 fileName = null
             }
         } else {
+            completed = false
+            fileName = null
+        }
+    }
+
+    fun dismissIfCompleted() {
+        if (!active && completed) {
+            dismissJob?.cancel()
+            dismissJob = null
+            visible = false
             completed = false
             fileName = null
         }
@@ -195,9 +209,18 @@ fun StatementParsingOverlay(
     completed: Boolean,
     fileName: String?,
     onCancel: (() -> Unit)? = null,
+    onAutoDismiss: (() -> Unit)? = null,
 ) {
     BackHandler(enabled = visible) {
         onCancel?.invoke()
+    }
+
+    // Safety net: even if a screen's scope died during navigation, never leave completion stuck on screen.
+    LaunchedEffect(visible, completed) {
+        if (visible && completed) {
+            delay(COMPLETION_HOLD_MS + 100L)
+            onAutoDismiss?.invoke()
+        }
     }
 
     AnimatedVisibility(
