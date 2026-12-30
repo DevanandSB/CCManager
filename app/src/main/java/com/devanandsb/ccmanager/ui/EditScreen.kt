@@ -1387,8 +1387,7 @@ fun EditScreen(
                                         colors = fieldColors,
                                         textStyle = MonoMedium,
                                         isError = errors["last4"] != null,
-                                        supportingText = (errors["last4"] ?: "Enough to track bills, statements & reminders")
-                                            .let { msg -> { Text(msg) } },
+                                        supportingText = errors["last4"]?.let { msg -> { Text(msg) } },
                                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, autoCorrectEnabled = false, imeAction = ImeAction.Next),
                                         modifier = Modifier.fillMaxWidth(),
                                     )

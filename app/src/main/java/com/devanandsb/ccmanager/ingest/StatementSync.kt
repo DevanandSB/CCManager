@@ -800,10 +800,10 @@ object StatementSync {
         val isDuplicatePdf = existingByHash != null && existingByHash.id != replaceExistingStatementId
         if (!prefillOnly && isDuplicatePdf) {
             return done(
-                "duplicate_reprocess",
-                "Already imported; reprocess is available.",
-                "This PDF was already imported. Reprocess it with the updated parser?",
-                keep = true,
+                "duplicate",
+                "This statement already exists.",
+                "This statement already exists.",
+                keep = false,
             )
         }
 
@@ -843,6 +843,7 @@ object StatementSync {
                 ).distinct()
         }
 
+        var usedPassword = ""
         var (text, pages) = when (
             val r = Pdf.extractWithOcrFallback(
                 context = context,
@@ -851,7 +852,10 @@ object StatementSync {
                 hasExplicitAttempt = extraPasswords.isNotEmpty(),
             )
         ) {
-            is Pdf.Result.Text -> r.text to r.pages
+            is Pdf.Result.Text -> {
+                usedPassword = r.usedPassword
+                r.text to r.pages
+            }
             Pdf.Result.Locked -> {
                 val lockedDetail = when {
                     extraPasswords.isNotEmpty() -> "That password didn't work."
@@ -1412,7 +1416,12 @@ object StatementSync {
             null
         }
         if (dup != null) {
-            return done("duplicate", "Already imported", "This statement is already there.")
+            return done(
+                "duplicate",
+                "This statement already exists.",
+                "This statement already exists.",
+                keep = false,
+            )
         }
 
         val ageDays = statementAgeDays(parsed, card)
@@ -1440,6 +1449,7 @@ object StatementSync {
             card, parsed, java.time.Instant.ofEpochMilli(mail.receivedAt).atZone(java.time.ZoneId.systemDefault()).toLocalDate().toEpochDay(),
             mail.msgId, hash, parser.name, effectiveText, replaceExistingId = replaceExistingStatementId,
         )
+        com.devanandsb.ccmanager.data.StatementPdfStore.saveUnlocked(context, saved.id, mail.bytes, usedPassword)
 
         ledger.syncCardsWithLatestStatements(listOf(card.id))
         val ok = saved.status == Ledger.STATUS_OK
@@ -1928,6 +1938,7 @@ object StatementSync {
             "Pulse" to listOf("pulse"),
         ),
         "Axis Bank" to listOf(
+            "Scapia" to listOf("scapia"),
             "Magnus" to listOf("magnus"),
             "Atlas" to listOf("atlas"),
             "Airtel" to listOf("airtel"),

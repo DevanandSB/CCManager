@@ -40,15 +40,16 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Lightbulb
 import androidx.compose.material.icons.outlined.MailOutline
 import androidx.compose.material.icons.outlined.UploadFile
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -82,6 +83,7 @@ import com.devanandsb.ccmanager.data.Payment
 import com.devanandsb.ccmanager.data.Repo
 import com.devanandsb.ccmanager.data.Statement
 import com.devanandsb.ccmanager.data.Txn
+import com.devanandsb.ccmanager.domain.Billing
 import com.devanandsb.ccmanager.domain.CardWithDue
 import com.devanandsb.ccmanager.domain.Dates
 import com.devanandsb.ccmanager.domain.Money
@@ -217,9 +219,11 @@ fun StatementScreen(
     val cardLiveTxns = remember(liveTxns, cardId) { liveTxns.filter { it.cardId == cardId && it.statementId == null } }
     val pager = rememberPagerState(initialPage = pages.indexOfFirst { it.id == statementId }.coerceAtLeast(0)) { pages.size }
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     val current = pages.getOrNull(pager.currentPage) ?: start
     var menu by remember { mutableStateOf(false) }
-    var showText by remember { mutableStateOf(false) }
+    var showPdfViewer by remember { mutableStateOf(false) }
+    var showManageTxns by remember { mutableStateOf(false) }
     var editHeader by remember { mutableStateOf(false) }
     var editLine by remember { mutableStateOf<Txn?>(null) }
     var confirmDelete by remember { mutableStateOf(false) }
@@ -238,6 +242,7 @@ fun StatementScreen(
                     Surface(
                         shape = CircleShape,
                         color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f),
+                        onClick = { showPdfViewer = true },
                     ) {
                         Row(
                             Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
@@ -265,12 +270,7 @@ fun StatementScreen(
                         )
                         DropdownMenu(menu, onDismissRequest = { menu = false }) {
                             DropdownMenuItem(text = { Text("Edit totals") }, onClick = { menu = false; editHeader = true })
-                            DropdownMenuItem(text = { Text("Add line") }, onClick = { menu = false; editLine = newLine(current, credit = false) })
-                            DropdownMenuItem(text = { Text("Re-read offline") }, onClick = {
-                                menu = false
-                                if (cw != null) scope.launch { ledger.reparse(current.id, cw.card.issuer) }
-                            })
-                            DropdownMenuItem(text = { Text("View extracted text") }, onClick = { menu = false; showText = true })
+                            DropdownMenuItem(text = { Text("Add or remove transaction") }, onClick = { menu = false; showManageTxns = true })
                             DropdownMenuItem(text = { Text("Delete statement") }, onClick = { menu = false; confirmDelete = true })
                         }
                     }
@@ -301,29 +301,38 @@ fun StatementScreen(
         }
     }
 
-    if (showText) {
-        val loadedRawText by produceState(initialValue = current.rawText.takeIf { it.isNotEmpty() }, current.id) {
-            if (value == null) {
-                value = ledger.rawText(current.id)
-            }
-        }
-        AlertDialog(
-            onDismissRequest = { showText = false },
-            shape = RoundedCornerShape(28.dp),
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            title = {
-                SecureDialogWindow()
-                Text("Extracted text")
+    if (showPdfViewer) {
+        val stmtDateTitle = Dates.long(LocalDate.ofEpochDay(current.statementEpochDay))
+        UnlockedPdfViewerDialog(
+            statementId = current.id,
+            title = stmtDateTitle,
+            subtitle = cw?.let { "${it.card.nickname} · •• ${it.card.last4}" },
+            onDismiss = { showPdfViewer = false },
+        )
+    }
+
+    if (showManageTxns) {
+        val currentLines by remember(current.id) { ledger.linesFor(current.id) }.collectAsStateWithLifecycle(initialValue = emptyList())
+        ManageTransactionsSheet(
+            statement = current,
+            lines = currentLines,
+            onDismiss = { showManageTxns = false },
+            onAddPurchase = {
+                showManageTxns = false
+                editLine = newLine(current, credit = false)
             },
-            text = {
-                SelectionContainer {
-                    Text(
-                        loadedRawText ?: "Loading…", fontFamily = FontFamily.Monospace, fontSize = 11.sp, lineHeight = 14.sp,
-                        modifier = Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState()),
-                    )
-                }
+            onAddCredit = {
+                showManageTxns = false
+                editLine = newLine(current, credit = true)
             },
-            confirmButton = { TextButton(onClick = { showText = false }) { Text("Close") } },
+            onEditTxn = { t ->
+                showManageTxns = false
+                editLine = t
+            },
+            onRemoveTxn = { t ->
+                showManageTxns = false
+                deleteLine = t
+            },
         )
     }
 
@@ -376,7 +385,11 @@ fun StatementScreen(
             onConfirm = {
                 confirmDelete = false
                 val id = current.id
-                scope.launch { ledger.deleteStatement(id); onBack() }
+                scope.launch {
+                    com.devanandsb.ccmanager.data.StatementPdfStore.delete(context, id)
+                    ledger.deleteStatement(id)
+                    onBack()
+                }
             },
         )
     }
@@ -454,16 +467,15 @@ private fun StatementPage(
     val goodColor = Good
     val dangerColor = Danger
     val merchantGroups = remember(filteredLines, catById, defaultAccent, goodColor, dangerColor) {
+        // Bill payments are never merchants.
         filteredLines
-            .groupBy { t ->
-                val ft = TxnDisplay.format(t)
-                if (t.kind == TxnKind.PAYMENT && ft.channel != null) "Bill payment" else ft.title
-            }
+            .filter { it.kind != TxnKind.PAYMENT }
+            .groupBy { t -> TxnDisplay.format(t).title }
             .map { (name, list) ->
                 val first = list.first()
-                val isCreditGroup = list.all { it.isCredit || it.kind == TxnKind.PAYMENT }
+                val isCreditGroup = list.all { it.isCredit }
                 val groupAccent = when {
-                    list.all { it.kind == TxnKind.PAYMENT || it.kind == TxnKind.REFUND } -> goodColor
+                    list.all { it.kind == TxnKind.REFUND } -> goodColor
                     list.all { it.kind == TxnKind.FEE } -> dangerColor
                     else -> first.categoryId?.let { catById[it] }?.let { Color(it.color) } ?: defaultAccent
                 }
@@ -539,9 +551,16 @@ private fun StatementPage(
                         Text(
                             buildString {
                                 if (showRemaining) append("Statement ${Money.inr(totalDue, true)}")
-                                st.minDuePaise?.let { min ->
+                                val effMin = Billing.effectiveMinimumDuePaise(
+                                    totalDuePaise = totalDue,
+                                    statementMinDuePaise = st.minDuePaise,
+                                    issuer = cw?.card?.issuer.orEmpty(),
+                                )
+                                if (effMin > 0L) {
                                     if (isNotEmpty()) append(" · ")
-                                    append("Minimum due ${Money.inr(min, true)}")
+                                    val paySum = Billing.evaluatePayment(totalDue, breakdown.paidAfterBillPaise, st.minDuePaise, cw?.card?.issuer.orEmpty())
+                                    if (paySum.isMinimumDuePaid) append("Minimum Due paid (${Money.inr(effMin, true)})")
+                                    else append("Minimum due ${Money.inr(effMin, true)}")
                                 }
                             }.ifBlank { "Billed ${Dates.long(stmtDate)}" },
                             style = MaterialTheme.typography.bodySmall.tabular,
@@ -549,7 +568,7 @@ private fun StatementPage(
                         )
                     }
                     Spacer(Modifier.width(10.dp))
-                    StatusChip(st, breakdown.paidAfterBillPaise, cw?.card?.limitPaise ?: 0L)
+                    StatusChip(st, breakdown.paidAfterBillPaise, cw?.card?.limitPaise ?: 0L, cw?.card?.issuer.orEmpty())
                 }
 
                 if (totalDue > 0L && breakdown.paidAfterBillPaise > 0L) {
@@ -710,9 +729,6 @@ private fun StatementPage(
                     st.openingPaise?.let { KeyValue("Previous balance", Money.inr(it, true)) }
                     KeyValue("Debits (spent + fees)", Money.inr(st.debitsPaise, true))
                     KeyValue("Credits (paid + refunds)", Money.inr(st.creditsPaise, true), valueColor = Good)
-                    if (cw != null && hasStoredText) {
-                        InlineAction("Re-read PDF offline") { scope.launch { ledger.reparse(st.id, cw.card.issuer) } }
-                    }
                     InlineAction("Edit bill details", onEditTotals)
                 }
             }
@@ -886,12 +902,6 @@ private fun StatementPage(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    if (cw != null && hasStoredText) {
-                        Spacer(Modifier.height(10.dp))
-                        FilledTonalButton(onClick = { scope.launch { ledger.reparse(st.id, cw.card.issuer) } }, shape = CircleShape) {
-                            Text("Read statement again")
-                        }
-                    }
                 }
             }
         } else if (filteredLines.isEmpty()) {
@@ -928,17 +938,31 @@ private fun StatementPage(
                 }
                 StatementTxnView.MERCHANTS -> {
                     item(key = "merchants_card_${st.id}_${filter.name}", contentType = "merchants_card") {
-                        val maxTotal = merchantGroups.firstOrNull()?.totalPaise?.coerceAtLeast(1L) ?: 1L
                         Spacer(Modifier.height(8.dp))
-                        MerchantSummaryCard(
-                            groups = merchantGroups,
-                            maxTotalPaise = maxTotal,
-                            expandedMerchant = expandedMerchant,
-                            onToggleMerchant = { name ->
-                                expandedMerchant = if (expandedMerchant == name) null else name
-                            },
-                            onSelectTxn = { open = it },
-                        )
+                        if (merchantGroups.isEmpty()) {
+                            Panel {
+                                Text(
+                                    if (filter == StatementTxnFilter.PAID) {
+                                        "Bill payments aren't counted as merchants. Switch to Statement view to see payments."
+                                    } else {
+                                        "No merchant transactions to group."
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        } else {
+                            val maxTotal = merchantGroups.firstOrNull()?.totalPaise?.coerceAtLeast(1L) ?: 1L
+                            MerchantSummaryCard(
+                                groups = merchantGroups,
+                                maxTotalPaise = maxTotal,
+                                expandedMerchant = expandedMerchant,
+                                onToggleMerchant = { name ->
+                                    expandedMerchant = if (expandedMerchant == name) null else name
+                                },
+                                onSelectTxn = { open = it },
+                            )
+                        }
                     }
                 }
                 StatementTxnView.CATEGORIES -> {
@@ -1080,9 +1104,12 @@ private fun StatementPage(
         ConfirmDeleteLine(t, onDismiss = { deleteLine = null }, onConfirm = { deleteLine = null; scope.launch { ledger.deleteLine(t) } })
     }
     if (paying && cw != null && st.dueEpochDay != null) {
+        val rem = (totalDue - breakdown.paidAfterBillPaise).coerceAtLeast(0L)
+        val effMin = Billing.effectiveMinimumDuePaise(totalDue, st.minDuePaise, cw.card.issuer)
+            .takeIf { it > 0L && it < rem }
         MarkPaidSheet(
             dueLabel = Dates.weekday(LocalDate.ofEpochDay(st.dueEpochDay)),
-            total = (totalDue - breakdown.paidAfterBillPaise).coerceAtLeast(0L), minimum = st.minDuePaise,
+            total = rem, minimum = effMin,
             onDismiss = { paying = false },
             onConfirm = { amt -> paying = false; scope.launch { repo.markPaid(st.cardId, st.dueEpochDay, amt) } },
         )
@@ -1142,6 +1169,92 @@ private fun StatementViewSwitcher(
 }
 
 @Composable
+private fun ManageTransactionsSheet(
+    statement: Statement,
+    lines: List<Txn>,
+    onDismiss: () -> Unit,
+    onAddPurchase: () -> Unit,
+    onAddCredit: () -> Unit,
+    onEditTxn: (Txn) -> Unit,
+    onRemoveTxn: (Txn) -> Unit,
+) {
+    val sorted = remember(lines) { lines.sortedWith(compareByDescending<Txn> { it.epochDay }.thenByDescending { it.id }) }
+    EditSheet(
+        title = "Add or remove transaction",
+        note = "Changes automatically recalculate statement totals for ${Dates.long(LocalDate.ofEpochDay(statement.statementEpochDay))}.",
+        onDismiss = onDismiss,
+        confirmLabel = "Done",
+        onConfirm = onDismiss,
+    ) {
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            FilledTonalButton(
+                onClick = onAddPurchase,
+                shape = CircleShape,
+                modifier = Modifier.weight(1f).height(44.dp),
+            ) {
+                Icon(Icons.Filled.Add, null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Add spend", maxLines = 1)
+            }
+            OutlinedButton(
+                onClick = onAddCredit,
+                shape = CircleShape,
+                modifier = Modifier.weight(1f).height(44.dp),
+            ) {
+                Icon(Icons.Filled.Add, null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Add credit", maxLines = 1)
+            }
+        }
+        if (sorted.isNotEmpty()) {
+            Spacer(Modifier.height(4.dp))
+            Panel(padded = false) {
+                sorted.forEachIndexed { idx, t ->
+                    if (idx > 0) RowDivider(inset = false)
+                    val ft = remember(t.id, t.merchant, t.kind, t.isCredit) { TxnDisplay.format(t) }
+                    val isCredit = t.isCredit || t.kind == TxnKind.PAYMENT
+                    val title = if (t.kind == TxnKind.PAYMENT && ft.channel != null) "Bill payment" else ft.title
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clickable { onEditTxn(t) }
+                            .padding(start = 16.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                title,
+                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                "${Dates.short(LocalDate.ofEpochDay(t.epochDay))} · ${(if (isCredit) "+" else "") + Money.inr(t.amountPaise, true)}",
+                                style = MaterialTheme.typography.bodySmall.tabular,
+                                color = if (isCredit) Good else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        IconButton(onClick = { onRemoveTxn(t) }) {
+                            Icon(
+                                Icons.Outlined.DeleteOutline,
+                                contentDescription = "Remove transaction",
+                                tint = Danger,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun StatementSummaryTable(
     txns: List<Txn>,
     catById: Map<Long, Category>,
@@ -1151,61 +1264,112 @@ private fun StatementSummaryTable(
     val isDark = LocalIsDark.current
     val debitsTotal = remember(txns) { txns.filter { !it.isCredit && it.kind != TxnKind.PAYMENT }.sumOf { it.amountPaise } }
     val creditsTotal = remember(txns) { txns.filter { it.isCredit || it.kind == TxnKind.PAYMENT }.sumOf { it.amountPaise } }
-    val headerBg = if (isDark) Color.White.copy(alpha = 0.04f) else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.55f)
-    val footerBg = if (isDark) Color.White.copy(alpha = 0.03f) else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.32f)
+    val footerBg = if (isDark) Color.White.copy(alpha = 0.03f) else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.35f)
+    val defaultAccent = MaterialTheme.colorScheme.primary
 
+    // Apple Wallet / Google Pay inspired clean transaction list
     VaultCardContainer(
-        shape = MaterialTheme.shapes.extraLarge,
+        shape = RoundedCornerShape(24.dp),
         contentPadding = PaddingValues(0.dp),
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            // Column headers: DATE | MERCHANT | AMOUNT
+            // Compact summary strip at top
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(headerBg)
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                    .background(footerBg)
+                    .padding(horizontal = 18.dp, vertical = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Text(
-                    text = "DATE",
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold, letterSpacing = 0.6.sp),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.width(62.dp),
-                )
-                Text(
-                    text = "MERCHANT",
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold, letterSpacing = 0.6.sp),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.weight(1f),
-                )
-                Text(
-                    text = "AMOUNT",
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold, letterSpacing = 0.6.sp),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                when (filter) {
+                    StatementTxnFilter.ALL -> {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                "TOTAL SPENT",
+                                style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.7.sp),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Text(
+                                Money.inr(debitsTotal, true),
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold).tabular,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
+                        if (creditsTotal > 0L) {
+                            Column(
+                                horizontalAlignment = Alignment.End,
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Text(
+                                    "CREDITS & PAYMENTS",
+                                    style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.7.sp),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Text(
+                                    "+${Money.inr(creditsTotal, true)}",
+                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold).tabular,
+                                    color = Good,
+                                )
+                            }
+                        }
+                    }
+                    StatementTxnFilter.SPEND, StatementTxnFilter.FEE -> {
+                        val label = if (filter == StatementTxnFilter.FEE) "TOTAL FEES (${txns.size})" else "TOTAL SPENT (${txns.size})"
+                        Text(label, style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.7.sp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(
+                            Money.inr(debitsTotal, true),
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold).tabular,
+                            color = if (filter == StatementTxnFilter.FEE) Danger else MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                    StatementTxnFilter.PAID, StatementTxnFilter.REFUND -> {
+                        val label = if (filter == StatementTxnFilter.PAID) "TOTAL PAID (${txns.size})" else "TOTAL REFUNDS (${txns.size})"
+                        Text(label, style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.7.sp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(
+                            "+${Money.inr(creditsTotal, true)}",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold).tabular,
+                            color = Good,
+                        )
+                    }
+                }
             }
-            HorizontalDivider(thickness = 0.6.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+            HorizontalDivider(thickness = 0.6.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
 
             txns.forEachIndexed { idx, t ->
                 if (idx > 0) {
                     HorizontalDivider(
                         thickness = 0.5.dp,
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f),
-                        modifier = Modifier.padding(horizontal = 16.dp),
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f),
+                        modifier = Modifier.padding(start = 68.dp, end = 18.dp),
                     )
                 }
                 val ft = remember(t.id, t.merchant, t.kind, t.isCredit, t.note, t.sourceText) { TxnDisplay.format(t) }
                 val dateLabel = remember(t.epochDay) { Dates.short(LocalDate.ofEpochDay(t.epochDay)) }
                 val isCredit = t.isCredit || t.kind == TxnKind.PAYMENT
                 val rowTitle = if (t.kind == TxnKind.PAYMENT && ft.channel != null) "Bill payment" else ft.title
-                val catName = t.categoryId?.let { catById[it]?.name }
-                val detail = when (t.kind) {
-                    TxnKind.PAYMENT -> t.note.trim().ifEmpty { ft.channel?.let { "Via $it" } ?: "Bill payment" }
-                    TxnKind.REFUND -> t.note.trim().ifEmpty { "Refund" }
-                    TxnKind.CASHBACK -> t.note.trim().ifEmpty { if (t.isCredit) "Cashback" else "Cashback reversed" }
-                    TxnKind.FEE -> t.note.trim().ifEmpty { "Bank charge" }
-                    else -> t.note.trim().ifEmpty { catName ?: ft.channel ?: "" }.ifEmpty { null }
+                val cat = t.categoryId?.let { catById[it] }
+                val metaParts = buildList {
+                    add(dateLabel)
+                    val tag = when (t.kind) {
+                        TxnKind.PAYMENT -> ft.channel?.let { "Via $it" } ?: "Payment"
+                        TxnKind.REFUND -> "Refund"
+                        TxnKind.CASHBACK -> if (t.isCredit) "Cashback" else "Cashback reversed"
+                        TxnKind.FEE -> "Fee"
+                        else -> cat?.name ?: ft.channel
+                    }
+                    if (!tag.isNullOrBlank()) add(tag)
+                }
+                val dotColor = when {
+                    t.kind == TxnKind.PAYMENT || t.kind == TxnKind.REFUND -> Good
+                    t.kind == TxnKind.FEE -> Danger
+                    cat != null -> Color(cat.color)
+                    else -> defaultAccent
+                }
+                val monogram = when (t.kind) {
+                    TxnKind.PAYMENT -> "₹"
+                    TxnKind.REFUND -> "↩"
+                    else -> rowTitle.firstOrNull { it.isLetterOrDigit() }?.uppercaseChar()?.toString() ?: "•"
                 }
                 val amountColor = when {
                     isCredit -> Good
@@ -1217,21 +1381,26 @@ private fun StatementSummaryTable(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable { onSelectTxn(t) }
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                        .padding(horizontal = 18.dp, vertical = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Text(
-                        text = dateLabel,
-                        style = MonoSmall.copy(fontWeight = FontWeight.Medium),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        modifier = Modifier.width(62.dp),
-                    )
-                    Column(
+                    Box(
                         modifier = Modifier
-                            .weight(1f)
-                            .padding(end = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(1.dp),
+                            .size(38.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(dotColor.copy(alpha = if (isDark) 0.18f else 0.12f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = monogram,
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                            color = dotColor,
+                        )
+                    }
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
                         Text(
                             text = rowTitle,
@@ -1240,15 +1409,13 @@ private fun StatementSummaryTable(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        if (detail != null) {
-                            Text(
-                                text = detail,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
+                        Text(
+                            text = metaParts.joinToString(" · "),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                     Text(
                         text = (if (isCredit) "+" else "") + Money.inr(t.amountPaise, true),
@@ -1256,66 +1423,6 @@ private fun StatementSummaryTable(
                         color = amountColor,
                         maxLines = 1,
                     )
-                }
-            }
-
-            // Summary footer
-            HorizontalDivider(thickness = 0.75.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.50f))
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(footerBg)
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                when (filter) {
-                    StatementTxnFilter.ALL -> {
-                        Column {
-                            Text(
-                                text = "Total spent",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Text(
-                                text = Money.inr(debitsTotal, true),
-                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold).tabular,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                        }
-                        if (creditsTotal > 0L) {
-                            Column(horizontalAlignment = Alignment.End) {
-                                Text(
-                                    text = "Payments & credits",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                Text(
-                                    text = "+${Money.inr(creditsTotal, true)}",
-                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold).tabular,
-                                    color = Good,
-                                )
-                            }
-                        }
-                    }
-                    StatementTxnFilter.SPEND, StatementTxnFilter.FEE -> {
-                        val label = if (filter == StatementTxnFilter.FEE) "Total fees (${txns.size})" else "Total spent (${txns.size})"
-                        Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text(
-                            Money.inr(debitsTotal, true),
-                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold).tabular,
-                            color = if (filter == StatementTxnFilter.FEE) Danger else MaterialTheme.colorScheme.onSurface,
-                        )
-                    }
-                    StatementTxnFilter.PAID, StatementTxnFilter.REFUND -> {
-                        val label = if (filter == StatementTxnFilter.PAID) "Total paid (${txns.size})" else "Total refunds (${txns.size})"
-                        Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text(
-                            "+${Money.inr(creditsTotal, true)}",
-                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold).tabular,
-                            color = Good,
-                        )
-                    }
                 }
             }
         }
@@ -1575,15 +1682,21 @@ private fun StatementMetricTile(
 }
 
 @Composable
-private fun StatusChip(st: Statement, paidSum: Long, cardLimitPaise: Long = 0L) {
+private fun StatusChip(st: Statement, paidSum: Long, cardLimitPaise: Long = 0L, cardIssuer: String = "") {
     val total = Repo.effectiveStatementDuePaise(st, cardLimitPaise) ?: 0L
+    val paySum = Billing.evaluatePayment(
+        totalBillPaise = total,
+        paidPaise = paidSum,
+        statementMinDuePaise = st.minDuePaise,
+        issuer = cardIssuer,
+    )
     val due = st.dueEpochDay?.let(LocalDate::ofEpochDay)
     val days = due?.let { ChronoUnit.DAYS.between(LocalDate.now(), it) }
     val (text, level) = when {
         st.status == Ledger.STATUS_REVIEW && st.openingPaise != null -> "Check totals" to UrgencyLevel.Warning
-        total <= 0 -> "Paid" to UrgencyLevel.Good
-        paidSum >= total -> "Paid" to UrgencyLevel.Good
-        paidSum > 0 -> "Part paid" to UrgencyLevel.Warning
+        paySum.isPaid -> "Paid" to UrgencyLevel.Good
+        paySum.isMinimumDuePaid -> "Minimum Due paid" to UrgencyLevel.Good
+        paySum.isPartiallyPaid -> "Part paid" to UrgencyLevel.Warning
         days == null -> "Due date missing" to UrgencyLevel.Warning
         days < 0 -> "Overdue" to UrgencyLevel.Urgent
         days == 0L -> "Due today" to UrgencyLevel.Urgent

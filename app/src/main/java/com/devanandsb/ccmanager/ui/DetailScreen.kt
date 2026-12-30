@@ -204,7 +204,9 @@ fun DetailScreen(
         latest.dueEpochDay == d.dueDate.toEpochDay() ||
             (latest.dueEpochDay == null && latest.statementEpochDay == d.statementDate.toEpochDay())
         )
-    val minDue = latest?.takeIf { latestMatchesCycle }?.minDuePaise?.takeIf { it > 0L }
+    val minDue = cw.paymentSummary?.minDuePaise?.takeIf { it > 0L }
+        ?: latest?.takeIf { latestMatchesCycle }?.minDuePaise?.takeIf { it > 0L }
+        ?: if (c.outstandingPaise > 0L) Billing.estimatedMinimumDuePaise(c.outstandingPaise, c.issuer) else null
     val promptOpen by rememberUpdatedState(tiltPromptDir != null)
     val modalOpen by rememberUpdatedState(unlocking || menu || confirmDelete || payDialog || balanceDialog || confirmDeletePayment != null)
     val isRevealed by rememberUpdatedState(revealed != null)
@@ -549,10 +551,17 @@ fun DetailScreen(
                             val fromEmail = st.sourceMsgId.isNotBlank()
                             val stmtDate = LocalDate.ofEpochDay(st.statementEpochDay)
                             val billingTitle = Dates.long(stmtDate)
-                            val paidForStmt = (st.totalDuePaise != null && st.totalDuePaise <= 0L) ||
-                                (st.dueEpochDay?.let { dueDay ->
-                                    payments.any { it.cardId == c.id && abs(it.dueEpochDay - dueDay) <= 10L }
-                                } ?: (d.lastCyclePaid && i == 0))
+                            val stDuePaise = Repo.effectiveStatementDuePaise(st, c.limitPaise) ?: 0L
+                            val paidForStmtPaise = st.dueEpochDay?.let { dueDay ->
+                                payments.filter { it.cardId == c.id && abs(it.dueEpochDay - dueDay) <= 10L }.sumOf { it.amountPaise }
+                            } ?: if (d.lastCyclePaid && i == 0) stDuePaise else 0L
+                            val stmtPaySummary = Billing.evaluatePayment(
+                                totalBillPaise = stDuePaise,
+                                paidPaise = paidForStmtPaise,
+                                statementMinDuePaise = st.minDuePaise,
+                                issuer = c.issuer,
+                            )
+                            val paidForStmt = stmtPaySummary.isPaid || (d.lastCyclePaid && i == 0 && stDuePaise <= 0L)
 
                             Row(
                                 Modifier
@@ -598,12 +607,15 @@ fun DetailScreen(
                                     Text(
                                         when {
                                             paidForStmt -> "Paid"
+                                            stmtPaySummary.isMinimumDuePaid -> "Minimum Due paid"
+                                            stmtPaySummary.isPartiallyPaid -> "Part paid"
                                             st.dueEpochDay != null -> "Due ${Dates.short(LocalDate.ofEpochDay(st.dueEpochDay))}"
                                             else -> Dates.short(stmtDate)
                                         },
                                         style = MaterialTheme.typography.bodySmall,
                                         color = when {
-                                            paidForStmt -> Good
+                                            paidForStmt || stmtPaySummary.isMinimumDuePaid -> Good
+                                            stmtPaySummary.isPartiallyPaid -> Amber
                                             i == 0 && d.overdue -> Danger
                                             else -> MaterialTheme.colorScheme.onSurfaceVariant
                                         },
@@ -675,10 +687,15 @@ fun DetailScreen(
             ?.let { Repo.effectiveStatementDuePaise(it, c.limitPaise) }
             ?.let { (it - paidForDue).coerceAtLeast(0L) }
         val effectiveTotal = (stmtLeft?.let { minOf(it, c.outstandingPaise) } ?: c.outstandingPaise).takeIf { it > 0L } ?: c.outstandingPaise
+        val effectiveMin = Billing.effectiveMinimumDuePaise(
+            totalDuePaise = (latest?.let { Repo.effectiveStatementDuePaise(it, c.limitPaise) } ?: (effectiveTotal + paidForDue)).coerceAtLeast(effectiveTotal),
+            statementMinDuePaise = latest?.takeIf { latestMatchesCycle }?.minDuePaise,
+            issuer = c.issuer,
+        ).takeIf { it > 0L && it < effectiveTotal }
         MarkPaidSheet(
             dueLabel = if (c.billingSet) Dates.weekday(d.dueDate) else c.nickname,
             total = effectiveTotal,
-            minimum = minDue,
+            minimum = effectiveMin,
             onDismiss = { payDialog = false },
             onConfirm = { paise ->
                 payDialog = false
@@ -693,6 +710,8 @@ fun DetailScreen(
     if (showStatementsSheet) {
         StatementsListSheet(
             cardNickname = c.nickname,
+            cardIssuer = c.issuer,
+            cardLimitPaise = c.limitPaise,
             statements = stmts,
             payments = payments,
             cardId = c.id,
@@ -750,6 +769,8 @@ fun DetailScreen(
 @Composable
 private fun StatementsListSheet(
     cardNickname: String,
+    cardIssuer: String,
+    cardLimitPaise: Long,
     statements: List<Statement>,
     payments: List<Payment>,
     cardId: Long,
@@ -805,10 +826,17 @@ private fun StatementsListSheet(
                         val fromEmail = st.sourceMsgId.isNotBlank()
                         val stmtDate = LocalDate.ofEpochDay(st.statementEpochDay)
                         val billingTitle = Dates.long(stmtDate)
-                        val paidForStmt = (st.totalDuePaise != null && st.totalDuePaise <= 0L) ||
-                            (st.dueEpochDay?.let { dueDay ->
-                                payments.any { it.cardId == cardId && abs(it.dueEpochDay - dueDay) <= 10L }
-                            } ?: (lastCyclePaid && i == 0))
+                        val stDuePaise = Repo.effectiveStatementDuePaise(st, cardLimitPaise) ?: 0L
+                        val paidForStmtPaise = st.dueEpochDay?.let { dueDay ->
+                            payments.filter { it.cardId == cardId && abs(it.dueEpochDay - dueDay) <= 10L }.sumOf { it.amountPaise }
+                        } ?: if (lastCyclePaid && i == 0) stDuePaise else 0L
+                        val stmtPaySummary = Billing.evaluatePayment(
+                            totalBillPaise = stDuePaise,
+                            paidPaise = paidForStmtPaise,
+                            statementMinDuePaise = st.minDuePaise,
+                            issuer = cardIssuer,
+                        )
+                        val paidForStmt = stmtPaySummary.isPaid || (lastCyclePaid && i == 0 && stDuePaise <= 0L)
 
                         Row(
                             Modifier
@@ -854,12 +882,15 @@ private fun StatementsListSheet(
                                 Text(
                                     when {
                                         paidForStmt -> "Paid"
+                                        stmtPaySummary.isMinimumDuePaid -> "Minimum Due paid"
+                                        stmtPaySummary.isPartiallyPaid -> "Part paid"
                                         st.dueEpochDay != null -> "Due ${Dates.short(LocalDate.ofEpochDay(st.dueEpochDay))}"
                                         else -> Dates.short(stmtDate)
                                     },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = when {
-                                        paidForStmt -> Good
+                                        paidForStmt || stmtPaySummary.isMinimumDuePaid -> Good
+                                        stmtPaySummary.isPartiallyPaid -> Amber
                                         i == 0 && overdue -> Danger
                                         else -> MaterialTheme.colorScheme.onSurfaceVariant
                                     },
@@ -883,11 +914,14 @@ private fun DueAndLimitBentoGrid(
 ) {
     val c = cw.card
     val d = cw.due
+    val paySum = cw.paymentSummary
     val paid = c.outstandingPaise <= 0L
+    val minDuePaid = !paid && paySum?.isMinimumDuePaid == true
+    val partPaid = !paid && paySum?.isPartiallyPaid == true
     val accent = when {
-        !paid && (d.overdue || (c.hasDues && d.daysLeft <= 2)) -> Danger
-        !paid && c.hasDues && d.daysLeft <= 5 -> Amber
-        paid -> Good
+        paid || minDuePaid -> Good
+        d.overdue || (c.hasDues && d.daysLeft <= 2) -> Danger
+        (c.hasDues && d.daysLeft <= 5) || partPaid -> Amber
         else -> MaterialTheme.colorScheme.primary
     }
 
@@ -897,10 +931,11 @@ private fun DueAndLimitBentoGrid(
     ) {
         // Left Tile: Statement Due
         val dueEyebrow = when {
-            !c.hasDues && c.outstandingPaise > 0L -> "PENDING DUE"
+            !c.hasDues && c.outstandingPaise > 0L -> if (minDuePaid) "MINIMUM DUE PAID" else "PENDING DUE"
             !c.hasDues -> "BILLING DUE"
-            !paid && d.overdue -> "OVERDUE"
             paid -> "PAID"
+            minDuePaid -> "MINIMUM DUE PAID"
+            d.overdue -> "OVERDUE"
             else -> "DUE ${Dates.short(d.dueDate).uppercase()}"
         }
         val dueValue = when {
@@ -908,10 +943,12 @@ private fun DueAndLimitBentoGrid(
             else -> Money.inr(c.outstandingPaise, true)
         }
         val dueSub = when {
-            !c.hasDues && c.outstandingPaise > 0L -> "Add due date for alerts"
+            !c.hasDues && c.outstandingPaise > 0L -> if (minDuePaid) "Minimum Due paid" else "Add due date for alerts"
             !c.hasDues -> "Set cycle or import PDF"
             paid -> "Next ${Dates.short(d.dueDate)}"
+            minDuePaid -> "Min due paid · ${Dates.relative(d.daysLeft)}"
             else -> buildString {
+                if (partPaid) append("Part paid · ")
                 append(Dates.relative(d.daysLeft).replaceFirstChar { it.uppercase() })
                 if (minDue != null && c.outstandingPaise > 0L && minDue <= c.outstandingPaise) {
                     append(" · Min ${Money.inr(minDue, true)}")

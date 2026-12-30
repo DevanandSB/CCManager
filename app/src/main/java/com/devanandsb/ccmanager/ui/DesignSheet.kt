@@ -64,23 +64,24 @@ fun DesignSheet(issuer: String, nickname: String, selected: String?, onSelect: (
     )
     val scope = rememberCoroutineScope()
     var query by rememberSaveable { mutableStateOf("") }
-    var othersOpen by rememberSaveable { mutableStateOf(false) }
     fun done() { scope.launch { state.hide() }.invokeOnCompletion { if (!state.isVisible) onDismiss() } }
 
     val bankColor = remember(issuer) { Issuers.byName(issuer).color }
     val matched = remember(issuer, nickname) { CardArts.match(issuer, nickname) }
     val q = query.trim().lowercase()
-    val own = remember(issuer, q) {
-        CardArts.forBank(issuer).filter { q.isEmpty() || it.name.lowercase().contains(q) || it.bank.lowercase().contains(q) }
-    }
-    val others = remember(issuer, q) {
-        CardArts.all.filter { it.bank != issuer && (q.isEmpty() || it.name.lowercase().contains(q) || it.bank.lowercase().contains(q)) }
+    // Full freedom to select any card face across all banks (matching bank faces listed first).
+    val allDesigns = remember(issuer, q) {
+        val matches: (CardArt) -> Boolean = {
+            q.isEmpty() || it.name.lowercase().contains(q) || it.bank.lowercase().contains(q) || it.id.lowercase().contains(q)
+        }
+        val own = CardArts.forBank(issuer).filter(matches)
+        val others = CardArts.all.filter { it.bank != issuer && matches(it) }
+        (own + others).distinctBy { it.id }
     }
     val suggested = remember(q, issuer, matched) {
         q.isEmpty() || "auto".contains(q) || "bank colours".contains(q) || issuer.lowercase().contains(q) ||
             (matched != null && matched.name.lowercase().contains(q))
     }
-    val showOthers = othersOpen || q.isNotEmpty()
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -90,7 +91,7 @@ fun DesignSheet(issuer: String, nickname: String, selected: String?, onSelect: (
     ) {
         SecureDialogWindow()
         SheetTitle("Card design", "Done", ::done)
-        SheetSearchField(query, { query = it }, "Search designs, Paytm, AU, CSB, Jupiter…")
+        SheetSearchField(query, { query = it }, "Search Card Designs")
         LazyVerticalGrid(
             columns = GridCells.Fixed(2),
             contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 32.dp),
@@ -101,37 +102,20 @@ fun DesignSheet(issuer: String, nickname: String, selected: String?, onSelect: (
             if (suggested) {
                 header("Suggested")
                 item(key = "auto", contentType = "tile") {
-                    DesignTile("Auto", matched?.name ?: "Bank colours", selected == null, matched, bankColor) { onSelect(null) }
+                    DesignTile("Auto", null, selected == null, matched, bankColor) { onSelect(null) }
                 }
                 item(key = "bank", contentType = "tile") {
-                    DesignTile("Bank colours", issuer, selected == BANK_COLOURS, null, bankColor) { onSelect(BANK_COLOURS) }
+                    DesignTile("Bank colours", null, selected == BANK_COLOURS, null, bankColor) { onSelect(BANK_COLOURS) }
                 }
             }
-            if (own.isNotEmpty()) {
-                header(issuer)
-                items(own, key = { it.id }, contentType = { "tile" }) { a -> DesignTile(a.name, null, selected == a.id, a, bankColor) { onSelect(a.id) } }
-            }
-            if (others.isNotEmpty()) {
-                item(key = "others", span = { GridItemSpan(maxLineSpan) }, contentType = "section") {
-                    Row(
-                        Modifier.fillMaxWidth().padding(top = 8.dp).heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp))
-                            .clickable(enabled = q.isEmpty(), role = Role.Button, onClickLabel = if (showOthers) "Hide" else "Show") { othersOpen = !othersOpen }
-                            .semantics { stateDescription = if (showOthers) "Expanded" else "Collapsed" },
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        SheetSectionLabel("Other banks", Modifier.weight(1f))
-                        Text(others.size.toString(), style = MaterialTheme.typography.labelLarge.tabular, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        if (q.isEmpty()) Icon(
-                            if (showOthers) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown, null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 4.dp),
-                        )
-                    }
-                }
-                if (showOthers) items(others, key = { it.id }, contentType = { "tile" }) { a ->
-                    DesignTile(a.name, a.bank, selected == a.id, a, Issuers.byName(a.bank).color) { onSelect(a.id) }
+            if (allDesigns.isNotEmpty()) {
+                header("All card designs")
+                items(allDesigns, key = { it.id }, contentType = { "tile" }) { a ->
+                    // No variant names on card faces — pick any design freely.
+                    DesignTile(null, null, selected == a.id, a, Issuers.byName(a.bank).color) { onSelect(a.id) }
                 }
             }
-            if (!suggested && own.isEmpty() && others.isEmpty()) item(key = "none", span = { GridItemSpan(maxLineSpan) }, contentType = "empty") {
+            if (!suggested && allDesigns.isEmpty()) item(key = "none", span = { GridItemSpan(maxLineSpan) }, contentType = "empty") {
                 Text(
                     "No designs match \"${query.trim()}\".", style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 24.dp),
@@ -157,7 +141,7 @@ fun DesignSwatch(art: CardArt?, bankColor: Long, modifier: Modifier = Modifier) 
 }
 
 @Composable
-private fun DesignTile(title: String, subtitle: String?, selected: Boolean, art: CardArt?, bankColor: Long, onClick: () -> Unit) {
+private fun DesignTile(title: String?, subtitle: String?, selected: Boolean, art: CardArt?, bankColor: Long, onClick: () -> Unit) {
     val shape = RoundedCornerShape(16.dp)
     val ink = if (art != null) (if (art.light) Color(0xFF15171C) else Color.White) else cardInk(bankColor)
     val scrim = if (ink == Color.White) Color.Black.copy(alpha = 0.50f) else Color.White.copy(alpha = 0.65f)
@@ -172,13 +156,19 @@ private fun DesignTile(title: String, subtitle: String?, selected: Boolean, art:
             ),
     ) {
         DesignSwatch(art, bankColor, Modifier.matchParentSize())
-        Column(
-            Modifier.align(Alignment.BottomStart).fillMaxWidth()
-                .background(Brush.verticalGradient(listOf(Color.Transparent, scrim)))
-                .padding(start = 10.dp, end = 10.dp, top = 16.dp, bottom = 8.dp),
-        ) {
-            Text(title, color = ink, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            subtitle?.let { Text(it, color = ink.copy(alpha = 0.85f), style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+        if (!title.isNullOrBlank() || !subtitle.isNullOrBlank()) {
+            Column(
+                Modifier.align(Alignment.BottomStart).fillMaxWidth()
+                    .background(Brush.verticalGradient(listOf(Color.Transparent, scrim)))
+                    .padding(start = 10.dp, end = 10.dp, top = 16.dp, bottom = 8.dp),
+            ) {
+                title?.let {
+                    Text(it, color = ink, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                subtitle?.let {
+                    Text(it, color = ink.copy(alpha = 0.85f), style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
         }
         if (selected) Box(
             Modifier.align(Alignment.TopEnd).padding(8.dp).size(24.dp).clip(CircleShape).background(primary),

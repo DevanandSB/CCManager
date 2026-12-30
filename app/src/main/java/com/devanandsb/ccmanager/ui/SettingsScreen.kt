@@ -152,7 +152,6 @@ fun SettingsScreen(
     var fingerprintLock by remember { mutableStateOf(prefs.appLockEnabled) }
     var timeout by remember { mutableIntStateOf(prefs.lockTimeoutSec) }
     var allowScreenshots by remember { mutableStateOf(prefs.allowScreenshots) }
-    var offlineOnly by remember { mutableStateOf(prefs.offlineOnlyMode) }
     var completeLockdown by remember { mutableStateOf(prefs.completeDataLockdown) }
     var leads by remember { mutableStateOf(prefs.defaultLeads) }
     var reminderHour by remember { mutableIntStateOf(prefs.defaultReminderHour) }
@@ -168,7 +167,6 @@ fun SettingsScreen(
         tick++
         fingerprintLock = prefs.appLockEnabled
         allowScreenshots = prefs.allowScreenshots
-        offlineOnly = prefs.offlineOnlyMode
         completeLockdown = prefs.completeDataLockdown
     }
     val deviceSecure = remember(tick, inspection) { inspection || Auth.deviceSecure(context) }
@@ -286,6 +284,7 @@ fun SettingsScreen(
                         HardwareKeyManager.deleteKey()
                         MailCrypt.destroyKey()
                         ProfileCrypt.destroyKeys()
+                        com.devanandsb.ccmanager.data.StatementPdfStore.deleteAll(context)
                     }
                     clearAllUiState(context)
                     Reminders.clearHistory(context)
@@ -295,7 +294,6 @@ fun SettingsScreen(
                     prefs.completeDataLockdown = false
                     prefs.allowScreenshots = false
                     lastBackup = 0L
-                    offlineOnly = false
                     completeLockdown = false
                     allowScreenshots = false
                     onAllowScreenshotsChanged(false)
@@ -484,7 +482,7 @@ fun SettingsScreen(
                                     CatalogSyncWorker.disable(context)
                                     Notifications.cancelAll(context)
                                 } else {
-                                    if (!offlineOnly && connectedAccounts.isNotEmpty()) SyncWorker.enable(context)
+                                    if (!prefs.offlineOnlyMode && connectedAccounts.isNotEmpty()) SyncWorker.enable(context)
                                 }
                             }
                             val toggleCompleteLockdown: (Boolean) -> Unit = { enable ->
@@ -525,7 +523,7 @@ fun SettingsScreen(
                                 onCheckedChange = toggleCompleteLockdown,
                             )
 
-                            val securityReport = remember(tick, fingerprintLock, timeout, offlineOnly, completeLockdown, connectedAccounts.size, inspection) {
+                            val securityReport = remember(tick, fingerprintLock, timeout, completeLockdown, connectedAccounts.size, inspection) {
                                 if (inspection) null else SecurityAudit.inspect(context, prefs, connectedAccounts.size)
                             }
                             if (securityReport != null && !securityReport.fullyProtected) {
@@ -653,27 +651,8 @@ fun SettingsScreen(
                             }
                         }
 
-                        Panel(padded = false) {
-                            SettingsSwitchRow(
-                                icon = Icons.Outlined.WifiOff,
-                                title = "100% offline mode",
-                                subtitle = when {
-                                    completeLockdown -> "Enforced by Complete Data Lockdown"
-                                    offlineOnly -> "Everything works offline except Gmail sync"
-                                    else -> "Everything works offline except Gmail sync"
-                                },
-                                iconTint = MaterialTheme.colorScheme.primary,
-                                checked = offlineOnly || completeLockdown,
-                                enabled = !completeLockdown,
-                                onCheckedChange = { checked ->
-                                    offlineOnly = checked
-                                    prefs.offlineOnlyMode = checked
-                                    if (checked || completeLockdown) SyncWorker.disable(context)
-                                    else if (connectedAccounts.isNotEmpty()) SyncWorker.enable(context)
-                                },
-                            )
-                            if (connectedAccounts.isNotEmpty()) {
-                                RowDivider(inset = true)
+                        if (connectedAccounts.isNotEmpty()) {
+                            Panel(padded = false) {
                                 val isDark = LocalIsDark.current
                                 val mailCircleBg = if (isDark) {
                                     MaterialTheme.colorScheme.secondaryContainer

@@ -327,6 +327,14 @@ class MainActivity : FragmentActivity() {
                                 pendingImportKeyAfterAdd = o.key.takeIf { it.isNotBlank() }
                             }
                         }
+                        o.code == "duplicate" || o.code == "duplicate_reprocess" -> {
+                            if (fromUnlockScreen) nav.popBackStack()
+                            android.widget.Toast.makeText(
+                                this@MainActivity,
+                                "This statement already exists.",
+                                android.widget.Toast.LENGTH_LONG,
+                            ).show()
+                        }
                         o.statementId != null -> {
                             pendingImportError = null
                             android.widget.Toast.makeText(this@MainActivity, o.message, android.widget.Toast.LENGTH_LONG).show()
@@ -337,14 +345,6 @@ class MainActivity : FragmentActivity() {
                             } else {
                                 nav.navigate("statement/${o.statementId}")
                             }
-                        }
-                        o.code == "duplicate" -> {
-                            if (fromUnlockScreen) nav.popBackStack()
-                            android.widget.Toast.makeText(this@MainActivity, o.message, android.widget.Toast.LENGTH_LONG).show()
-                        }
-                        o.code == "duplicate_reprocess" -> {
-                            if (fromUnlockScreen) nav.popBackStack()
-                            importPrompt = o
                         }
                         o.code in setOf("statement_mismatch", "not_statement_bank_doc", "not_valid_statement") -> {
                             pendingCardPrefill = null
@@ -889,34 +889,6 @@ class MainActivity : FragmentActivity() {
                     }
                     importPrompt?.takeIf { !locked && !showSplash }?.let { prompt ->
                         when (prompt.code) {
-                            "duplicate_reprocess" -> {
-                                ConfirmDialog(
-                                    title = "Reprocess this statement?",
-                                    body = "The exact PDF is already saved. Reprocessing will replace its extracted summary and transactions; manual edits to this statement's transactions will be lost.",
-                                    confirmLabel = "Reprocess",
-                                    destructive = true,
-                                    onDismiss = {
-                                        importPrompt = null
-                                        scope.launch { StatementSync.discardPending(this@MainActivity, prompt.key) }
-                                    },
-                                    onConfirm = {
-                                        importPrompt = null
-                                        var reprocessJob: kotlinx.coroutines.Job? = null
-                                        reprocessJob = scope.launch {
-                                            statementLoading.begin(scope, "statement.pdf", onCancel = { reprocessJob?.cancel() })
-                                            var result: StatementSync.Outcome? = null
-                                            try {
-                                                result = StatementSync.reprocessDuplicate(this@MainActivity, prompt.key)
-                                                handleImportOutcome(result, result.matchedCardId, false, null, null)
-                                            } catch (_: kotlinx.coroutines.CancellationException) {
-                                                // Cancelled by user.
-                                            } finally {
-                                                statementLoading.end(scope, success = result?.statementId != null)
-                                            }
-                                        }
-                                    },
-                                )
-                            }
                             "confirm_card_match" -> {
                                 val detectedSummary = listOfNotNull(
                                     prompt.detectedIssuer?.takeIf { it != "Other" },

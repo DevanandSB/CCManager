@@ -18,6 +18,7 @@ import android.graphics.Typeface
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import androidx.core.app.RemoteInput
 import androidx.core.content.ContextCompat
 import androidx.core.graphics.createBitmap
 import androidx.core.net.toUri
@@ -38,6 +39,7 @@ object Notifications {
     const val EXTRA_OPEN_CARD = "open_card"
     const val EXTRA_OPEN_STATEMENT = "open_statement"
     const val EXTRA_OPEN_UPLOAD = "open_upload"
+    const val KEY_PAID_AMOUNT = "reply_paid_amount"
 
     fun createChannel(context: Context) {
         val ch = NotificationChannel(CHANNEL, "Bill reminders", NotificationManager.IMPORTANCE_HIGH)
@@ -64,7 +66,29 @@ object Notifications {
     private fun isDataLockdownActive(context: Context): Boolean =
         runCatching { com.devanandsb.ccmanager.CardsApp.from(context).prefs.completeDataLockdown }.getOrDefault(false)
 
-    fun showDue(context: Context, cw: CardWithDue, minDuePaise: Long? = null) {
+    private fun buildAlreadyPaidAction(
+        context: Context,
+        cardId: Long,
+        dueEpoch: Long,
+        pendingPaise: Long,
+    ): NotificationCompat.Action {
+        val suggested = if (pendingPaise > 0L) Money.toInput(pendingPaise) else "0"
+        val remoteInput = RemoteInput.Builder(KEY_PAID_AMOUNT)
+            .setLabel("Enter paid amount (e.g. $suggested)")
+            .setAllowFreeFormInput(true)
+            .build()
+        return NotificationCompat.Action.Builder(
+            0,
+            "Already paid",
+            ActionReceiver.replyIntent(context, cardId, dueEpoch),
+        )
+            .addRemoteInput(remoteInput)
+            .setAllowGeneratedReplies(false)
+            .setShowsUserInterface(false)
+            .build()
+    }
+
+    fun showDue(context: Context, cw: CardWithDue, minDuePaise: Long? = null, feedbackText: String? = null) {
         if (isDataLockdownActive(context)) return
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -73,15 +97,24 @@ object Notifications {
         val c = cw.card
         val due = cw.due
         val dueEpoch = due.dueDate.toEpochDay()
-        val total = if (c.outstandingPaise > 0) Money.inr(c.outstandingPaise, true) else "₹0"
-        val min = minDuePaise?.takeIf { it > 0L }?.let { Money.inr(it, true) }
+        val summary = cw.paymentSummary
+        val pendingPaise = c.outstandingPaise.coerceAtLeast(0L)
+        val pendingText = if (pendingPaise > 0L) Money.inr(pendingPaise, true) else "₹0"
+        val effMin = summary?.minDuePaise?.takeIf { it > 0L }
+            ?: minDuePaise?.takeIf { it > 0L }
+            ?: com.devanandsb.ccmanager.domain.Billing.estimatedMinimumDuePaise(pendingPaise, c.issuer)
+        val minText = effMin.takeIf { it > 0L }?.let { Money.inr(it, true) }
+        val minDuePaid = summary?.isMinimumDuePaid == true
         val dueLong = Dates.long(due.dueDate)
         val badgeText = when {
+            minDuePaid -> "Minimum Due paid"
             due.daysLeft < 0 -> "${-due.daysLeft}d overdue"
             due.daysLeft == 0L -> "Due today"
             else -> "${due.daysLeft}d left"
         }
         val headline = when {
+            !feedbackText.isNullOrBlank() -> feedbackText
+            minDuePaid -> "Minimum Due paid · Pending $pendingText"
             due.daysLeft < 0 -> "Bill overdue by ${-due.daysLeft} day${if (due.daysLeft == -1L) "" else "s"}"
             due.daysLeft == 0L -> "Bill due today"
             due.daysLeft == 1L -> "Bill due tomorrow"
@@ -100,35 +133,75 @@ object Notifications {
         val banner = createBillBannerBitmap(
             card = c,
             badgeText = badgeText,
-            isUrgent = due.daysLeft <= 3,
+            isUrgent = !minDuePaid && due.daysLeft <= 3,
+            isMinDuePaid = minDuePaid,
             dueDateText = dueLong,
-            minDueText = min,
-            totalDueText = total,
+            minDueText = minText,
+            pendingAmountText = pendingText,
         )
 
+        val collapsedText = buildString {
+            append("Pending $pendingText · Due $dueLong")
+            if (minDuePaid) append(" · Minimum Due paid")
+        }
         val n = NotificationCompat.Builder(context, CHANNEL)
             .setSmallIcon(R.drawable.ic_stat_card)
             .setLargeIcon(createSmallCardBitmap(c))
             .setColor(c.color.toInt())
             .setSubText("${c.issuer} · •• ${c.last4}")
-            .setContentTitle("${c.nickname} · $total")
-            .setContentText("${c.issuer} · Due $dueLong")
+            .setContentTitle("${c.nickname} •• ${c.last4}")
+            .setContentText(collapsedText)
             .setStyle(
                 NotificationCompat.BigPictureStyle()
                     .bigPicture(banner)
                     .bigLargeIcon(null as Bitmap?)
                     .setBigContentTitle(headline)
-                    .setSummaryText("Your ${c.nickname} statement is ready for payment."),
+                    .setSummaryText("•• ${c.last4} · Pending $pendingText · Due $dueLong"),
             )
             .setCategory(NotificationCompat.CATEGORY_REMINDER)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setContentIntent(open)
             .setAutoCancel(true)
-            .addAction(0, "Mark as paid", ActionReceiver.intent(context, ActionReceiver.ACTION_PAID, c.id, dueEpoch))
+            .addAction(buildAlreadyPaidAction(context, c.id, dueEpoch, pendingPaise))
             .addAction(0, "Remind later", ActionReceiver.intent(context, ActionReceiver.ACTION_SNOOZE, c.id, dueEpoch))
             .build()
         NotificationManagerCompat.from(context).notify(notificationId(c.id), n)
+    }
+
+    /** Shows a concise confirmation update right after inline notification reply marks a bill fully paid. */
+    fun showPaidConfirmation(context: Context, card: Card, paidPaise: Long, remainingPaise: Long, minDuePaid: Boolean) {
+        if (isDataLockdownActive(context)) return
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) return
+        val open = PendingIntent.getActivity(
+            context, notificationId(card.id),
+            Intent(context, MainActivity::class.java)
+                .setData("cards://card/${card.id}".toUri())
+                .putExtra(EXTRA_OPEN_CARD, card.id)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val paidStr = Money.inr(paidPaise, true)
+        val body = when {
+            remainingPaise <= 0L -> "$paidStr recorded · Paid in full"
+            minDuePaid -> "$paidStr recorded · Minimum Due paid · Pending ${Money.inr(remainingPaise, true)}"
+            else -> "$paidStr recorded · Pending ${Money.inr(remainingPaise, true)}"
+        }
+        val n = NotificationCompat.Builder(context, CHANNEL)
+            .setSmallIcon(R.drawable.ic_stat_card)
+            .setLargeIcon(createSmallCardBitmap(card))
+            .setColor(card.color.toInt())
+            .setSubText("${card.issuer} · •• ${card.last4}")
+            .setContentTitle("${card.nickname} •• ${card.last4}")
+            .setContentText(body)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setContentIntent(open)
+            .setAutoCancel(true)
+            .build()
+        NotificationManagerCompat.from(context).notify(notificationId(card.id), n)
     }
 
     fun showStatement(context: Context, card: Card, s: Statement) {
@@ -137,18 +210,22 @@ object Notifications {
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) return
+        val pendingPaise = (s.totalDuePaise ?: card.outstandingPaise).coerceAtLeast(0L)
         val total = s.totalDuePaise?.let { Money.inr(it, true) } ?: "See statement"
-        val min = s.minDuePaise?.takeIf { it > 0L }?.let { Money.inr(it, true) }
+        val effMin = com.devanandsb.ccmanager.domain.Billing.effectiveMinimumDuePaise(pendingPaise, s.minDuePaise, card.issuer)
+        val min = effMin.takeIf { it > 0L }?.let { Money.inr(it, true) }
         val dueDate = s.dueEpochDay?.let { LocalDate.ofEpochDay(it) }
         val dueLong = dueDate?.let { Dates.long(it) } ?: "Check app"
         val daysLeft = dueDate?.let { ChronoUnit.DAYS.between(LocalDate.now(), it) }
         val badgeText = when {
+            pendingPaise <= 0L -> "Paid"
             daysLeft == null -> "New bill"
             daysLeft < 0 -> "${-daysLeft}d overdue"
             daysLeft == 0L -> "Due today"
             else -> "${daysLeft}d left"
         }
         val headline = when {
+            pendingPaise <= 0L -> "Statement paid · ₹0 due"
             daysLeft == null -> "New statement ready"
             daysLeft < 0 -> "Bill overdue by ${-daysLeft} day${if (daysLeft == -1L) "" else "s"}"
             daysLeft == 0L -> "Bill due today"
@@ -168,10 +245,11 @@ object Notifications {
         val banner = createBillBannerBitmap(
             card = card,
             badgeText = badgeText,
-            isUrgent = daysLeft != null && daysLeft <= 3,
+            isUrgent = pendingPaise > 0L && daysLeft != null && daysLeft <= 3,
+            isMinDuePaid = false,
             dueDateText = dueLong,
             minDueText = min,
-            totalDueText = total,
+            pendingAmountText = total,
         )
 
         val builder = NotificationCompat.Builder(context, CHANNEL_STATEMENTS)
@@ -179,14 +257,14 @@ object Notifications {
             .setLargeIcon(createSmallCardBitmap(card))
             .setColor(card.color.toInt())
             .setSubText("${card.issuer} · •• ${card.last4}")
-            .setContentTitle("${card.nickname} · $total")
-            .setContentText("${card.issuer} · Due $dueLong")
+            .setContentTitle("${card.nickname} •• ${card.last4}")
+            .setContentText("Pending $total · Due $dueLong")
             .setStyle(
                 NotificationCompat.BigPictureStyle()
                     .bigPicture(banner)
                     .bigLargeIcon(null as Bitmap?)
                     .setBigContentTitle(headline)
-                    .setSummaryText("Your ${card.nickname} statement is ready for payment."),
+                    .setSummaryText("•• ${card.last4} · Pending $total · Due $dueLong"),
             )
             .setCategory(NotificationCompat.CATEGORY_REMINDER)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
@@ -194,14 +272,14 @@ object Notifications {
             .setContentIntent(open)
             .setAutoCancel(true)
 
-        if (s.dueEpochDay != null && (s.totalDuePaise ?: 0L) > 0L) {
-            builder.addAction(0, "Mark as paid", ActionReceiver.intent(context, ActionReceiver.ACTION_PAID, card.id, s.dueEpochDay))
+        if (s.dueEpochDay != null && pendingPaise > 0L) {
+            builder.addAction(buildAlreadyPaidAction(context, card.id, s.dueEpochDay, pendingPaise))
             builder.addAction(0, "Remind later", ActionReceiver.intent(context, ActionReceiver.ACTION_SNOOZE, card.id, s.dueEpochDay))
         }
         NotificationManagerCompat.from(context).notify(notificationId(card.id), builder.build())
     }
 
-    /** Sends a realistic BigPictureStyle test notification matching Android 17 / Hello OS notification shade. */
+    /** Sends a realistic BigPictureStyle test notification matching the redesigned card-face layout. */
     fun sendTestPreview(context: Context, sample: CardWithDue?): Boolean {
         if (isDataLockdownActive(context)) return false
         if (Build.VERSION.SDK_INT >= 33 &&
@@ -211,7 +289,7 @@ object Notifications {
         val previewCard = sample?.card ?: Card(
             id = 999_001L,
             nickname = "Demo Card",
-            issuer = "Sample Bank",
+            issuer = "HDFC Bank",
             network = "Visa",
             last4 = "4321",
             color = 0xFF9C6C19L,
@@ -220,17 +298,21 @@ object Notifications {
         val dueDate = sample?.due?.dueDate ?: LocalDate.of(2026, 12, 15)
         val daysLeft = sample?.due?.daysLeft ?: 2L
         val amountPaise = sample?.card?.outstandingPaise?.takeIf { it > 0L } ?: 339_662L
-        val minPaise = (amountPaise / 20L).coerceAtLeast(10_000L)
+        val minPaise = sample?.paymentSummary?.minDuePaise?.takeIf { it > 0L }
+            ?: com.devanandsb.ccmanager.domain.Billing.estimatedMinimumDuePaise(amountPaise, previewCard.issuer)
+        val minDuePaid = sample?.paymentSummary?.isMinimumDuePaid == true
 
-        val total = Money.inr(amountPaise, true)
+        val pendingText = Money.inr(amountPaise, true)
         val min = Money.inr(minPaise, true)
         val dueLong = Dates.long(dueDate)
         val badgeText = when {
+            minDuePaid -> "Minimum Due paid"
             daysLeft < 0 -> "${-daysLeft}d overdue"
             daysLeft == 0L -> "Due today"
             else -> "${daysLeft}d left"
         }
         val headline = when {
+            minDuePaid -> "Minimum Due paid · Pending $pendingText"
             daysLeft < 0 -> "Bill overdue by ${-daysLeft} day${if (daysLeft == -1L) "" else "s"}"
             daysLeft == 0L -> "Bill due today"
             daysLeft == 1L -> "Bill due tomorrow"
@@ -246,24 +328,25 @@ object Notifications {
         val banner = createBillBannerBitmap(
             card = previewCard,
             badgeText = badgeText,
-            isUrgent = daysLeft <= 3,
+            isUrgent = !minDuePaid && daysLeft <= 3,
+            isMinDuePaid = minDuePaid,
             dueDateText = dueLong,
             minDueText = min,
-            totalDueText = total,
+            pendingAmountText = pendingText,
         )
         val n = NotificationCompat.Builder(context, CHANNEL)
             .setSmallIcon(R.drawable.ic_stat_card)
             .setLargeIcon(createSmallCardBitmap(previewCard))
             .setColor(previewCard.color.toInt())
             .setSubText("${previewCard.issuer} · Preview")
-            .setContentTitle("${previewCard.nickname} · $total")
-            .setContentText("${previewCard.issuer} · Due $dueLong")
+            .setContentTitle("${previewCard.nickname} •• ${previewCard.last4}")
+            .setContentText("Pending $pendingText · Due $dueLong")
             .setStyle(
                 NotificationCompat.BigPictureStyle()
                     .bigPicture(banner)
                     .bigLargeIcon(null as Bitmap?)
                     .setBigContentTitle(headline)
-                    .setSummaryText("Your ${previewCard.nickname} statement is ready for payment."),
+                    .setSummaryText("•• ${previewCard.last4} · Pending $pendingText · Due $dueLong"),
             )
             .setCategory(NotificationCompat.CATEGORY_REMINDER)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
@@ -276,141 +359,225 @@ object Notifications {
     }
 
     /**
-     * Renders the wide BigPictureStyle credit-card banner inside expanded Android notifications,
-     * showing Bank Name, Card Nickname + last 4, Urgency Pill, Due Date, Min Due, and Due Amount.
+     * Renders a crisp wide BigPictureStyle banner featuring the actual miniature Card Face on the left
+     * and Pending Amount, Due Date, Card Last 4 Digits, and Minimum Due / Minimum Due paid status on the right.
      */
     private fun createBillBannerBitmap(
         card: Card,
         badgeText: String,
         isUrgent: Boolean,
+        isMinDuePaid: Boolean,
         dueDateText: String,
         minDueText: String?,
-        totalDueText: String,
+        pendingAmountText: String,
     ): Bitmap {
-        val w = 960
+        val w = 1040
         val h = 440
         val bmp = createBitmap(w, h)
         val canvas = Canvas(bmp)
 
-        val rect = RectF(10f, 10f, w - 10f, h - 10f)
-        val radius = 42f
-
-        val art = CardArts.resolve(card)
-        val isLightCard = art?.light == true
-        val gradientColors = when {
-            art != null && !isLightCard && art.colors.size >= 2 -> art.colors.map { darken(it.toInt(), 0.78f) }.toIntArray()
-            else -> intArrayOf(Color.rgb(34, 36, 42), Color.rgb(24, 25, 29))
-        }
-        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        // Outer Brushed Platinum dark surface container
+        val outerRect = RectF(4f, 4f, w - 4f, h - 4f)
+        val outerBg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             shader = LinearGradient(
                 0f, 0f, w.toFloat(), h.toFloat(),
-                gradientColors, null, Shader.TileMode.CLAMP,
+                intArrayOf(Color.rgb(24, 26, 32), Color.rgb(17, 18, 22)),
+                null,
+                Shader.TileMode.CLAMP,
             )
         }
-        canvas.drawRoundRect(rect, radius, radius, bgPaint)
+        canvas.drawRoundRect(outerRect, 36f, 36f, outerBg)
+        canvas.drawRoundRect(
+            outerRect,
+            36f,
+            36f,
+            Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeWidth = 2f
+                color = Color.argb(42, 255, 255, 255)
+            },
+        )
 
-        // Subtle card-color glow accent in top-right
-        val accentHex = art?.accent?.firstOrNull()?.toInt() ?: card.color.toInt()
-        val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(38, Color.red(accentHex), Color.green(accentHex), Color.blue(accentHex))
+        // Left side: physical Card Face (1.586 aspect ratio: 430 x 271)
+        val cardLeft = 36f
+        val cardTop = 84f
+        val cardW = 420f
+        val cardH = 265f
+        val cardRect = RectF(cardLeft, cardTop, cardLeft + cardW, cardTop + cardH)
+        val art = CardArts.resolve(card)
+        val isLightCard = art?.light == true
+        val cardStops = when {
+            art != null && art.colors.size >= 2 -> art.colors.map { it.toInt() }.toIntArray()
+            else -> intArrayOf(card.color.toInt(), darken(card.color.toInt(), 0.56f))
         }
-        canvas.drawCircle(w - 110f, 95f, 190f, glowPaint)
+        val cardPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(
+                cardRect.left, cardRect.top, cardRect.right, cardRect.bottom,
+                cardStops, null, Shader.TileMode.CLAMP,
+            )
+        }
+        canvas.drawRoundRect(cardRect, 26f, 26f, cardPaint)
+        // Subtle card sheen border
+        canvas.drawRoundRect(
+            cardRect,
+            26f,
+            26f,
+            Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeWidth = 2f
+                color = if (isLightCard) Color.argb(40, 0, 0, 0) else Color.argb(65, 255, 255, 255)
+            },
+        )
+        val cardInk = if (isLightCard) Color.rgb(21, 23, 28) else Color.WHITE
+        val cardDim = if (isLightCard) Color.argb(175, 21, 23, 28) else Color.argb(190, 255, 255, 255)
 
-        // Subtle outer border rim
-        val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeWidth = 2.5f
-            color = Color.argb(46, 255, 255, 255)
-        }
-        canvas.drawRoundRect(rect, radius, radius, borderPaint)
+        // Bank badge + Card Nickname inside card face
+        val badgeCx = cardLeft + 44f
+        val badgeCy = cardTop + 46f
+        canvas.drawCircle(badgeCx, badgeCy, 22f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = if (isLightCard) Color.argb(26, 0, 0, 0) else Color.argb(45, 255, 255, 255)
+        })
+        canvas.drawText(
+            card.issuer.trim().take(2).uppercase(),
+            badgeCx,
+            badgeCy + 6.5f,
+            Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = cardInk
+                textSize = 16f
+                textAlign = Paint.Align.CENTER
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            },
+        )
+        val nickText = if (card.nickname.length > 18) card.nickname.take(17) + "…" else card.nickname
+        canvas.drawText(
+            nickText,
+            cardLeft + 78f,
+            cardTop + 43f,
+            Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = cardInk
+                textSize = 23f
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            },
+        )
+        canvas.drawText(
+            card.issuer,
+            cardLeft + 78f,
+            cardTop + 67f,
+            Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = cardDim
+                textSize = 16f
+            },
+        )
 
-        // Top row: Circular bank badge + Bank Name + Card Nickname •• last4 + Status Pill
-        val pad = 48f
-        val emblemCenter = pad + 32f
-        val emblemCy = pad + 38f
-        val emblemBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(38, 255, 255, 255)
-        }
-        canvas.drawCircle(emblemCenter, emblemCy, 32f, emblemBgPaint)
-        val bankInitial = card.issuer.trim().take(2).uppercase()
-        val emblemTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
-            textSize = 24f
-            textAlign = Paint.Align.CENTER
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-        }
-        canvas.drawText(bankInitial, emblemCenter, emblemCy + 8.5f, emblemTextPaint)
+        // Card last 4 digits prominently inside Card Face
+        canvas.drawText(
+            "••••  ${card.last4}",
+            cardLeft + 26f,
+            cardTop + cardH - 58f,
+            Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = cardInk
+                textSize = 26f
+                letterSpacing = 0.08f
+                typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+            },
+        )
 
-        val issuerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(204, 242, 242, 245)
-            textSize = 25f
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
-        }
-        canvas.drawText(card.issuer, pad + 84f, pad + 26f, issuerPaint)
+        // Network label bottom-right of Card Face
+        canvas.drawText(
+            card.network.uppercase(),
+            cardRect.right - 26f,
+            cardTop + cardH - 26f,
+            Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = cardDim
+                textSize = 18f
+                textAlign = Paint.Align.RIGHT
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            },
+        )
+        canvas.drawText(
+            "LAST 4: ${card.last4}",
+            cardLeft + 26f,
+            cardTop + cardH - 26f,
+            Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = cardDim
+                textSize = 15f
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            },
+        )
 
-        val nickPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
-            textSize = 33f
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-        }
-        canvas.drawText("${card.nickname} •• ${card.last4}", pad + 84f, pad + 64f, nickPaint)
+        // Right side: Status pill + Pending Amount + Due Date + Min Due
+        val rx = cardRect.right + 44f
+        val rightEdge = w - 40f
 
-        // Top-right Urgency Pill
-        val pillBg = if (isUrgent) Color.rgb(255, 218, 214) else Color.rgb(209, 247, 227)
-        val pillInk = if (isUrgent) Color.rgb(147, 0, 10) else Color.rgb(6, 78, 43)
+        // Urgency / Minimum Due paid pill
+        val (pillBg, pillInk) = when {
+            isMinDuePaid -> Color.rgb(209, 247, 227) to Color.rgb(6, 78, 43)
+            isUrgent -> Color.rgb(255, 218, 214) to Color.rgb(147, 0, 10)
+            else -> Color.rgb(44, 48, 61) to Color.rgb(223, 226, 243)
+        }
         val pillTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = pillInk
-            textSize = 25f
+            textSize = 22f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         }
-        val pillTextW = pillTextPaint.measureText(badgeText)
-        val pillW = pillTextW + 44f
-        val pillRect = RectF(w - pad - pillW, pad + 8f, w - pad, pad + 60f)
-        canvas.drawRoundRect(pillRect, 26f, 26f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = pillBg })
-        canvas.drawText(badgeText, pillRect.left + 22f, pillRect.top + 35f, pillTextPaint)
+        val pillW = pillTextPaint.measureText(badgeText) + 36f
+        val pillRect = RectF(rx, 46f, rx + pillW, 92f)
+        canvas.drawRoundRect(pillRect, 23f, 23f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = pillBg })
+        canvas.drawText(badgeText, pillRect.left + 18f, pillRect.top + 31f, pillTextPaint)
+
+        // Pending Amount hero
+        val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(184, 186, 196)
+            textSize = 21f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+        canvas.drawText("PENDING AMOUNT", rx, 152f, labelPaint)
+        canvas.drawText(
+            pendingAmountText,
+            rx,
+            218f,
+            Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.rgb(243, 244, 246)
+                textSize = 58f
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            },
+        )
 
         // Hairline divider
-        val divY = 212f
-        canvas.drawLine(pad, divY, w - pad, divY, Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(42, 255, 255, 255)
+        canvas.drawLine(rx, 256f, rightEdge, 256f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(46, 255, 255, 255)
             strokeWidth = 2f
         })
 
-        // Bottom row: Due date | Optional Min due | Due amount
-        val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(190, 242, 242, 245)
-            textSize = 24f
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
-        }
-        val valPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
-            textSize = 32f
+        // Bottom metadata row: Due date & Minimum due
+        val metaValPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(243, 244, 246)
+            textSize = 28f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         }
-        val labelY = 276f
-        val valueY = 332f
+        canvas.drawText("DUE DATE", rx, 304f, labelPaint)
+        canvas.drawText(dueDateText, rx, 344f, metaValPaint)
 
-        // Left: Due date
-        canvas.drawText("Due date", pad, labelY, labelPaint)
-        canvas.drawText(dueDateText, pad, valueY, valPaint)
-
-        // Center: Minimum Amount Due (when available)
         if (!minDueText.isNullOrBlank()) {
-            val midX = w * 0.41f
-            canvas.drawText("Min due", midX, labelY, labelPaint)
-            canvas.drawText(minDueText, midX, valueY, valPaint)
+            val rightLabel = Paint(labelPaint).apply { textAlign = Paint.Align.RIGHT }
+            val rightVal = Paint(metaValPaint).apply {
+                textAlign = Paint.Align.RIGHT
+                if (isMinDuePaid) color = Color.rgb(52, 211, 153)
+            }
+            canvas.drawText(if (isMinDuePaid) "MIN DUE PAID" else "MINIMUM DUE", rightEdge, 304f, rightLabel)
+            canvas.drawText(minDueText, rightEdge, 344f, rightVal)
         }
 
-        // Right: Total Due Amount (right-aligned large tabular headline)
-        val rightLabelPaint = Paint(labelPaint).apply { textAlign = Paint.Align.RIGHT }
-        val amtPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
-            textSize = 52f
-            textAlign = Paint.Align.RIGHT
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-        }
-        canvas.drawText("Due amount", w - pad, labelY, rightLabelPaint)
-        canvas.drawText(totalDueText, w - pad, 344f, amtPaint)
+        // Subtle footer hint on right side
+        canvas.drawText(
+            "Tap Already paid to enter amount",
+            rx,
+            396f,
+            Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.argb(145, 184, 186, 196)
+                textSize = 18f
+            },
+        )
 
         return bmp
     }

@@ -158,25 +158,32 @@ private val CardPaidDarkSurfaceCheck = Color(0xFF059669)
 private val CardPaidLightSurfaceBg = Color(0xFF111827)
 private val CardPaidLightSurfaceFg = Color.White
 private val CardPaidLightSurfaceCheck = Color(0xFF34D399)
+private val CardMinDuePaidBg = Color(0xFFD1F7E3)
+private val CardMinDuePaidFg = Color(0xFF064E2B)
 
 fun dueBadge(cw: CardWithDue): BadgeStyle {
     val d = cw.due
     val reallyPaid = cw.card.outstandingPaise <= 0L
+    val minDuePaid = !reallyPaid && cw.paymentSummary?.isMinimumDuePaid == true
+    val partPaid = !reallyPaid && cw.paymentSummary?.isPartiallyPaid == true
     return when {
-        !reallyPaid && d.overdue -> BadgeStyle(if (d.daysLeft == -1L) "Overdue 1d" else "Overdue ${-d.daysLeft}d", CardRed, Color.White)
         reallyPaid -> BadgeStyle("Paid", CardPaidDarkSurfaceBg, CardPaidDarkSurfaceFg)
+        minDuePaid -> BadgeStyle("Minimum Due paid", CardMinDuePaidBg, CardMinDuePaidFg)
+        d.overdue -> BadgeStyle(if (d.daysLeft == -1L) "Overdue 1d" else "Overdue ${-d.daysLeft}d", CardRed, Color.White)
         d.daysLeft == 0L -> BadgeStyle("Due today", CardRed, Color.White)
         d.daysLeft <= 2 -> BadgeStyle("Due in ${d.daysLeft}d", CardRed, Color.White)
         d.daysLeft <= 5 -> BadgeStyle("Due in ${d.daysLeft}d", CardAmber, Color(0xFF231600))
+        partPaid -> BadgeStyle("Part paid", CardAmber, Color(0xFF231600))
         else -> BadgeStyle("Due in ${d.daysLeft}d", Color.White.copy(alpha = 0.20f), Color.White)
     }
 }
 
 private fun dueDotColor(cw: CardWithDue): Color {
     val d = cw.due
+    val partPaid = cw.paymentSummary?.isPartiallyPaid == true
     return when {
         d.overdue || d.daysLeft <= 2 -> Color.White
-        d.daysLeft <= 5 -> Color(0xFF6B3B00)
+        d.daysLeft <= 5 || partPaid -> Color(0xFF6B3B00)
         else -> Color.White.copy(alpha = 0.85f)
     }
 }
@@ -185,17 +192,19 @@ private fun dueDotColor(cw: CardWithDue): Color {
 fun DueBadge(cw: CardWithDue, ink: Color = Color.White) {
     val d = cw.due
     val reallyPaid = cw.card.outstandingPaise <= 0L
-    val isUrgent = !reallyPaid && (d.overdue || d.daysLeft <= 2)
-    val isWarn = !isUrgent && !reallyPaid && d.daysLeft <= 5
+    val minDuePaid = !reallyPaid && cw.paymentSummary?.isMinimumDuePaid == true
+    val partPaid = !reallyPaid && cw.paymentSummary?.isPartiallyPaid == true
+    val isUrgent = !reallyPaid && !minDuePaid && (d.overdue || d.daysLeft <= 2)
+    val isWarn = !isUrgent && !reallyPaid && !minDuePaid && (d.daysLeft <= 5 || partPaid)
     var s = dueBadge(cw)
-    if (ink != Color.White && !isUrgent && !isWarn) {
+    if (ink != Color.White && !isUrgent && !isWarn && !minDuePaid) {
         s = if (reallyPaid) {
             s.copy(bg = CardPaidLightSurfaceBg, fg = CardPaidLightSurfaceFg)
         } else {
             s.copy(bg = ink.copy(alpha = 0.12f), fg = ink)
         }
     }
-    val dot = if (ink != Color.White && !isUrgent && !isWarn) ink.copy(alpha = 0.72f) else dueDotColor(cw)
+    val dot = if (ink != Color.White && !isUrgent && !isWarn && !minDuePaid) ink.copy(alpha = 0.72f) else dueDotColor(cw)
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -206,18 +215,23 @@ fun DueBadge(cw: CardWithDue, ink: Color = Color.White) {
                 width = 0.6.dp,
                 color = when {
                     reallyPaid -> Color.Black.copy(alpha = if (ink == Color.White) 0.12f else 0.0f)
+                    minDuePaid -> CardMinDuePaidFg.copy(alpha = 0.22f)
                     isUrgent || isWarn -> s.fg.copy(alpha = 0.18f)
                     else -> s.fg.copy(alpha = 0.18f)
                 },
                 shape = CircleShape,
             )
-            .padding(horizontal = if (reallyPaid) 8.dp else 9.dp, vertical = 4.dp),
+            .padding(horizontal = if (reallyPaid || minDuePaid) 8.dp else 9.dp, vertical = 4.dp),
     ) {
-        if (reallyPaid) {
+        if (reallyPaid || minDuePaid) {
             Icon(
                 imageVector = Icons.Filled.CheckCircle,
                 contentDescription = null,
-                tint = if (ink == Color.White) CardPaidDarkSurfaceCheck else CardPaidLightSurfaceCheck,
+                tint = when {
+                    minDuePaid -> CardMinDuePaidFg
+                    ink == Color.White -> CardPaidDarkSurfaceCheck
+                    else -> CardPaidLightSurfaceCheck
+                },
                 modifier = Modifier.size(12.dp),
             )
         } else {

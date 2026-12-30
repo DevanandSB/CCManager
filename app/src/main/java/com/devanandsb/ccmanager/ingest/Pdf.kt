@@ -68,6 +68,23 @@ object Pdf {
         false
     }
 
+    /**
+     * Returns unlocked (security-stripped) PDF bytes so saved statement PDFs open directly in the
+     * in-app viewer without re-prompting for a password. Returns [bytes] directly if unencrypted.
+     */
+    fun decryptPdfBytes(bytes: ByteArray, password: String): ByteArray = try {
+        PDDocument.load(bytes, password).use { doc ->
+            if (!doc.isEncrypted) return bytes
+            doc.isAllSecurityToBeRemoved = true
+            java.io.ByteArrayOutputStream().use { out ->
+                doc.save(out)
+                out.toByteArray()
+            }
+        }
+    } catch (_: Throwable) {
+        bytes
+    }
+
     /** Tries no password, then each candidate, in memory. The PDF is never written to disk. */
     fun extract(bytes: ByteArray, candidates: List<String>): Result {
         for (pw in (listOf("") + candidates).distinct()) {

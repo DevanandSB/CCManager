@@ -750,8 +750,11 @@ fun HomeScreen(
         val dueDay = d.dueDate.toEpochDay()
         val latest = payingLatest?.takeIf { it.cardId == c.id }
         val latestBillDue = latest?.let { com.devanandsb.ccmanager.data.Repo.effectiveStatementDuePaise(it, c.limitPaise) }
-        val minDue = latest?.minDuePaise?.takeIf { it > 0L }
         val effectiveTotal = (latestBillDue?.let { minOf(it, c.outstandingPaise) } ?: c.outstandingPaise).coerceAtLeast(0L)
+        val minDue = (
+            cw.paymentSummary?.minDuePaise?.takeIf { it > 0L }
+                ?: Billing.effectiveMinimumDuePaise(latestBillDue ?: effectiveTotal, latest?.minDuePaise, c.issuer)
+            ).takeIf { it > 0L && it < effectiveTotal }
 
         MarkPaidSheet(
             dueLabel = if (c.billingSet) Dates.weekday(d.dueDate) else c.nickname,

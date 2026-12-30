@@ -146,7 +146,9 @@ object Issuers {
         // Only bridge Federal <-> CSB when "jupiter" appears in the header.
         if (pair == setOf("CSB Bank", "Federal Bank") && !low.contains("jupiter")) return false
         // Only bridge Federal <-> Axis when "scapia" appears in the header (2026 Scapia Axis launch).
-        if (pair == setOf("Federal Bank", "Axis Bank") && !low.contains("scapia")) return false
+        if (pair == setOf("Federal Bank", "Axis Bank")) {
+            return low.contains("scapia") && (cardMentioned || pdfMentioned)
+        }
         // Only bridge Kiwi partner banks when "kiwi" appears in the header.
         if (cCard in setOf("Yes Bank", "AU Bank", "Punjab National Bank", "IndusInd") &&
             cPdf in setOf("Yes Bank", "AU Bank", "Punjab National Bank", "IndusInd") &&

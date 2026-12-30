@@ -18,6 +18,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.BatteryFull
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
@@ -26,7 +27,9 @@ import androidx.compose.material.icons.outlined.AccountBalance
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -73,7 +76,8 @@ fun BillRemindersScreen(
     val daysLeft = due?.daysLeft ?: 2L
     val amountPaise = card?.outstandingPaise?.takeIf { it > 0L } ?: 339_662L
     val minPaise = sampleMinDuePaise?.takeIf { it > 0L }
-        ?: if (card != null && card.outstandingPaise > 0L) (card.outstandingPaise / 20L).coerceAtLeast(10_000L) else 17_000L
+        ?: sampleCard?.paymentSummary?.minDuePaise?.takeIf { it > 0L }
+        ?: com.devanandsb.ccmanager.domain.Billing.estimatedMinimumDuePaise(amountPaise, issuer)
 
     val totalText = Money.inr(amountPaise, true)
     val minText = Money.inr(minPaise, true)
@@ -97,6 +101,9 @@ fun BillRemindersScreen(
     }
 
     var markedPaidPreview by remember { mutableStateOf(false) }
+    var showInlineReply by remember { mutableStateOf(false) }
+    var replyAmount by remember { mutableStateOf("") }
+    var previewResultText by remember { mutableStateOf<String?>(null) }
 
     Scaffold(
         topBar = {
@@ -212,147 +219,198 @@ fun BillRemindersScreen(
                                     )
                                 }
 
-                                // BigPicture Card Image inside Notification
+                                // BigPicture Card Face + Pending Amount inside Notification
                                 Box(
                                     Modifier
                                         .fillMaxWidth()
                                         .clip(MaterialTheme.shapes.large)
-                                        .background(Brush.linearGradient(listOf(Color(0xFF282B33), Color(0xFF15171D))))
+                                        .background(Brush.linearGradient(listOf(Color(0xFF181A20), Color(0xFF111216))))
                                         .border(
                                             0.75.dp,
-                                            MaterialTheme.colorScheme.primary.copy(alpha = 0.30f),
+                                            MaterialTheme.colorScheme.primary.copy(alpha = 0.25f),
                                             MaterialTheme.shapes.large,
                                         )
-                                        .padding(16.dp),
+                                        .padding(14.dp),
                                 ) {
-                                    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                                        Row(
-                                            Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically,
+                                    Row(
+                                        Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                    ) {
+                                        // Miniature physical Card Face
+                                        Box(
+                                            Modifier
+                                                .weight(0.95f)
+                                                .height(106.dp)
+                                                .clip(androidx.compose.foundation.shape.RoundedCornerShape(14.dp))
+                                                .background(
+                                                    Brush.linearGradient(
+                                                        listOf(Color(card?.color?.toInt() ?: 0xFF282B33.toInt()), Color(0xFF0E1014)),
+                                                    ),
+                                                )
+                                                .border(0.75.dp, Color.White.copy(alpha = 0.22f), androidx.compose.foundation.shape.RoundedCornerShape(14.dp))
+                                                .padding(10.dp),
                                         ) {
-                                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                                                Box(
-                                                    Modifier
-                                                        .size(30.dp)
-                                                        .clip(CircleShape)
-                                                        .background(Color.White.copy(alpha = 0.14f)),
-                                                    contentAlignment = Alignment.Center,
-                                                ) {
-                                                    Icon(
-                                                        Icons.Outlined.AccountBalance,
-                                                        null,
-                                                        tint = Color.White,
-                                                        modifier = Modifier.size(16.dp),
+                                            Column(
+                                                Modifier.fillMaxSize(),
+                                                verticalArrangement = Arrangement.SpaceBetween,
+                                            ) {
+                                                Column {
+                                                    Text(
+                                                        nickname,
+                                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                                        color = Color.White,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                    Text(
+                                                        issuer,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = Color.White.copy(alpha = 0.72f),
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
                                                     )
                                                 }
                                                 Column {
                                                     Text(
-                                                        issuer,
-                                                        style = MaterialTheme.typography.bodySmall,
-                                                        color = Color.White.copy(alpha = 0.78f),
+                                                        "•••• $last4",
+                                                        style = MonoSmall,
+                                                        color = Color.White,
                                                     )
                                                     Text(
-                                                        "$nickname •• $last4",
-                                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                                        color = Color.White,
+                                                        card?.network?.uppercase() ?: "VISA",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = Color.White.copy(alpha = 0.72f),
                                                     )
                                                 }
                                             }
+                                        }
+
+                                        // Right side: Pending Amount, Due Date, Min Due
+                                        Column(
+                                            Modifier.weight(1.1f),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
                                             UrgencyBadge(
                                                 text = badgeText,
                                                 level = if (urgent) UrgencyLevel.Urgent else UrgencyLevel.Good,
                                             )
-                                        }
-
-                                        HorizontalDivider(color = Color.White.copy(alpha = 0.14f), thickness = 0.75.dp)
-
-                                        Row(
-                                            Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.Bottom,
-                                        ) {
                                             Column {
                                                 Text(
-                                                    "Due date",
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = Color.White.copy(alpha = 0.72f),
-                                                )
-                                                Text(
-                                                    dueLongText,
-                                                    style = MaterialTheme.typography.titleSmall.tabular,
-                                                    color = Color.White,
-                                                )
-                                            }
-                                            Column {
-                                                Text(
-                                                    "Min due",
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = Color.White.copy(alpha = 0.72f),
-                                                )
-                                                Text(
-                                                    minText,
-                                                    style = MaterialTheme.typography.titleSmall.tabular,
-                                                    color = Color.White,
-                                                )
-                                            }
-                                            Column(horizontalAlignment = Alignment.End) {
-                                                Text(
-                                                    "Due amount",
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = Color.White.copy(alpha = 0.72f),
+                                                    "PENDING AMOUNT",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = Color(0xFFB8BAC4),
                                                 )
                                                 Text(
                                                     totalText,
-                                                    style = MaterialTheme.typography.headlineMedium.tabular,
+                                                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold).tabular,
                                                     color = Color.White,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
                                                 )
+                                            }
+                                            HorizontalDivider(color = Color.White.copy(alpha = 0.14f), thickness = 0.75.dp)
+                                            Row(
+                                                Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                            ) {
+                                                Column {
+                                                    Text("DUE DATE", style = MaterialTheme.typography.labelSmall, color = Color(0xFFB8BAC4))
+                                                    Text(Dates.short(dueDate), style = MaterialTheme.typography.labelMedium.tabular, color = Color.White)
+                                                }
+                                                Column(horizontalAlignment = Alignment.End) {
+                                                    Text("MIN DUE", style = MaterialTheme.typography.labelSmall, color = Color(0xFFB8BAC4))
+                                                    Text(minText, style = MaterialTheme.typography.labelMedium.tabular, color = Color.White)
+                                                }
                                             }
                                         }
                                     }
                                 }
 
-                                // Android Notification Action Buttons
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    if (markedPaidPreview) {
-                                        Surface(
+                                // WhatsApp / Telegram-style inline reply action preview
+                                if (showInlineReply) {
+                                    Row(
+                                        Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        OutlinedTextField(
+                                            value = replyAmount,
+                                            onValueChange = { replyAmount = it },
+                                            placeholder = { Text("Enter paid amount") },
+                                            singleLine = true,
                                             shape = CircleShape,
-                                            color = VaultStatus.goodContainer,
-                                            modifier = Modifier.clickable { markedPaidPreview = false },
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        IconButton(
+                                            onClick = {
+                                                val parsed = Money.parse(replyAmount) ?: 0L
+                                                if (parsed > 0L) {
+                                                    val eval = com.devanandsb.ccmanager.domain.Billing.evaluatePayment(
+                                                        totalBillPaise = amountPaise,
+                                                        paidPaise = parsed,
+                                                        statementMinDuePaise = minPaise,
+                                                        issuer = issuer,
+                                                    )
+                                                    previewResultText = when {
+                                                        eval.isPaid -> "${Money.inr(parsed, true)} recorded · Paid"
+                                                        eval.isMinimumDuePaid -> "${Money.inr(parsed, true)} · Minimum Due paid"
+                                                        else -> "${Money.inr(parsed, true)} · Pending ${Money.inr(eval.pendingPaise, true)}"
+                                                    }
+                                                    showInlineReply = false
+                                                    markedPaidPreview = true
+                                                }
+                                            },
                                         ) {
-                                            Text(
-                                                "Marked paid",
-                                                style = MaterialTheme.typography.labelMedium,
-                                                color = VaultStatus.onGoodContainer,
-                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                                            )
+                                            Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send amount", tint = MaterialTheme.colorScheme.primary)
                                         }
-                                    } else {
+                                    }
+                                } else {
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        if (markedPaidPreview) {
+                                            Surface(
+                                                shape = CircleShape,
+                                                color = VaultStatus.goodContainer,
+                                                modifier = Modifier.clickable {
+                                                    markedPaidPreview = false
+                                                    previewResultText = null
+                                                    replyAmount = ""
+                                                },
+                                            ) {
+                                                Text(
+                                                    previewResultText ?: "Marked paid",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = VaultStatus.onGoodContainer,
+                                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                                )
+                                            }
+                                        } else {
+                                            TextButton(
+                                                onClick = { showInlineReply = true },
+                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                            ) {
+                                                Text(
+                                                    "Already paid",
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                )
+                                            }
+                                        }
                                         TextButton(
-                                            onClick = { markedPaidPreview = true },
+                                            onClick = {
+                                                Toast.makeText(context, "Snoozes reminder until evening or tomorrow morning", Toast.LENGTH_SHORT).show()
+                                            },
                                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                                         ) {
                                             Text(
-                                                "Mark as paid",
+                                                "Remind later",
                                                 style = MaterialTheme.typography.labelLarge,
-                                                color = MaterialTheme.colorScheme.primary,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             )
                                         }
-                                    }
-                                    TextButton(
-                                        onClick = {
-                                            Toast.makeText(context, "Snoozes reminder until evening or tomorrow morning", Toast.LENGTH_SHORT).show()
-                                        },
-                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                                    ) {
-                                        Text(
-                                            "Remind later",
-                                            style = MaterialTheme.typography.labelLarge,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
                                     }
                                 }
                             }

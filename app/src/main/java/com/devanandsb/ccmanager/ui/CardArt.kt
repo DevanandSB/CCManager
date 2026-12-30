@@ -116,7 +116,7 @@ object CardArts {
 
         // ICICI Bank
         CardArt("icici_platinum", ICICI, "Platinum", listOf(0xFF101114, 0xFF1F2127), Motif.BRUSHED, listOf(0xFFD9DCE0), listOf("platinum")),
-        CardArt("icici_amazon", ICICI, "Amazon Pay", listOf(0xFF20242B, 0xFF101216), Motif.BRUSHED, listOf(0xFFFF9900, 0xFFFFFFFF), listOf("amazon", "apay")),
+        CardArt("icici_amazon", ICICI, "Amazon Pay", listOf(0xFF101012, 0xFF2A2B2F), Motif.BRUSHED, listOf(0xFFC0C0C0), listOf("amazon", "apay")),
         CardArt("icici_sapphiro", ICICI, "Sapphiro", listOf(0xFF09307A, 0xFF3E98E8), Motif.FACETS, match = listOf("sapphiro", "sapphire")),
         CardArt("icici_rubyx", ICICI, "Rubyx", listOf(0xFF690619, 0xFFC0102E), Motif.FACETS, match = listOf("rubyx", "ruby")),
         CardArt("icici_coral", ICICI, "Coral", listOf(0xFF560A0C, 0xFFC83A20), Motif.ARC, listOf(0xFFFF7A45, 0xFF8A1A0A), listOf("coral")),

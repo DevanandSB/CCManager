@@ -4,13 +4,44 @@ import com.devanandsb.ccmanager.data.Card
 import com.devanandsb.ccmanager.data.Payment
 import com.devanandsb.ccmanager.data.Repo
 import com.devanandsb.ccmanager.data.Statement
+import com.devanandsb.ccmanager.data.Txn
 import com.devanandsb.ccmanager.data.isCredit
 import java.time.Instant
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.ZoneId
 import java.time.temporal.ChronoUnit
+import kotlin.math.ceil
 import kotlin.math.min
+
+/** Payment status derived from the bank-standard minimum amount due and total cycle bill. */
+enum class BillPaymentStatus {
+    NO_DUE,
+    PAID,
+    MINIMUM_DUE_PAID,
+    PARTIALLY_PAID,
+    UNPAID,
+}
+
+data class CyclePaymentSummary(
+    val totalBillPaise: Long,
+    val paidPaise: Long,
+    val pendingPaise: Long,
+    val minDuePaise: Long,
+    val status: BillPaymentStatus,
+) {
+    val isPaid: Boolean get() = status == BillPaymentStatus.PAID || status == BillPaymentStatus.NO_DUE
+    val isMinimumDuePaid: Boolean get() = status == BillPaymentStatus.MINIMUM_DUE_PAID
+    val isPartiallyPaid: Boolean get() = status == BillPaymentStatus.PARTIALLY_PAID
+
+    val label: String?
+        get() = when (status) {
+            BillPaymentStatus.PAID, BillPaymentStatus.NO_DUE -> "Paid"
+            BillPaymentStatus.MINIMUM_DUE_PAID -> "Minimum Due paid"
+            BillPaymentStatus.PARTIALLY_PAID -> "Part paid"
+            BillPaymentStatus.UNPAID -> null
+        }
+}
 
 /**
  * The cycle a card is currently in.
@@ -31,6 +62,7 @@ data class CardWithDue(
     val due: DueInfo,
     val postSpendPaise: Long = 0L,
     val postRefundSurplusPaise: Long = 0L,
+    val paymentSummary: CyclePaymentSummary? = null,
 ) {
     /** Total limit used = Pending bill due + New spends after statement date (less any post-statement refund surplus). */
     val totalUsedPaise: Long
@@ -134,4 +166,115 @@ object Billing {
 
     fun parseLeads(s: String): List<Int> =
         s.split(',', ' ').mapNotNull { it.trim().toIntOrNull() }.filter { it in 0..60 }.distinct().sortedDescending()
+
+    /**
+     * Exact bank-style Minimum Amount Due estimation used when a statement or manual card does not
+     * provide an explicit MAD:
+     * - Most Indian banks (HDFC, ICICI, Axis, SBI, Kotak, etc.): 5% of Total Amount Due, floor ₹200.
+     * - BOBCARD (Bank of Baroda): 2% of Total Amount Due, floor ₹100.
+     * - Rounded up to the next ₹10 and capped at [totalDuePaise].
+     */
+    fun estimatedMinimumDuePaise(totalDuePaise: Long, issuer: String = ""): Long {
+        if (totalDuePaise <= 0L) return 0L
+        val isBob = issuer.contains("bob", ignoreCase = true) || issuer.contains("baroda", ignoreCase = true)
+        val pct = if (isBob) 0.02 else 0.05
+        val floorPaise = if (isBob) 10_000L else 20_000L
+        val raw = ceil(totalDuePaise * pct).toLong()
+        val roundedUpTo10Rs = ((raw + 999L) / 1000L) * 1000L
+        return maxOf(floorPaise, roundedUpTo10Rs).coerceAtMost(totalDuePaise)
+    }
+
+    /** Prefers the parsed statement minimum due when valid; otherwise computes the bank formula. */
+    fun effectiveMinimumDuePaise(
+        totalDuePaise: Long,
+        statementMinDuePaise: Long?,
+        issuer: String = "",
+    ): Long {
+        if (totalDuePaise <= 0L) return 0L
+        if (statementMinDuePaise != null && statementMinDuePaise in 1L..totalDuePaise) {
+            return statementMinDuePaise
+        }
+        return estimatedMinimumDuePaise(totalDuePaise, issuer)
+    }
+
+    /**
+     * Evaluates payment status strictly against the card/statement total bill and minimum due:
+     * - ₹0 total bill or ₹0 pending -> [BillPaymentStatus.PAID] / [BillPaymentStatus.NO_DUE]
+     * - Partially paid with paid amount >= Minimum Amount Due (> 0) -> [BillPaymentStatus.MINIMUM_DUE_PAID]
+     * - Partially paid below Minimum Amount Due -> [BillPaymentStatus.PARTIALLY_PAID]
+     * - Unpaid -> [BillPaymentStatus.UNPAID]
+     */
+    fun evaluatePayment(
+        totalBillPaise: Long,
+        paidPaise: Long,
+        statementMinDuePaise: Long?,
+        issuer: String = "",
+        explicitPendingPaise: Long? = null,
+    ): CyclePaymentSummary {
+        val cleanTotal = totalBillPaise.coerceAtLeast(0L)
+        val cleanPaid = paidPaise.coerceAtLeast(0L)
+        val pending = (explicitPendingPaise ?: (cleanTotal - cleanPaid)).coerceAtLeast(0L)
+        val effTotal = maxOf(cleanTotal, pending + cleanPaid)
+        val minDue = effectiveMinimumDuePaise(effTotal, statementMinDuePaise, issuer)
+        val status = when {
+            effTotal <= 0L && pending <= 0L -> BillPaymentStatus.NO_DUE
+            pending <= 0L -> BillPaymentStatus.PAID
+            cleanPaid > 0L && minDue > 0L && cleanPaid >= minDue -> BillPaymentStatus.MINIMUM_DUE_PAID
+            cleanPaid > 0L -> BillPaymentStatus.PARTIALLY_PAID
+            else -> BillPaymentStatus.UNPAID
+        }
+        return CyclePaymentSummary(
+            totalBillPaise = effTotal,
+            paidPaise = cleanPaid,
+            pendingPaise = pending,
+            minDuePaise = minDue,
+            status = status,
+        )
+    }
+
+    /** Builds the active cycle's payment summary for [card] using its latest statement & payments. */
+    fun cyclePaymentSummary(
+        card: Card,
+        due: DueInfo,
+        payments: List<Payment>,
+        statements: List<Statement>,
+        liveTxns: List<Txn> = emptyList(),
+    ): CyclePaymentSummary {
+        val cardStatements = statements.filter { it.cardId == card.id }
+        val latest = cardStatements
+            .filter { it.totalDuePaise != null || it.debitsPaise > 0L || it.creditsPaise > 0L || it.dueEpochDay != null }
+            .maxWithOrNull(compareBy<Statement> { it.statementEpochDay }.thenBy { it.id })
+            ?: cardStatements.maxWithOrNull(compareBy<Statement> { it.statementEpochDay }.thenBy { it.id })
+        val cardPayments = payments.filter { it.cardId == card.id }
+        val dueDay = due.dueDate.toEpochDay()
+        val manualForDue = cardPayments.filter {
+            it.dueEpochDay > 0L && kotlin.math.abs(it.dueEpochDay - dueDay) <= 10L
+        }.sumOf { it.amountPaise }
+        val latestMatchesDue = latest != null && run {
+            val stDue = latest.dueEpochDay ?: (latest.statementEpochDay + card.dueOffsetDays.toLong())
+            kotlin.math.abs(stDue - dueDay) <= 10L
+        }
+        val pending = card.outstandingPaise.coerceAtLeast(0L)
+        return if (latest != null && latestMatchesDue) {
+            val bd = Repo.computePostStatementBreakdown(latest, cardPayments, liveTxns, emptyList())
+            val stmtDue = Repo.effectiveStatementDuePaise(latest, card.limitPaise) ?: (pending + bd.paidPaise)
+            val inferredPaid = if (stmtDue > pending) stmtDue - pending else 0L
+            val totalPaid = maxOf(bd.paidPaise, manualForDue, inferredPaid)
+            evaluatePayment(
+                totalBillPaise = stmtDue,
+                paidPaise = totalPaid,
+                statementMinDuePaise = latest.minDuePaise,
+                issuer = card.issuer,
+                explicitPendingPaise = pending,
+            )
+        } else {
+            evaluatePayment(
+                totalBillPaise = pending + manualForDue,
+                paidPaise = manualForDue,
+                statementMinDuePaise = null,
+                issuer = card.issuer,
+                explicitPendingPaise = pending,
+            )
+        }
+    }
 }

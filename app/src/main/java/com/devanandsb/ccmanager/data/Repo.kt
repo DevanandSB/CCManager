@@ -59,7 +59,10 @@ class Repo(
                     savedPref = com.devanandsb.ccmanager.ui.getPostSpendPaise(context, c.id),
                     livePermitted = liveAllowed,
                 )
-                CardWithDue(c, due, pb.postSpendPaise, pb.postRefundSurplusPaise)
+                val summary = if (c.isCredit) {
+                    Billing.cyclePaymentSummary(c, due, cardPayments, cardStatements, cardTxns)
+                } else null
+                CardWithDue(c, due, pb.postSpendPaise, pb.postRefundSurplusPaise, summary)
             }
                 .sortedWith(
                     compareBy<CardWithDue> { it.card.sortOrder }
@@ -111,15 +114,20 @@ class Repo(
     suspend fun cardWithDue(id: Long): CardWithDue? {
         val c = dao.card(id) ?: return null
         val statements = ledgerDao.statements()
-        val due = Billing.dueInfo(c, dao.paymentsFor(id), LocalDate.now(), statements)
+        val cardPayments = dao.paymentsFor(id)
+        val liveTxns = ledgerDao.allTxnsForCard(id).filter { it.statementId == null }
+        val due = Billing.dueInfo(c, cardPayments, LocalDate.now(), statements)
         val pb = computePostBalanceForCard(
             card = c,
             statements = statements,
-            txns = ledgerDao.allTxnsForCard(id).filter { it.statementId == null },
+            txns = liveTxns,
             savedPref = com.devanandsb.ccmanager.ui.getPostSpendPaise(context, id),
             livePermitted = false,
         )
-        return CardWithDue(c, due, pb.postSpendPaise, pb.postRefundSurplusPaise)
+        val summary = if (c.isCredit) {
+            Billing.cyclePaymentSummary(c, due, cardPayments, statements, liveTxns)
+        } else null
+        return CardWithDue(c, due, pb.postSpendPaise, pb.postRefundSurplusPaise, summary)
     }
 
     suspend fun snapshot(): List<CardWithDue> {
@@ -129,7 +137,8 @@ class Repo(
         val today = LocalDate.now()
         val liveAllowed = false
         return dao.cards().filter { it.archivedAt == null }.map { c ->
-            val due = Billing.dueInfo(c, payments, today, statements)
+            val cardPayments = payments.filter { it.cardId == c.id }
+            val due = Billing.dueInfo(c, cardPayments, today, statements)
             val pb = computePostBalanceForCard(
                 card = c,
                 statements = statements,
@@ -137,7 +146,10 @@ class Repo(
                 savedPref = com.devanandsb.ccmanager.ui.getPostSpendPaise(context, c.id),
                 livePermitted = liveAllowed,
             )
-            CardWithDue(c, due, pb.postSpendPaise, pb.postRefundSurplusPaise)
+            val summary = if (c.isCredit) {
+                Billing.cyclePaymentSummary(c, due, cardPayments, statements, txns)
+            } else null
+            CardWithDue(c, due, pb.postSpendPaise, pb.postRefundSurplusPaise, summary)
         }
     }
 
@@ -309,6 +321,7 @@ class Repo(
 
     suspend fun delete(id: Long) {
         Reminders.cancel(context, id)
+        ledgerDao.statements().filter { it.cardId == id }.forEach { StatementPdfStore.delete(context, it.id) }
         dao.delete(id)
         com.devanandsb.ccmanager.security.Vault.shredCardKey(id)
     }

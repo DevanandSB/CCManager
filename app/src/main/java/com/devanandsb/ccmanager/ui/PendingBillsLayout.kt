@@ -93,7 +93,7 @@ fun PendingBillsLayout(
                 Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState())
-                    .padding(start = Gutter, end = Gutter, bottom = 16.dp),
+                    .padding(start = Gutter, end = Gutter, bottom = 22.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -204,78 +204,159 @@ fun PendingBillsLayout(
             }
         }
 
-        Spacer(Modifier.height(40.dp))
+        Spacer(Modifier.height(32.dp))
 
-        // BILLS TO PAY Section
+        // BILLS TO PAY Section — spacious individual cards with clean breathing room
         val totalDue = remember(pendingBills) { pendingBills.sumOf { it.card.outstandingPaise } }
         Row(
             Modifier
                 .fillMaxWidth()
-                .padding(start = Gutter, end = Gutter, bottom = 14.dp),
+                .padding(start = Gutter, end = Gutter, bottom = 16.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("BILLS TO PAY", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text("${Money.inr(totalDue)} total", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurface)
+            Text(
+                "BILLS TO PAY",
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 0.9.sp,
+                ),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                "${Money.inr(totalDue, true)} total",
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold).tabular,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
         }
 
-        Panel(
-            modifier = Modifier.padding(horizontal = Gutter),
-            padded = false
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = Gutter),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            pendingBills.forEachIndexed { index, cw ->
-                if (index > 0) RowDivider(inset = false)
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .clickable { onOpen(cw.card.id) }
-                        .padding(horizontal = 20.dp, vertical = 18.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+            pendingBills.forEach { cw ->
+                val days = cw.due.daysLeft
+                val paySum = cw.paymentSummary
+                val isMinPaid = paySum?.isMinimumDuePaid == true
+                val isPartPaid = paySum?.isPartiallyPaid == true
+                val accentColor = when {
+                    isMinPaid -> Good
+                    cw.due.overdue || days <= 2 -> Danger
+                    days <= 5 || isPartPaid -> Amber
+                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                }
+                val dueStr = when {
+                    cw.due.overdue -> "Overdue by ${-days} ${if (days == -1L) "day" else "days"}"
+                    days == 0L -> "Due today"
+                    days == 1L -> "Due tomorrow"
+                    else -> "Due in $days days"
+                }
+                val statusTag = when {
+                    isMinPaid -> "Minimum Due paid"
+                    isPartPaid -> "Part paid"
+                    else -> null
+                }
+
+                VaultCardContainer(
+                    shape = RoundedCornerShape(22.dp),
+                    contentPadding = PaddingValues(18.dp),
+                    onClick = { onOpen(cw.card.id) },
                 ) {
                     Column(
-                        modifier = Modifier.weight(1f, fill = false).padding(end = 14.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Text(cw.card.nickname, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
-                        val days = cw.due.daysLeft
-                        val color = if (cw.due.overdue || days <= 2) Danger else if (days <= 5) Amber else MaterialTheme.colorScheme.primary
-                        val dueStr = if (cw.due.overdue) "Overdue by ${-days} days" else if (days == 0L) "Due today" else "Due in $days days"
-                        Text(
-                            "${Money.inr(cw.card.outstandingPaise)} · $dueStr",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = color
-                        )
-                    }
-                    Surface(
-                        onClick = { onMarkPaid(cw) },
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.clip(RoundedCornerShape(12.dp)),
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                            modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            Icon(
-                                imageVector = Icons.Outlined.CheckCircle,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onPrimary,
-                                modifier = Modifier.size(15.dp),
-                            )
-                            Text(
-                                text = "I paid this",
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                color = MaterialTheme.colorScheme.onPrimary,
-                            )
+                            BankBadge(cw.card.issuer, size = 40.dp)
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Text(
+                                    cw.card.nickname,
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    "${cw.card.issuer} · •• ${cw.card.last4}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            if (statusTag != null) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = accentColor.copy(alpha = 0.14f),
+                                ) {
+                                    Text(
+                                        text = statusTag,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = accentColor,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text(
+                                    Money.inr(cw.card.outstandingPaise, true),
+                                    style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.ExtraBold).tabular,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                Text(
+                                    "$dueStr · ${Dates.short(cw.due.dueDate)}",
+                                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                    color = accentColor,
+                                )
+                            }
+                            Surface(
+                                onClick = { onMarkPaid(cw) },
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.clip(CircleShape),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.CheckCircle,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onPrimary,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Text(
+                                        text = "I paid this",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                        color = MaterialTheme.colorScheme.onPrimary,
+                                    )
+                                }
+                            }
                         }
                     }
                 }
             }
         }
 
-        Spacer(Modifier.height(24.dp))
+        Spacer(Modifier.height(28.dp))
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -286,6 +367,6 @@ fun PendingBillsLayout(
                 onClick = null,
             )
         }
-        Spacer(Modifier.height(24.dp))
+        Spacer(Modifier.height(28.dp))
     }
 }

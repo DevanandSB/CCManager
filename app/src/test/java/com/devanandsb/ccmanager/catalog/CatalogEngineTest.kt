@@ -1,6 +1,7 @@
 package com.devanandsb.ccmanager.catalog
 
 import java.io.File
+import org.junit.Assume.assumeTrue
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
@@ -16,20 +17,21 @@ class CatalogEngineTest {
         }
     }
 
-    private fun pipelineDir(): File {
+    private fun pipelineDir(): File? {
         val candidates = listOf(
             File("scripts/mitc_pipeline"),
             File("../scripts/mitc_pipeline"),
         )
-        return candidates.first { it.exists() }
+        return candidates.firstOrNull { it.exists() }
     }
 
     @Test
     fun `kotlin decrypts python CNDB v2 and verifies HMAC plus tamper detection`() {
         val dir = pipelineDir()
-        val cndbFile = File(dir, "catalog.cndb")
+        assumeTrue("scripts/mitc_pipeline fixtures not present", dir != null)
+        val cndbFile = File(dir!!, "catalog.cndb")
         val keyFile = File(dir, "catalog_master.key")
-        if (!cndbFile.exists() || !keyFile.exists()) return
+        assumeTrue("catalog.cndb fixture not present", cndbFile.exists() && keyFile.exists())
 
         val raw = cndbFile.readBytes()
         val masterKey = hexToBytes(keyFile.readText())
@@ -58,8 +60,9 @@ class CatalogEngineTest {
     @Test
     fun `kotlin verifies python ECDSA P-256 signed OTA patch and applies delta`() {
         val dir = pipelineDir()
-        val manifestFile = File(dir, "ota_patches/manifest.json")
-        if (!manifestFile.exists()) return
+        assumeTrue("scripts/mitc_pipeline fixtures not present", dir != null)
+        val manifestFile = File(dir!!, "ota_patches/manifest.json")
+        assumeTrue("OTA manifest fixture not present", manifestFile.exists())
 
         val manifest = CatalogJson.decodeFromString(OtaManifest.serializer(), manifestFile.readText())
         val latest = manifest.latestPatch!!
