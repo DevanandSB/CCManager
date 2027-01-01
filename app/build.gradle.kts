@@ -167,8 +167,6 @@ android {
             excludes += setOf(
                 "/META-INF/{AL2.0,LGPL2.1}", "/META-INF/*.version", "/kotlin/**", "/*.txt", "/DebugProbesKt.bin",
                 "/META-INF/LICENSE.md", "/META-INF/NOTICE.md", "/META-INF/LICENSE", "/META-INF/NOTICE",
-                // BouncyCastle's post-quantum tables (~3 MB); only PDFBox uses BC, for classic PDF encryption.
-                "/org/bouncycastle/pqc/**",
             )
         }
     }
@@ -208,6 +206,18 @@ dependencies {
     implementation("com.sun.mail:android-mail:1.6.8")
     implementation("com.sun.mail:android-activation:1.6.8")
     implementation("com.tom-roush:pdfbox-android:2.0.27.0")
+    // Hybrid Post-Quantum Cryptography (FIPS 203 ML-KEM-768, FIPS 204 ML-DSA-65, Argon2id).
+    // Uses jdk15to18 to stay binary-compatible with pdfbox-android (no duplicate BC classes);
+    // called strictly via lightweight API — never register BouncyCastleProvider globally.
+    implementation("org.bouncycastle:bcprov-jdk15to18:1.87")
+    constraints {
+        implementation("org.bouncycastle:bcpkix-jdk15to18:1.87") {
+            because("Keep Bouncy Castle modules aligned with bcprov-jdk15to18:1.87")
+        }
+        implementation("org.bouncycastle:bcutil-jdk15to18:1.87") {
+            because("Keep Bouncy Castle modules aligned with bcprov-jdk15to18:1.87")
+        }
+    }
 
     // On-device camera & bundled 100% offline ML Kit OCR (model ships inside the APK; zero Play Services IPC).
     implementation("androidx.camera:camera-camera2:1.7.0")

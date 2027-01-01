@@ -331,7 +331,7 @@ class MainActivity : FragmentActivity() {
                             if (fromUnlockScreen) nav.popBackStack()
                             android.widget.Toast.makeText(
                                 this@MainActivity,
-                                "This statement already exists.",
+                                o.message.ifBlank { "This statement already exists." },
                                 android.widget.Toast.LENGTH_LONG,
                             ).show()
                         }

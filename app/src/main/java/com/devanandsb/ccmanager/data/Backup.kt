@@ -1,6 +1,7 @@
 package com.devanandsb.ccmanager.data
 
 import androidx.room.withTransaction
+import com.devanandsb.ccmanager.security.PqcEnvelope
 import com.devanandsb.ccmanager.security.SensitiveDraft
 import org.json.JSONArray
 import org.json.JSONObject
@@ -18,15 +19,27 @@ import javax.crypto.spec.SecretKeySpec
 /**
  * Password-encrypted backup of everything in the app.
  *
- * File: "CARDSBK1" | iterations (4 bytes) | salt (16) | iv (12) | AES-256-GCM( gzip( JSON ) ).
- * The key comes from the password via PBKDF2-HMAC-SHA256. The header is authenticated as GCM AAD, so
- * tampering with it fails decryption. Card secrets are inside in plain form (the file is the protection)
- * and are re-encrypted under the new phone's own Keystore keys on restore.
+ * V2 (current export):
+ *   "CARDSBK2" | memKiB (4) | iterations (4) | parallelism (1) | salt (16) | iv (12) | AES-256-GCM( gzip( JSON ) ).
+ *   Key derived via memory-hard Argon2id (64 MiB, 3 iterations, parallelism 1) for quantum- and ASIC-resistant
+ *   offline password hardening.
+ *
+ * V1 (legacy restore only):
+ *   "CARDSBK1" | iterations (4) | salt (16) | iv (12) | AES-256-GCM( gzip( JSON ) ).
+ *   Key derived via PBKDF2-HMAC-SHA256.
+ *
+ * In both versions, the entire header is authenticated as GCM AAD so tampering fails decryption.
+ * Card secrets are inside in plain form (the file is the protection) and are re-encrypted under the
+ * new phone's own Keystore + ML-KEM-768 hybrid vault keys on restore.
  * Not included: the Gmail app password (revocable; paste it again after restoring).
  */
 object Backup {
-    private val MAGIC = "CARDSBK1".toByteArray()
-    private const val ITERATIONS = 600_000
+    private val MAGIC_V1 = "CARDSBK1".toByteArray()
+    private val MAGIC_V2 = "CARDSBK2".toByteArray()
+    private const val V1_ITERATIONS = 600_000
+    private const val V2_MEMORY_KIB = 65_536
+    private const val V2_ITERATIONS = 3
+    private const val V2_PARALLELISM = 1
     private const val FORMAT = 1
     private const val MAX_BACKUP_BYTES = 64 * 1024 * 1024
     internal const val MAX_UNCOMPRESSED_BACKUP_BYTES = 64 * 1024 * 1024
@@ -49,7 +62,7 @@ object Backup {
 
     // ---------- Crypto ----------
 
-    private fun key(password: CharArray, salt: ByteArray, iterations: Int): SecretKeySpec {
+    private fun pbkdf2Key(password: CharArray, salt: ByteArray, iterations: Int): SecretKeySpec {
         val spec = PBEKeySpec(password, salt, iterations, 256)
         val raw = try {
             SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
@@ -63,15 +76,42 @@ object Backup {
         }
     }
 
+    private fun argon2idKey(
+        password: CharArray,
+        salt: ByteArray,
+        memoryKiB: Int,
+        iterations: Int,
+        parallelism: Int,
+    ): SecretKeySpec {
+        val raw = PqcEnvelope.deriveArgon2idKey(
+            password = password,
+            salt = salt,
+            memoryKiB = memoryKiB,
+            iterations = iterations,
+            parallelism = parallelism,
+            keyLenBytes = 32,
+        )
+        return try {
+            SecretKeySpec(raw, "AES")
+        } finally {
+            raw.fill(0)
+        }
+    }
+
+    /** Seals a backup using V2 (`CARDSBK2`: Argon2id + AES-256-GCM). */
     fun seal(plain: ByteArray, password: CharArray): ByteArray {
         val rnd = SecureRandom()
         val salt = ByteArray(16).also(rnd::nextBytes)
         val iv = ByteArray(12).also(rnd::nextBytes)
-        val header = MAGIC + iterationBytes() + salt + iv
+        val header = MAGIC_V2 + intBytes(V2_MEMORY_KIB) + intBytes(V2_ITERATIONS) + byteArrayOf(V2_PARALLELISM.toByte()) + salt + iv
         val compressed = gzip(plain)
         return try {
             val c = Cipher.getInstance("AES/GCM/NoPadding")
-            c.init(Cipher.ENCRYPT_MODE, key(password, salt, ITERATIONS), GCMParameterSpec(128, iv))
+            c.init(
+                Cipher.ENCRYPT_MODE,
+                argon2idKey(password, salt, V2_MEMORY_KIB, V2_ITERATIONS, V2_PARALLELISM),
+                GCMParameterSpec(128, iv),
+            )
             c.updateAAD(header)
             header + c.doFinal(compressed)
         } finally {
@@ -79,16 +119,51 @@ object Backup {
         }
     }
 
-    fun open(file: ByteArray, password: CharArray): ByteArray {
-        val headerLen = MAGIC.size + 4 + 16 + 12
-        if (file.size <= headerLen || file.size > MAX_BACKUP_BYTES || !file.copyOfRange(0, MAGIC.size).contentEquals(MAGIC)) throw WrongPassword()
-        val iterations = readInt(file, MAGIC.size)
-        if (iterations !in 10_000..5_000_000) throw WrongPassword()
-        val salt = file.copyOfRange(MAGIC.size + 4, MAGIC.size + 20)
-        val iv = file.copyOfRange(MAGIC.size + 20, headerLen)
+    /** Legacy V1 (`CARDSBK1`: PBKDF2-HMAC-SHA256) sealer kept strictly for backward-compatibility tests. */
+    internal fun sealLegacyV1(plain: ByteArray, password: CharArray): ByteArray {
+        val rnd = SecureRandom()
+        val salt = ByteArray(16).also(rnd::nextBytes)
+        val iv = ByteArray(12).also(rnd::nextBytes)
+        val header = MAGIC_V1 + intBytes(V1_ITERATIONS) + salt + iv
+        val compressed = gzip(plain)
         return try {
             val c = Cipher.getInstance("AES/GCM/NoPadding")
-            c.init(Cipher.DECRYPT_MODE, key(password, salt, iterations), GCMParameterSpec(128, iv))
+            c.init(Cipher.ENCRYPT_MODE, pbkdf2Key(password, salt, V1_ITERATIONS), GCMParameterSpec(128, iv))
+            c.updateAAD(header)
+            header + c.doFinal(compressed)
+        } finally {
+            compressed.fill(0)
+        }
+    }
+
+    /** Opens either a V2 (`CARDSBK2`, Argon2id) or legacy V1 (`CARDSBK1`, PBKDF2) backup. */
+    fun open(file: ByteArray, password: CharArray): ByteArray {
+        if (file.size <= MAGIC_V1.size || file.size > MAX_BACKUP_BYTES) throw WrongPassword()
+        val magic = file.copyOfRange(0, MAGIC_V1.size)
+        return when {
+            magic.contentEquals(MAGIC_V2) -> openV2(file, password)
+            magic.contentEquals(MAGIC_V1) -> openV1(file, password)
+            else -> throw WrongPassword()
+        }
+    }
+
+    private fun openV2(file: ByteArray, password: CharArray): ByteArray {
+        val headerLen = MAGIC_V2.size + 4 + 4 + 1 + 16 + 12
+        if (file.size <= headerLen) throw WrongPassword()
+        val memoryKiB = readInt(file, MAGIC_V2.size)
+        val iterations = readInt(file, MAGIC_V2.size + 4)
+        val parallelism = file[MAGIC_V2.size + 8].toInt() and 0xFF
+        if (memoryKiB !in 8_192..262_144 || iterations !in 1..16 || parallelism !in 1..8) throw WrongPassword()
+        val saltStart = MAGIC_V2.size + 9
+        val salt = file.copyOfRange(saltStart, saltStart + 16)
+        val iv = file.copyOfRange(saltStart + 16, headerLen)
+        return try {
+            val c = Cipher.getInstance("AES/GCM/NoPadding")
+            c.init(
+                Cipher.DECRYPT_MODE,
+                argon2idKey(password, salt, memoryKiB, iterations, parallelism),
+                GCMParameterSpec(128, iv),
+            )
             c.updateAAD(file.copyOfRange(0, headerLen))
             val compressed = c.doFinal(file, headerLen, file.size - headerLen)
             try {
@@ -101,11 +176,33 @@ object Backup {
         }
     }
 
-    private fun iterationBytes() = byteArrayOf(
-        (ITERATIONS ushr 24).toByte(),
-        (ITERATIONS ushr 16).toByte(),
-        (ITERATIONS ushr 8).toByte(),
-        ITERATIONS.toByte(),
+    private fun openV1(file: ByteArray, password: CharArray): ByteArray {
+        val headerLen = MAGIC_V1.size + 4 + 16 + 12
+        if (file.size <= headerLen) throw WrongPassword()
+        val iterations = readInt(file, MAGIC_V1.size)
+        if (iterations !in 10_000..5_000_000) throw WrongPassword()
+        val salt = file.copyOfRange(MAGIC_V1.size + 4, MAGIC_V1.size + 20)
+        val iv = file.copyOfRange(MAGIC_V1.size + 20, headerLen)
+        return try {
+            val c = Cipher.getInstance("AES/GCM/NoPadding")
+            c.init(Cipher.DECRYPT_MODE, pbkdf2Key(password, salt, iterations), GCMParameterSpec(128, iv))
+            c.updateAAD(file.copyOfRange(0, headerLen))
+            val compressed = c.doFinal(file, headerLen, file.size - headerLen)
+            try {
+                gunzip(compressed)
+            } finally {
+                compressed.fill(0)
+            }
+        } catch (_: javax.crypto.AEADBadTagException) {
+            throw WrongPassword()
+        }
+    }
+
+    private fun intBytes(v: Int) = byteArrayOf(
+        (v ushr 24).toByte(),
+        (v ushr 16).toByte(),
+        (v ushr 8).toByte(),
+        v.toByte(),
     )
     private fun readInt(b: ByteArray, o: Int) =
         (b[o].toInt() and 0xFF shl 24) or (b[o + 1].toInt() and 0xFF shl 16) or (b[o + 2].toInt() and 0xFF shl 8) or (b[o + 3].toInt() and 0xFF)

@@ -100,8 +100,17 @@ data class EncryptedDraft(
  *   `(cardId, field, tier)`, and GCM AAD binds `(mode, cardId, field, tier)` to block card-swap,
  *   field-swap, and tier-downgrade attacks.
  *
+ * V6 blobs (`CCV6\0\0\0\1` auth-bound, `CCV6\0\0\0\2` open/no-screen-lock) add a post-quantum
+ * hybrid envelope (FIPS 203 `ML-KEM-768`) on top of the V5 hardware-backed per-card DEK:
+ * - Format: `TAG(8) || TIER(1) || IV(12) || AES-256-GCM(ciphertext + 128-bit tag)`.
+ * - StrongBox/TEE remains mandatory as the root Key-Encryption Key wrapping the 32-byte `hwDek`.
+ * - Each card also owns a Keystore-protected `ML-KEM-768` encapsulation envelope whose shared secret
+ *   is combined with `hwDek` via `HKDF-SHA256(hwDek || pqSharedSecret)` before deriving per-field
+ *   AES-256-GCM subkeys.
+ * - V5 blobs remain 100% readable and upgrade seamlessly to V6 via [upgradeIfNeeded].
+ *
  * Legacy V1/V2/V3/V4 blobs remain readable only during explicit migration
- * (`allowLegacyMigration = true`) and are re-sealed into V5 envelopes by [upgradeIfNeeded].
+ * (`allowLegacyMigration = true`) and are re-sealed into V6 hybrid envelopes by [upgradeIfNeeded].
  */
 object Vault {
     const val MASTER_KEK_V5_ALIAS = "cc_vault_master_kek_v5"
@@ -226,6 +235,8 @@ object Vault {
     private val V4_TAG = byteArrayOf('C'.code.toByte(), 'C'.code.toByte(), 'V'.code.toByte(), '4'.code.toByte(), 0, 0, 0, 2)
     private val V5_TAG = byteArrayOf('C'.code.toByte(), 'C'.code.toByte(), 'V'.code.toByte(), '5'.code.toByte(), 0, 0, 0, 1)
     private val V5_OPEN_TAG = byteArrayOf('C'.code.toByte(), 'C'.code.toByte(), 'V'.code.toByte(), '5'.code.toByte(), 0, 0, 0, 2)
+    private val V6_TAG = byteArrayOf('C'.code.toByte(), 'C'.code.toByte(), 'V'.code.toByte(), '6'.code.toByte(), 0, 0, 0, 1)
+    private val V6_OPEN_TAG = byteArrayOf('C'.code.toByte(), 'C'.code.toByte(), 'V'.code.toByte(), '6'.code.toByte(), 0, 0, 0, 2)
     private val FIELDS = listOf("number", "expiry", "cvv", "holder")
 
     private fun v1Alias(field: String) = "duely_vault_${field}_v1"
@@ -238,8 +249,20 @@ object Vault {
     private fun legacyV4Aad(field: String) = "CCManager:vault:$field:v4".toByteArray(Charsets.UTF_8)
     private fun v5Aad(mode: String, cardId: Long, field: String, tierByte: Byte) =
         "CCManager:vault:v5:$mode:$cardId:$field:$tierByte".toByteArray(Charsets.UTF_8)
+    private fun v6Aad(mode: String, cardId: Long, field: String, tierByte: Byte) =
+        "CCManager:vault:v6:$mode:$cardId:$field:$tierByte".toByteArray(Charsets.UTF_8)
     private fun dekAad(mode: String, cardId: Long) =
         "CCManager:dek:v5:$mode:$cardId".toByteArray(Charsets.UTF_8)
+    private fun pqcStoreKey(mode: String, cardId: Long) = "$mode:pqc:$cardId"
+    private fun pqcWrapAad(mode: String, cardId: Long) =
+        "CCManager:pqc:v6:$mode:$cardId".toByteArray(Charsets.UTF_8)
+    private fun pqcWrapKey(hwDek: ByteArray, mode: String, cardId: Long): ByteArray =
+        Keys.hkdfSha256(
+            ikm = hwDek,
+            salt = "CCManager:card:$cardId".toByteArray(Charsets.UTF_8),
+            info = "CCManager:pqc:wrap:v6:$mode".toByteArray(Charsets.UTF_8),
+            length = 32,
+        )
 
     private fun v1Key(field: String) = backend.getOrCreateWithTier(v1Alias(field), requireAuth = true, preferStrongBox = false, unlockedDeviceRequired = false).first
     private fun v2Key(field: String) = backend.getOrCreateWithTier(v2Alias(field), requireAuth = false, preferStrongBox = true, unlockedDeviceRequired = false).first
@@ -281,15 +304,23 @@ object Vault {
             length = 32,
         )
 
+    private fun deriveV6FieldSubkey(hybridKey: ByteArray, cardId: Long, field: String, tierByte: Byte): ByteArray =
+        Keys.hkdfSha256(
+            ikm = hybridKey,
+            salt = "CCManager:card:$cardId".toByteArray(Charsets.UTF_8),
+            info = "CCManager:v6:$field:$tierByte".toByteArray(Charsets.UTF_8),
+            length = 32,
+        )
+
     private fun hasTag(blob: ByteArray, tag: ByteArray): Boolean {
         if (blob.size <= tag.size) return false
         for (i in tag.indices) if (blob[i] != tag[i]) return false
         return true
     }
 
-    private fun isAuthV5(blob: ByteArray): Boolean = hasTag(blob, V5_TAG)
+    private fun isAuthV6(blob: ByteArray): Boolean = hasTag(blob, V6_TAG)
     private fun isAuthProtected(blob: ByteArray): Boolean =
-        hasTag(blob, V5_TAG) || hasTag(blob, V4_TAG) || hasTag(blob, V4_LEGACY_TAG)
+        hasTag(blob, V6_TAG) || hasTag(blob, V5_TAG) || hasTag(blob, V4_TAG) || hasTag(blob, V4_LEGACY_TAG)
 
     private fun getOrCreateCardDek(cardId: Long, requireAuth: Boolean): Pair<ByteArray, HardwareSecurityLevel> {
         val mode = if (requireAuth) V5_MODE_AUTH else V5_MODE_OPEN
@@ -307,9 +338,10 @@ object Vault {
                 } catch (e: Exception) {
                     existing.fill(0)
                     if (backend.isInvalidated(e)) {
-                        // Lock screen was removed & re-enabled; recreate KEK and card DEK for fresh writes.
+                        // Lock screen was removed & re-enabled; recreate KEK, card DEK, and PQC envelope for fresh writes.
                         backend.delete(kekAlias)
                         dekStore.remove(storeKey)
+                        dekStore.remove(pqcStoreKey(mode, cardId))
                         val (newKek, newTier) = v5Kek(requireAuth)
                         val freshDek = ByteArray(DEK_LEN).also { SecureRandom().nextBytes(it) }
                         val wrapped = backend.encrypt(newKek, freshDek, aad)
@@ -366,6 +398,117 @@ object Vault {
             throw IntegrityViolation(e)
         } finally {
             wrapped.fill(0)
+        }
+    }
+
+    private fun getOrCreateCardHybridKey(cardId: Long, requireAuth: Boolean): Pair<ByteArray, HardwareSecurityLevel> {
+        val mode = if (requireAuth) V5_MODE_AUTH else V5_MODE_OPEN
+        val pqcKey = pqcStoreKey(mode, cardId)
+        val wrapAad = pqcWrapAad(mode, cardId)
+        val info = "CCManager:hybrid:mlkem768:v6:$mode:$cardId".toByteArray(Charsets.UTF_8)
+        val salt = "CCManager:card:$cardId".toByteArray(Charsets.UTF_8)
+        synchronized(dekLock) {
+            val (hwDek, tier) = getOrCreateCardDek(cardId, requireAuth)
+            val wrapKey = pqcWrapKey(hwDek, mode, cardId)
+            val existing = dekStore.get(pqcKey)
+            return try {
+                if (existing != null) {
+                    val packed = try {
+                        Keys.decryptWithRawKey(wrapKey, existing, wrapAad)
+                    } catch (e: AEADBadTagException) {
+                        throw IntegrityViolation(e)
+                    }
+                    val (priv, ct) = try {
+                        PqcEnvelope.unpackMlKemEnvelope(packed)
+                    } catch (e: IllegalArgumentException) {
+                        throw IntegrityViolation(e)
+                    } finally {
+                        packed.fill(0)
+                    }
+                    val pqSecret = try {
+                        PqcEnvelope.decapsulateMlKem768(priv, ct)
+                    } finally {
+                        priv.fill(0)
+                        ct.fill(0)
+                    }
+                    try {
+                        PqcEnvelope.combineHybridKey(hwDek, pqSecret, salt = salt, info = info) to tier
+                    } finally {
+                        pqSecret.fill(0)
+                    }
+                } else {
+                    val kp = PqcEnvelope.generateMlKem768KeyPair()
+                    val encap = try {
+                        PqcEnvelope.encapsulateMlKem768(kp.publicKey)
+                    } catch (t: Throwable) {
+                        kp.wipe()
+                        throw t
+                    }
+                    val packed = PqcEnvelope.packMlKemEnvelope(kp.privateKey, encap.ciphertext)
+                    try {
+                        val wrapped = Keys.encryptWithRawKey(wrapKey, packed, wrapAad)
+                        try {
+                            dekStore.put(pqcKey, wrapped)
+                        } finally {
+                            wrapped.fill(0)
+                        }
+                        PqcEnvelope.combineHybridKey(hwDek, encap.sharedSecret, salt = salt, info = info) to tier
+                    } finally {
+                        packed.fill(0)
+                        kp.wipe()
+                        encap.wipe()
+                    }
+                }
+            } finally {
+                existing?.fill(0)
+                wrapKey.fill(0)
+                hwDek.fill(0)
+            }
+        }
+    }
+
+    private fun unwrapCardHybridKey(cardId: Long, requireAuth: Boolean): ByteArray {
+        val mode = if (requireAuth) V5_MODE_AUTH else V5_MODE_OPEN
+        val pqcKey = pqcStoreKey(mode, cardId)
+        val wrapAad = pqcWrapAad(mode, cardId)
+        val info = "CCManager:hybrid:mlkem768:v6:$mode:$cardId".toByteArray(Charsets.UTF_8)
+        val salt = "CCManager:card:$cardId".toByteArray(Charsets.UTF_8)
+        val hwDek = unwrapCardDek(cardId, requireAuth)
+        val wrapKey = pqcWrapKey(hwDek, mode, cardId)
+        val existing = dekStore.get(pqcKey)
+        if (existing == null) {
+            wrapKey.fill(0)
+            hwDek.fill(0)
+            throw KeyLost("Card post-quantum key missing. Re-enter details or restore a backup.")
+        }
+        return try {
+            val packed = try {
+                Keys.decryptWithRawKey(wrapKey, existing, wrapAad)
+            } catch (e: AEADBadTagException) {
+                throw IntegrityViolation(e)
+            }
+            val (priv, ct) = try {
+                PqcEnvelope.unpackMlKemEnvelope(packed)
+            } catch (e: IllegalArgumentException) {
+                throw IntegrityViolation(e)
+            } finally {
+                packed.fill(0)
+            }
+            val pqSecret = try {
+                PqcEnvelope.decapsulateMlKem768(priv, ct)
+            } finally {
+                priv.fill(0)
+                ct.fill(0)
+            }
+            try {
+                PqcEnvelope.combineHybridKey(hwDek, pqSecret, salt = salt, info = info)
+            } finally {
+                pqSecret.fill(0)
+            }
+        } finally {
+            existing.fill(0)
+            wrapKey.fill(0)
+            hwDek.fill(0)
         }
     }
 
@@ -436,17 +579,17 @@ object Vault {
     private fun encChars(cardId: Long, field: String, chars: CharArray, digitsOnly: Boolean, requireAuth: Boolean): ByteArray? {
         val plain = encodeTrimmedCharsToUtf8(chars, digitsOnly) ?: return null
         val mode = if (requireAuth) V5_MODE_AUTH else V5_MODE_OPEN
-        val tag = if (requireAuth) V5_TAG else V5_OPEN_TAG
-        val (cardDek, tier) = try {
-            getOrCreateCardDek(cardId, requireAuth)
+        val tag = if (requireAuth) V6_TAG else V6_OPEN_TAG
+        val (hybridKey, tier) = try {
+            getOrCreateCardHybridKey(cardId, requireAuth)
         } catch (t: Throwable) {
             plain.fill(0)
             throw t
         }
         val tierByte = tier.tierByte
-        val subkey = deriveFieldSubkey(cardDek, cardId, field, tierByte)
+        val subkey = deriveV6FieldSubkey(hybridKey, cardId, field, tierByte)
         return try {
-            val cipherBlob = Keys.encryptWithRawKey(subkey, plain, v5Aad(mode, cardId, field, tierByte))
+            val cipherBlob = Keys.encryptWithRawKey(subkey, plain, v6Aad(mode, cardId, field, tierByte))
             val out = ByteArray(tag.size + 1 + cipherBlob.size)
             System.arraycopy(tag, 0, out, 0, tag.size)
             out[tag.size] = tierByte
@@ -456,7 +599,7 @@ object Vault {
         } finally {
             plain.fill(0)
             subkey.fill(0)
-            cardDek.fill(0)
+            hybridKey.fill(0)
         }
     }
 
@@ -472,6 +615,8 @@ object Vault {
             throw SecurityException("Unauthenticated vault blob requires explicit migration via Vault.upgradeIfNeeded")
         }
         val plain = when {
+            hasTag(blob, V6_TAG) -> decryptV6(V5_MODE_AUTH, V6_TAG, cardId, field, blob, requireAuth = true)
+            hasTag(blob, V6_OPEN_TAG) -> decryptV6(V5_MODE_OPEN, V6_OPEN_TAG, cardId, field, blob, requireAuth = false)
             hasTag(blob, V5_TAG) -> decryptV5(V5_MODE_AUTH, V5_TAG, cardId, field, blob, requireAuth = true)
             hasTag(blob, V5_OPEN_TAG) -> decryptV5(V5_MODE_OPEN, V5_OPEN_TAG, cardId, field, blob, requireAuth = false)
             hasTag(blob, V4_TAG) -> {
@@ -576,6 +721,31 @@ object Vault {
         }
     }
 
+    private fun decryptV6(
+        mode: String,
+        tag: ByteArray,
+        cardId: Long,
+        field: String,
+        blob: ByteArray,
+        requireAuth: Boolean,
+    ): ByteArray {
+        val headerLen = tag.size + 1
+        if (blob.size <= headerLen) throw IntegrityViolation()
+        val tierByte = blob[tag.size]
+        val hybridKey = unwrapCardHybridKey(cardId, requireAuth)
+        val subkey = deriveV6FieldSubkey(hybridKey, cardId, field, tierByte)
+        val payload = blob.copyOfRange(headerLen, blob.size)
+        return try {
+            Keys.decryptWithRawKey(subkey, payload, v6Aad(mode, cardId, field, tierByte))
+        } catch (e: AEADBadTagException) {
+            throw IntegrityViolation(e)
+        } finally {
+            payload.fill(0)
+            subkey.fill(0)
+            hybridKey.fill(0)
+        }
+    }
+
     fun encrypt(cardId: Long, d: SensitiveDraft, requireAuth: Boolean) = EncryptedDraft(
         number = encChars(cardId, "number", d.number, digitsOnly = true, requireAuth = requireAuth),
         expiry = encChars(cardId, "expiry", d.expiry, digitsOnly = false, requireAuth = requireAuth),
@@ -641,29 +811,31 @@ object Vault {
         val blobs = listOfNotNull(s.numberEnc, s.expiryEnc, s.cvvEnc, s.holderEnc)
         if (blobs.isEmpty()) return false
         return if (deviceSecure) {
-            blobs.any { !isAuthV5(it) }
+            blobs.any { !isAuthV6(it) }
         } else {
-            blobs.any { !hasTag(it, V5_OPEN_TAG) && !isAuthV5(it) }
+            blobs.any { !hasTag(it, V6_OPEN_TAG) && !isAuthV6(it) }
         }
     }
 
-    /** Re-seals legacy V1/V2/V3/V4 blobs into V5 per-card hardware-wrapped envelopes while authenticated. */
+    /** Re-seals legacy V1/V2/V3/V4/V5 blobs into V6 hybrid (hardware + ML-KEM-768) envelopes while authenticated. */
     fun upgradeIfNeeded(cardId: Long, s: CardSecret, draft: SensitiveDraft, deviceSecure: Boolean): EncryptedDraft? {
         if (!needsAuthUpgrade(s, deviceSecure) || draft.isEmpty) return null
         return encrypt(cardId, draft, requireAuth = deviceSecure)
     }
 
-    /** Re-seals legacy V1/V2/V3/V4 blobs into V5 per-card hardware-wrapped envelopes while authenticated. */
+    /** Re-seals legacy V1/V2/V3/V4/V5 blobs into V6 hybrid (hardware + ML-KEM-768) envelopes while authenticated. */
     fun upgradeIfNeeded(cardId: Long, s: CardSecret, draft: SecretDraft, deviceSecure: Boolean): EncryptedDraft? {
         if (!needsAuthUpgrade(s, deviceSecure) || draft.isEmpty) return null
         return encrypt(cardId, draft, requireAuth = deviceSecure)
     }
 
-    /** Cryptographically shreds a single card's per-card DEK upon card deletion. */
+    /** Cryptographically shreds a single card's hardware DEK and post-quantum ML-KEM envelope upon deletion. */
     fun shredCardKey(cardId: Long) {
         synchronized(dekLock) {
             dekStore.remove("$V5_MODE_AUTH:$cardId")
             dekStore.remove("$V5_MODE_OPEN:$cardId")
+            dekStore.remove(pqcStoreKey(V5_MODE_AUTH, cardId))
+            dekStore.remove(pqcStoreKey(V5_MODE_OPEN, cardId))
         }
     }
 

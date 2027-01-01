@@ -305,6 +305,9 @@ fun StatementScreen(
         val stmtDateTitle = Dates.long(LocalDate.ofEpochDay(current.statementEpochDay))
         UnlockedPdfViewerDialog(
             statementId = current.id,
+            cardId = cw?.card?.id,
+            cardLast4 = cw?.card?.last4,
+            ledger = ledger,
             title = stmtDateTitle,
             subtitle = cw?.let { "${it.card.nickname} · •• ${it.card.last4}" },
             onDismiss = { showPdfViewer = false },

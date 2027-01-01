@@ -799,6 +799,52 @@ object StatementSync {
         val existingByHash = ledger.statementByHash(hash)
         val isDuplicatePdf = existingByHash != null && existingByHash.id != replaceExistingStatementId
         if (!prefillOnly && isDuplicatePdf) {
+            // Backfill the unlocked PDF copy for older statements imported before PDF storage existed.
+            val missingCopy = !com.devanandsb.ccmanager.data.StatementPdfStore.hasPdf(context, existingByHash.id)
+            if (missingCopy) {
+                val targetCard = cards.firstOrNull { it.id == existingByHash.cardId }
+                val backfillCandidates = if (!Pdf.isPasswordProtected(mail.bytes)) {
+                    listOf("")
+                } else {
+                    val last4s = listOfNotNull(targetCard?.last4) + cards.map { it.last4 }
+                    val bankIds = targetCard?.let { tc ->
+                        cards.filter { Issuers.sameIssuer(it.issuer, tc.issuer) }.map { it.id }
+                    }.orEmpty()
+                    (
+                        listOf("") + extraPasswords + Passwords.candidates(
+                            profile = profile,
+                            last4s = last4s.distinct(),
+                            targetCardId = targetCard?.id,
+                            priorityCardIds = bankIds,
+                        )
+                        ).distinct()
+                }
+                val workingPw = backfillCandidates.firstOrNull { pw ->
+                    runCatching {
+                        com.tom_roush.pdfbox.pdmodel.PDDocument.load(mail.bytes, pw).use { true }
+                    }.getOrDefault(false)
+                }
+                if (workingPw == null) {
+                    return done(
+                        "locked",
+                        "Enter the password to save a viewable copy of this statement PDF.",
+                        "It's password-protected. Enter the password to save its PDF copy.",
+                        keep = true,
+                    )
+                }
+                val savedCopy = com.devanandsb.ccmanager.data.StatementPdfStore.saveUnlocked(
+                    context,
+                    existingByHash.id,
+                    mail.bytes,
+                    workingPw,
+                )
+                return done(
+                    "duplicate",
+                    if (savedCopy) "This statement already exists. PDF saved for viewing." else "This statement already exists.",
+                    if (savedCopy) "This statement already exists. PDF saved for viewing." else "This statement already exists.",
+                    keep = false,
+                )
+            }
             return done(
                 "duplicate",
                 "This statement already exists.",
@@ -1416,10 +1462,20 @@ object StatementSync {
             null
         }
         if (dup != null) {
+            val savedCopy = if (!com.devanandsb.ccmanager.data.StatementPdfStore.hasPdf(context, dup.id)) {
+                com.devanandsb.ccmanager.data.StatementPdfStore.saveUnlocked(context, dup.id, mail.bytes, usedPassword)
+            } else {
+                false
+            }
+            val msg = if (savedCopy) {
+                "This statement already exists. PDF saved for viewing."
+            } else {
+                "This statement already exists."
+            }
             return done(
                 "duplicate",
-                "This statement already exists.",
-                "This statement already exists.",
+                msg,
+                msg,
                 keep = false,
             )
         }

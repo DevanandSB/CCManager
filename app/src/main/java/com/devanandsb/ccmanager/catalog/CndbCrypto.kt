@@ -2,6 +2,7 @@ package com.devanandsb.ccmanager.catalog
 
 import android.content.Context
 import com.devanandsb.ccmanager.security.Keys
+import com.devanandsb.ccmanager.security.PqcEnvelope
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.ByteBuffer
@@ -126,11 +127,35 @@ object CndbCrypto {
         }
     }.getOrDefault(false)
 
-    /** Verifies and decodes an ECDSA-P256 signed `patch_vN.cndp` delta payload. */
+    /**
+     * Hybrid post-quantum signature verification requiring **both** classical ECDSA P-256
+     * (`SHA256withECDSA`) **and** FIPS 204 ML-DSA-65 to verify over [payload].
+     */
+    fun verifyHybridSignature(
+        ecdsaSpkiDer: ByteArray,
+        mldsaPubKeyBytes: ByteArray,
+        payload: ByteArray,
+        ecdsaSig: ByteArray,
+        mldsaSig: ByteArray,
+    ): Boolean {
+        val ecdsaOk = verifyEcdsaP256(ecdsaSpkiDer, payload, ecdsaSig)
+        val mldsaOk = PqcEnvelope.verifyMlDsa65(mldsaPubKeyBytes, payload, mldsaSig)
+        return ecdsaOk && mldsaOk
+    }
+
+    /**
+     * Verifies and decodes a signed `patch_vN.cndp` delta payload.
+     *
+     * - `CNDP` v2 (hybrid): `CNDP(4) | ver=2(2) | ecdsaLen(2) | mldsaLen(2) | ecdsaSig | mldsaSig | zlibPayload`.
+     *   Requires **both** ECDSA P-256 and ML-DSA-65 to pass ([verifyHybridSignature]).
+     * - `CNDP` v1 (legacy): `CNDP(4) | ver=1(2) | ecdsaLen(2) | ecdsaSig | zlibPayload`.
+     *   Accepted **only** when [mldsaPublicKeyB64] is `null`; rejected as a downgrade when hybrid mode is required.
+     */
     fun verifyAndDecodePatch(
         blob: ByteArray,
         expectedSha256Hex: String? = null,
         publicKeySpkiB64: String = DEFAULT_OTA_PUB_KEY_B64,
+        mldsaPublicKeyB64: String? = null,
     ): OtaDeltaPatch {
         if (expectedSha256Hex != null && !sha256Hex(blob).equals(expectedSha256Hex, ignoreCase = true)) {
             throw SecurityException("OTA patch SHA-256 mismatch")
@@ -142,14 +167,42 @@ object CndbCrypto {
         val bb = ByteBuffer.wrap(blob).order(ByteOrder.LITTLE_ENDIAN)
         bb.position(4)
         val ver = bb.short.toInt() and 0xFFFF
-        val sigLen = bb.short.toInt() and 0xFFFF
-        require(ver == 1 && sigLen in 64..128 && blob.size > 8 + sigLen) { "Invalid CNDP framing" }
-
-        val sig = blob.copyOfRange(8, 8 + sigLen)
-        val compressedPayload = blob.copyOfRange(8 + sigLen, blob.size)
         val spkiDer = Base64.getDecoder().decode(publicKeySpkiB64)
-        if (!verifyEcdsaP256(spkiDer, compressedPayload, sig)) {
-            throw SecurityException("ECDSA P-256 signature verification failed for OTA patch")
+        val compressedPayload: ByteArray = when (ver) {
+            1 -> {
+                if (mldsaPublicKeyB64 != null) {
+                    throw SecurityException("Hybrid ML-DSA-65 signature required; legacy CNDP v1 rejected")
+                }
+                val sigLen = bb.short.toInt() and 0xFFFF
+                require(sigLen in 64..128 && blob.size > 8 + sigLen) { "Invalid CNDP v1 framing" }
+                val sig = blob.copyOfRange(8, 8 + sigLen)
+                val payload = blob.copyOfRange(8 + sigLen, blob.size)
+                if (!verifyEcdsaP256(spkiDer, payload, sig)) {
+                    throw SecurityException("ECDSA P-256 signature verification failed for OTA patch")
+                }
+                payload
+            }
+            2 -> {
+                val mldsaKeyB64 = mldsaPublicKeyB64
+                    ?: throw SecurityException("CNDP v2 hybrid patch requires a pinned ML-DSA-65 public key")
+                require(blob.size > 10) { "Truncated CNDP v2 header" }
+                val ecdsaLen = bb.short.toInt() and 0xFFFF
+                val mldsaLen = bb.short.toInt() and 0xFFFF
+                require(
+                    ecdsaLen in 64..128 &&
+                        mldsaLen in 3200..3400 &&
+                        blob.size > 10 + ecdsaLen + mldsaLen,
+                ) { "Invalid CNDP v2 framing" }
+                val ecdsaSig = blob.copyOfRange(10, 10 + ecdsaLen)
+                val mldsaSig = blob.copyOfRange(10 + ecdsaLen, 10 + ecdsaLen + mldsaLen)
+                val payload = blob.copyOfRange(10 + ecdsaLen + mldsaLen, blob.size)
+                val mldsaPub = Base64.getDecoder().decode(mldsaKeyB64)
+                if (!verifyHybridSignature(spkiDer, mldsaPub, payload, ecdsaSig, mldsaSig)) {
+                    throw SecurityException("Hybrid ECDSA P-256 + ML-DSA-65 signature verification failed for OTA patch")
+                }
+                payload
+            }
+            else -> throw IllegalArgumentException("Unsupported CNDP version: $ver")
         }
         val jsonText = inflateZlib(compressedPayload).toString(Charsets.UTF_8)
         return CatalogJson.decodeFromString(OtaDeltaPatch.serializer(), jsonText)
